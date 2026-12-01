@@ -105,6 +105,20 @@ def judge(directory, native_status):
     return gate["pass"]
 
 
+def resolve_command(command):
+    if os.name == "nt" and command and command[0] == "bash":
+        roots = [
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramW6432", r"C:\Program Files"),
+        ]
+        for base in dict.fromkeys(roots):
+            for rel in (("Git", "bin", "bash.exe"), ("Git", "usr", "bin", "bash.exe")):
+                candidate = Path(base).joinpath(*rel)
+                if candidate.is_file():
+                    return [str(candidate), *command[1:]]
+    return list(command)
+
+
 def main(command):
     directory = Path(os.environ["DIALGATE_OUT"])
     if (directory / "gate.json").exists():
@@ -113,7 +127,7 @@ def main(command):
     # is its only nonzero result that produces a validated verdict.
     env = os.environ.copy()
     env.pop("GITHUB_STEP_SUMMARY", None)
-    with subprocess.Popen(command, env=env, stderr=subprocess.PIPE, text=True,
+    with subprocess.Popen(resolve_command(command), env=env, stderr=subprocess.PIPE, text=True,
                           errors="replace") as process:
         last_error = ""
         assert process.stderr is not None

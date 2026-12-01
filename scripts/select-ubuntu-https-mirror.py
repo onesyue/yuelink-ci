@@ -12,7 +12,7 @@ HTTP_ARCHIVE = re.compile(
     r"^([ \t]*)http://(?:[a-z0-9.-]+\.)?(?:archive|security)\.ubuntu\.com"
     r"/ubuntu(?=/|[ \t\r\n]|$)", re.MULTILINE,
 )
-ARCHIVES = ("archive.ubuntu.com", "azure.archive.ubuntu.com")
+ARCHIVES = ("azure.archive.ubuntu.com", "archive.ubuntu.com")
 
 
 def configure(path=MIRROR_LIST_PATH):
