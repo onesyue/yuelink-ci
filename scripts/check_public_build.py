@@ -163,7 +163,7 @@ def issues(text: str) -> list[str]:
             found.append(f"public build workflow lost {marker!r}")
     for job, name in CALLED.items():
         body = job_body(text, job)
-        if f"    uses: ./.github/workflows/{name}\n" not in body:
+        if not re.search(rf"(?m)^    uses: \./\.github/workflows/{re.escape(name)}(?: +#.*)?$", body):
             found.append(f"build.yml {job} job does not call {name}")
             continue
         mappings = re.findall(r"(?m)^    secrets:([^\n]*(?:\n {6}[^\n]*)*)", body)

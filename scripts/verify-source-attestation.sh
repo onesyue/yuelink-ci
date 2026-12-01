@@ -38,6 +38,10 @@ download_attestation_proof() {
     --dir "$1"
 }
 
+# Keep .head_sha == $builder exact: GitHub OIDC SLSA provenance signs the exact
+# workflow commit (--source-digest / --signer-digest), and yuelink's tag
+# preflight/promoter require proof.workflowSha == BUILDER_COMMIT. Duplicate
+# dispatches are short-circuited in release.sh / source_attestation_dispatch.py.
 EXACT_RUN_FILTER='
     ((.workflow_id | tostring) == $workflow_id) and
     (.name == "Source attestation" or
@@ -269,9 +273,14 @@ fi
   exit 1
 }
 
+# releaseTag was derived from the source checkout's pubspec.yaml.
+if ! jq -e --arg release "$TAG" '.releaseTag == $release' "$proof" >/dev/null; then
+  echo "::error::tag version does not match attested pubspec" >&2
+  exit 1
+fi
+
 jq -e \
   --arg source "$SOURCE_COMMIT" \
-  --arg release "$TAG" \
   --arg builder "$BUILDER_COMMIT" \
   --arg run "$RUN_ID" \
   --arg attempt "$RUN_ATTEMPT" '
@@ -299,7 +308,6 @@ jq -e \
       .reuse.service.gates == ["service-go-race"]
     )) and
     .sourceRepository == "onesyue/yuelink" and .sourceSha == $source and
-    .releaseTag == $release and
     .builderRepository == "onesyue/yuelink-ci" and
     .workflowSha == $builder and .runId == $run and .runAttempt == $attempt and
     ((.gates | sort) as $gates |

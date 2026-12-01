@@ -27,13 +27,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
-TAG="${1:-}"
-if [ -z "$TAG" ]; then
-  echo "用法: ./release.sh <vX.Y.Z>"; exit 1
+ATTEST_ONLY=0
+ATTEST_SOURCE_SHA=""
+if [ "${1:-}" = "--attest" ]; then
+  ATTEST_ONLY=1
+  ATTEST_SOURCE_SHA="${2:-}"
+  if [ "$#" -ne 2 ] || [[ ! "$ATTEST_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error::用法: ./release.sh --attest <40位小写source_sha>"
+    exit 1
+  fi
 fi
-if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  echo "::error::仅支持稳定版 vX.Y.Z；prerelease 发布链已停用: $TAG"
-  exit 1
+
+TAG="${1:-}"
+if [ "$ATTEST_ONLY" -eq 0 ]; then
+  if [ -z "$TAG" ]; then
+    echo "用法: ./release.sh <vX.Y.Z> | ./release.sh --attest <source40hex>"; exit 1
+  fi
+  if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "::error::仅支持稳定版 vX.Y.Z；prerelease 发布链已停用: ${TAG}"
+    exit 1
+  fi
 fi
 
 command -v gh >/dev/null 2>&1 || {
@@ -44,6 +57,50 @@ command -v python3 >/dev/null 2>&1 || {
   echo "::error::缺少 python3，不能逐字节校验本机 signed tag；拒绝 fail-open 发版。"
   exit 1
 }
+
+verify_clean_master() {
+  [ "$(git branch --show-current)" = "master" ] || {
+    echo "::error::必须从 yuelink-ci/master 发版。"
+    exit 1
+  }
+  [ -z "$(git status --porcelain)" ] || {
+    echo "::error::yuelink-ci 工作区不干净；先提交并复核同步结果。"
+    exit 1
+  }
+
+  git fetch --prune --no-tags origin master
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || {
+    echo "::error::本地 master 不是 origin/master；先拉取并确认最新发布门禁。"
+    exit 1
+  }
+}
+
+verify_builder_commit() {
+  BUILDER_COMMIT="$(git rev-parse HEAD)"
+  git verify-commit "$BUILDER_COMMIT" >/dev/null || {
+    echo "::error::当前 builder commit 的本机签名验证失败；拒绝授权 public tag。"
+    exit 1
+  }
+  BUILDER_COMMIT_JSON="$(
+    gh_read gh api "repos/onesyue/yuelink-ci/commits/$BUILDER_COMMIT"
+  )"
+  jq -e --arg builder "$BUILDER_COMMIT" '
+    .sha == $builder and
+    .commit.verification.verified == true and
+    .commit.verification.reason == "valid"
+  ' <<<"$BUILDER_COMMIT_JSON" >/dev/null || {
+    echo "::error::GitHub 未把 builder commit ${BUILDER_COMMIT} 识别为 verified/valid；在创建不可变 tag 前阻断。"
+    exit 1
+  }
+}
+
+if [ "$ATTEST_ONLY" -eq 1 ]; then
+  verify_clean_master
+  verify_builder_commit
+  exec python3 "$SCRIPT_DIR/scripts/source_attestation_dispatch.py" ensure \
+    --source-sha "$ATTEST_SOURCE_SHA" \
+    --builder-sha "$BUILDER_COMMIT"
+fi
 
 # GitHub does not expose secret values, but it does expose configured names.
 # Require only identities that are structurally mandatory for a sideload
@@ -72,34 +129,20 @@ done
   exit 1
 }
 
-[ "$(git branch --show-current)" = "master" ] || {
-  echo "::error::必须从 yuelink-ci/master 发版。"
-  exit 1
-}
-[ -z "$(git status --porcelain)" ] || {
-  echo "::error::yuelink-ci 工作区不干净；先提交并复核同步结果。"
-  exit 1
-}
-
-git fetch --prune --no-tags origin master
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || {
-  echo "::error::本地 master 不是 origin/master；先拉取并确认最新发布门禁。"
-  exit 1
-}
-
 # 私有 tag 必须先存在且为 GitHub 验真的 signed annotated tag。公开 tag 在
 # 最终阶段按远端真相幂等处理；此处不以一次 ls-remote 结果决定创建或覆盖。
+verify_clean_master
 if ! PRIVATE_TAG_REF_JSON="$(
   gh_read gh api "repos/onesyue/yuelink/git/ref/tags/$TAG"
 )"; then
-  echo "::error::私有仓 onesyue/yuelink 没有 tag '$TAG' —— 先在私有仓打 tag 并推送。"
+  echo "::error::私有仓 onesyue/yuelink 没有 tag '${TAG}' —— 先在私有仓打 tag 并推送。"
   exit 1
 fi
 PRIVATE_TAG_OBJECT_SHA="$(jq -er '.object.sha' <<<"$PRIVATE_TAG_REF_JSON")"
 PRIVATE_TAG_REF_TYPE="$(jq -er '.object.type' <<<"$PRIVATE_TAG_REF_JSON")"
 [[ "$PRIVATE_TAG_OBJECT_SHA" =~ ^[0-9a-f]{40}$ ]] &&
   [ "$PRIVATE_TAG_REF_TYPE" = tag ] || {
-  echo "::error::私仓 tag $TAG 必须是 signed annotated tag，拒绝 lightweight tag。"
+  echo "::error::私仓 tag ${TAG} 必须是 signed annotated tag，拒绝 lightweight tag。"
   exit 1
 }
 PRIVATE_TAG_JSON="$(
@@ -112,7 +155,7 @@ if ! jq -e --arg tag "$TAG" --arg source "$SOURCE_COMMIT" '
     .verification.verified == true and .verification.reason == "valid"
   ' <<<"$PRIVATE_TAG_JSON" >/dev/null ||
    [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-  echo "::error::私仓 tag $TAG 的签名无效、未验证或未直接指向 commit。"
+  echo "::error::私仓 tag ${TAG} 的签名无效、未验证或未直接指向 commit。"
   exit 1
 fi
 echo "✓ 私仓 signed source tag 已验真: $TAG -> $SOURCE_COMMIT"
@@ -123,22 +166,7 @@ echo "✓ 私仓 signed source tag 已验真: $TAG -> $SOURCE_COMMIT"
 # acceptable substitute. Require the successful public source-attestation
 # workflow produced by this exact yuelink-ci revision for the exact private
 # commit behind the immutable source tag, then authenticate its proof artifact.
-BUILDER_COMMIT="$(git rev-parse HEAD)"
-git verify-commit "$BUILDER_COMMIT" >/dev/null || {
-  echo "::error::当前 builder commit 的本机签名验证失败；拒绝授权 public tag。"
-  exit 1
-}
-BUILDER_COMMIT_JSON="$(
-  gh_read gh api "repos/onesyue/yuelink-ci/commits/$BUILDER_COMMIT"
-)"
-jq -e --arg builder "$BUILDER_COMMIT" '
-  .sha == $builder and
-  .commit.verification.verified == true and
-  .commit.verification.reason == "valid"
-' <<<"$BUILDER_COMMIT_JSON" >/dev/null || {
-  echo "::error::GitHub 未把 builder commit $BUILDER_COMMIT 识别为 verified/valid；在创建不可变 tag 前阻断。"
-  exit 1
-}
+verify_builder_commit
 ATTESTATION_TITLE="Source attestation $SOURCE_COMMIT"
 ATTESTATION_RUN_ID="$(
   gh_read gh api \
@@ -154,8 +182,17 @@ ATTESTATION_RUN_ID="$(
       | .id // empty"
 )"
 if [[ ! "$ATTESTATION_RUN_ID" =~ ^[0-9]+$ ]]; then
-  echo "::error::缺少 source $SOURCE_COMMIT 在 builder $BUILDER_COMMIT 上的成功公共 source attestation；拒绝用本地声明替代。"
-  echo "触发: gh workflow run source-attestation.yml -R onesyue/yuelink-ci -f source_sha=$SOURCE_COMMIT"
+  ATTESTATION_RUN_ID="$(
+    python3 "$SCRIPT_DIR/scripts/source_attestation_dispatch.py" find-green \
+      --source-sha "$SOURCE_COMMIT" \
+      --builder-sha "$BUILDER_COMMIT" \
+      --tag "$TAG" || true
+  )"
+fi
+if [[ ! "$ATTESTATION_RUN_ID" =~ ^[0-9]+$ ]]; then
+  echo "::error::缺少 source ${SOURCE_COMMIT} 在 builder ${BUILDER_COMMIT} 上的成功公共 source attestation；拒绝用本地声明替代。"
+  echo "触发（幂等复用已有成功或运行中记录）: ./release.sh --attest ${SOURCE_COMMIT}"
+  echo "触发: gh workflow run source-attestation.yml -R onesyue/yuelink-ci -f source_sha=${SOURCE_COMMIT}"
   exit 1
 fi
 

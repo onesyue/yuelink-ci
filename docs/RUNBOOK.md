@@ -13,8 +13,9 @@ git diff -- .github/workflows/build.yml
 ./sync-build.sh --check
 
 SOURCE_SHA=$(git -C ../yuelink rev-parse HEAD)
-gh workflow run source-attestation.yml -R onesyue/yuelink-ci \
-  -f source_sha="$SOURCE_SHA"
+./release.sh --attest "$SOURCE_SHA"
+# Reuses a verified green or active Source attestation run on this builder, or
+# dispatches source-attestation.yml once (-f source_sha="$SOURCE_SHA").
 # Wait for every source gate and the final provenance job to succeed.
 # Then create/push the signed private source tag and mirror it:
 ./release.sh vX.Y.Z

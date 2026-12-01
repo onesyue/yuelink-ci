@@ -48,38 +48,41 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
                     self.assertIn("matrix.platform == 'android'", plan.field(step, "if"))
                 self.assertIn(exports + '\nflutter pub get --enforce-lockfile', run)
 
-    def test_workflow_run_requires_successful_same_repo_manual_master_attestation(self):
+    def test_workflow_run_excludes_attestation_and_warm_requires_manual_master_dispatch(self):
         self.assertRegex(
             self.workflow,
             r"(?m)^on:\n  workflow_run:[^\n]*\n"
-            r"    workflows: \[\"Build YueLink\", \"Source attestation\"\]\n    types: \[completed\]\n",
+            r"    workflows: \[\"Build YueLink\"\]\n    types: \[completed\]\n",
         )
+        self.assertNotIn('"Source attestation"', self.workflow.split("\njobs:\n", 1)[0])
         self.assertNotIn("\n    branches:", self.workflow)
         match = re.search(r"(?m)^  plan:\n    if: >-\n((?:      [^\n]+\n)+)", self.workflow)
         self.assertIsNotNone(match)
         self.assertCountEqual(
             [guard.strip() for guard in match[1].split("&&")],
             [
-                "github.event.workflow_run.name == 'Source attestation'",
-                "github.event.workflow_run.conclusion == 'success'",
-                "github.event.workflow_run.event == 'workflow_dispatch'",
-                "github.event.workflow_run.head_branch == 'master'",
-                "github.event.workflow_run.head_repository.full_name == github.repository",
+                "github.event_name == 'workflow_dispatch'",
+                "inputs.version == ''",
+                "inputs.source_commit != ''",
+                "github.ref == 'refs/heads/master'",
             ],
         )
         self.assertIn("\n  warm:\n    if: github.ref == 'refs/heads/master'\n", self.workflow)
         self.assertIn("\n    needs: [plan]\n", self.workflow.split("\n  warm:\n", 1)[1])
 
-    def test_workflow_checks_out_full_source_commit_from_attestation_title(self):
+    def test_workflow_checks_out_full_source_commit_from_validated_input(self):
         derive = self.steps["Derive source, platform matrix and toolchains from canonical workflows"]
-        self.assertEqual(plan.field(derive, "ATTESTATION_TITLE"), "${{ github.event.workflow_run.display_title }}")
-        self.assertIn('python3 scripts/release_cache_plan.py plan --title "$ATTESTATION_TITLE"', plan.field(derive, "run"))
+        self.assertEqual(plan.field(derive, "SOURCE_SHA"), "${{ inputs.source_commit }}")
+        self.assertIn('python3 scripts/release_cache_plan.py plan --source-sha "$SOURCE_SHA"', plan.field(derive, "run"))
         self.assertIn("\n      source_sha: ${{ steps.plan.outputs.source_sha }}\n", self.workflow)
         checkout = self.steps["Checkout exact attested source"]
         self.assertEqual(plan.field(checkout, "ref"), "${{ needs.plan.outputs.source_sha }}")
 
         sha = "a" * 40
+        self.assertEqual(plan.source_sha("", sha), sha)
         self.assertEqual(plan.source_sha("Source attestation " + sha, ""), sha)
         for invalid in (sha[:-1], sha + "a", sha.upper(), sha + " extra"):
+            with self.subTest(source_sha=invalid), self.assertRaises(plan.PlanError):
+                plan.source_sha("", invalid)
             with self.subTest(title=invalid), self.assertRaises(plan.PlanError):
                 plan.source_sha("Source attestation " + invalid, "")

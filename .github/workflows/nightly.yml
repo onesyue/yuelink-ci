@@ -10,12 +10,14 @@ run-name: Nightly ${{ github.event_name }}
 # Manifest freshness keeps cron 17 2 * * *. The read-only R2 archive audit
 # keeps cron 30 18 * * * and still follows a successful Build YueLink run.
 # Lock proofs stay manual: set version. Empty manual dispatch runs the
-# manifest check and the R2 archive audit. Cache warming follows a successful
-# manual source attestation on master and never publishes or signs.
+# manifest check and the R2 archive audit. Cache warming is manual on master
+# (set source_commit with empty version) and never publishes or signs; Source
+# attestation completion does not trigger workflow_run so release-eve proofs do
+# not launch 5-platform warm builds that collide with Build YueLink.
 
 on:
-  workflow_run: # zizmor: ignore[dangerous-triggers] no upstream artifacts/code; exact run identity + pinned verifier + signed R2 roots. The warm plan accepts only successful same-repo master source attestations dispatched manually and extracts a full source commit ID.
-    workflows: ["Build YueLink", "Source attestation"]
+  workflow_run: # zizmor: ignore[dangerous-triggers] no upstream artifacts/code; exact run identity + pinned verifier + signed R2 roots. Only Build YueLink triggers workflow_run; Source attestation is excluded so release tagging never collides with 5-platform warm builds.
+    workflows: ["Build YueLink"]
     types: [completed]
   schedule:
     - cron: '17 2 * * *'
@@ -505,11 +507,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
   plan:
     if: >-
-      github.event.workflow_run.name == 'Source attestation' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'workflow_dispatch' &&
-      github.event.workflow_run.head_branch == 'master' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event_name == 'workflow_dispatch' &&
+      inputs.version == '' &&
+      inputs.source_commit != '' &&
+      github.ref == 'refs/heads/master'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -529,10 +530,10 @@ jobs:
         id: plan
         shell: bash
         env:
-          ATTESTATION_TITLE: ${{ github.event.workflow_run.display_title }}
+          SOURCE_SHA: ${{ inputs.source_commit }}
         run: |
           set -euo pipefail
-          python3 scripts/release_cache_plan.py plan --title "$ATTESTATION_TITLE"
+          python3 scripts/release_cache_plan.py plan --source-sha "$SOURCE_SHA"
 
   warm:
     if: github.ref == 'refs/heads/master'

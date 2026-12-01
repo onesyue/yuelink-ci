@@ -107,7 +107,7 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" = pull_request ]; then
             if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::pull request base is not 40 lowercase hex"
+              echo "NOT-READY pr_base pull request base is not 40 lowercase hex"
               exit 1
             fi
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
@@ -160,6 +160,13 @@ jobs:
         include: ${{ fromJSON(needs.platform_scope.outputs.rows) }}
 
     steps:
+      - name: Checkout the exact dial judgement
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          path: .dial-tools
+          persist-credentials: false
+
       - name: Checkout dial-gate candidate
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -235,7 +242,7 @@ jobs:
       - name: Dial on the runner
         if: matrix.kind == 'host'
         shell: bash
-        run: bash candidate/core/dialgate/ci/run.sh host
+        run: python .dial-tools/scripts/dial_thresholds.py bash candidate/core/dialgate/ci/run.sh host
 
       - name: Prepare Android dial binaries
         if: matrix.kind == 'android'
@@ -260,7 +267,7 @@ jobs:
       - name: Compare Android reports
         if: matrix.kind == 'android'
         shell: bash
-        run: bash candidate/core/dialgate/ci/run.sh compare
+        run: python .dial-tools/scripts/dial_thresholds.py bash candidate/core/dialgate/ci/run.sh compare
 
       - name: Upload dial reports
         if: always()

@@ -37,8 +37,8 @@ a dirty or stale checkout. Synchronization changes must be committed first:
 
 ```sh
 SOURCE_SHA=$(git -C ../yuelink rev-parse HEAD)
-gh workflow run source-attestation.yml -R onesyue/yuelink-ci \
-  -f source_sha="$SOURCE_SHA"
+./release.sh --attest "$SOURCE_SHA"
+# (or raw dispatch: gh workflow run source-attestation.yml -R onesyue/yuelink-ci -f source_sha="$SOURCE_SHA")
 ```
 
 Follow the runbook before creating any signed stable tag. Hosted attestation is

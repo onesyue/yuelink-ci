@@ -5,6 +5,10 @@ name: Validate YueLink source
 on:
   workflow_call:
     inputs:
+      coverage_tools_sha:
+        description: tools checkout verified in the release plan
+        required: true
+        type: string
       source_commit:
         description: attested private source
         required: true
@@ -71,10 +75,12 @@ env:
   # warning. Safe to drop once Node 24 is the runner default.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+# These job-level local calls resolve at the caller commit before any runner
+# checkout. The pinned actionlint rejects the alternative $/ syntax.
 jobs:
   osv_scan:
     name: Release dependency scan
-    uses: ./.github/workflows/osv-scan.yml
+    uses: ./.github/workflows/osv-scan.yml # zizmor: ignore[self-repository]
     with:
       source_ref: ${{ inputs.source_commit }}
     secrets:
@@ -181,7 +187,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: onesyue/yuelink-ci
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.coverage_tools_sha }}
           path: coverage/canonical-tools
           persist-credentials: false
 
@@ -196,12 +202,13 @@ jobs:
           tools_root="$(pwd -P)/coverage/canonical-tools"
           [[ ! -L coverage && ! -L "$tools_root" && ! -L "$tools_root/scripts" ]]
           [[ "$YUELINK_CI_TOOLS_DIR" = "$tools_root/scripts" ]]
-          [[ "$EXPECTED_COVERAGE_TOOLS_SHA" =~ ^[0-9a-f]{40}$ ]]
-          actual_tools_sha="$(git -C "$tools_root" rev-parse HEAD)"
-          [[ "$actual_tools_sha" = "$EXPECTED_COVERAGE_TOOLS_SHA" ]] || {
-            echo '::error::coverage tools differ from the exact builder'
+          # Load the predicate from the expected Git object, even if HEAD drifted.
+          checker="$RUNNER_TEMP/coverage_tools.py"
+          git -C "$tools_root" show "$EXPECTED_COVERAGE_TOOLS_SHA:scripts/coverage_tools.py" > "$checker" || {
+            echo 'NOT-READY coverage_sha expected builder object unavailable'
             exit 1
           }
+          python3 "$checker" "$(git -C "$tools_root" rev-parse HEAD)" "$EXPECTED_COVERAGE_TOOLS_SHA"
           tools_status="$(git -C "$tools_root" status --porcelain)"
           [[ -z "$tools_status" ]] || {
             echo '::error::coverage tools checkout is dirty'
@@ -337,7 +344,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: onesyue/yuelink-ci
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.coverage_tools_sha }}
           path: coverage/canonical-tools
           persist-credentials: false
 
@@ -414,7 +421,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: onesyue/yuelink-ci
-          ref: ${{ github.sha }}
+          ref: ${{ inputs.coverage_tools_sha }}
           path: coverage/canonical-tools
           persist-credentials: false
 

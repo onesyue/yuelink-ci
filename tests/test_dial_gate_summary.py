@@ -53,8 +53,8 @@ class DialGateSummaryTests(unittest.TestCase):
                         ],
                         "baseline_success_rate": 1,
                         "candidate_success_rate": 1,
-                        "baseline_p95_ms": 5,
-                        "candidate_p95_ms": 5,
+                        "baseline_median_ms": 5,
+                        "candidate_median_ms": 5,
                     }
                     for protocol in PROTOCOLS
                 ],
@@ -89,6 +89,7 @@ class DialGateSummaryTests(unittest.TestCase):
                 env={
                     **os.environ,
                     "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                    "PYTHONPATH": str(ROOT),
                     "GO_VERSION": "1.27.4",
                     "GO_KERNEL_BUILD_TAGS": GO_KERNEL_BUILD_TAGS,
                     "GO_RUNTIME_VERSION_PREFIX": GO_RUNTIME_VERSION_PREFIX,
@@ -105,9 +106,11 @@ class DialGateSummaryTests(unittest.TestCase):
         reports = self.reports()
         # The historical Windows TFO baseline is legitimately all failures.
         row = reports["windows"]["rows"][0]
-        row.update(baseline_ok=0, baseline_success_rate=0, baseline_p95_ms=None)
+        row.update(baseline_ok=0, baseline_success_rate=0, baseline_median_ms=None)
         result = self.run_summary(reports)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("5.0 (≤105.0 ms, ×1.30 or +100 ms)", result.stdout)
+        self.assertIn("≥0.95, baseline −1 sample", result.stdout)
         self.assertEqual(result.stdout.count("| pass |"), 17)  # header plus 16 rows
 
     def test_every_required_platform_missing_or_failed_is_rejected(self) -> None:

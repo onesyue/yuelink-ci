@@ -11,7 +11,7 @@ BUILD = ROOT / ".github" / "workflows" / "build.yml"
 DIAL = ROOT / ".github" / "workflows" / "dial-gate.yml"
 SYNC = ROOT / "sync-build.sh"
 IOS = ROOT / "scripts" / "ios-unsigned-compile.py"
-TABLE = "| platform | protocol | baseline | candidate | baseline p95 ms | candidate p95 ms | pass |"
+TABLE = "| platform | protocol | baseline success | candidate success (minimum) | baseline median ms | candidate median ms (limit) | pass |"
 
 def _caller_job(build: str) -> str:
     marker = "\n  dial_gate:\n"
@@ -73,7 +73,8 @@ def one_dial_issues(build: str, dial: str, sync: str, ios: str) -> list[str]:
         issues.append("release no longer blocks on the dial gate")
     if "needs.dial_gate_summary.result == 'success'" not in build:
         issues.append("release no longer blocks on the dial summary")
-    if TABLE not in build:
+    thresholds = (ROOT / "scripts/dial_thresholds.py").read_text()
+    if TABLE not in thresholds or "lines = [TABLE_HEADER, TABLE_DIVIDER]" not in build:
         issues.append("dial table shape changed")
     matrix = (ROOT / "scripts" / "dial_platform_matrix.yml").read_text(encoding="utf-8")
     for name in ("windows", "macos", "linux", "android"):

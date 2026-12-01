@@ -392,7 +392,11 @@ class BaselineWorkflowTests(unittest.TestCase):
 
     def test_plan_and_selector_share_tag_and_attestation_verifiers(self):
         plan = (ROOT / ".github/workflows/plan.yml").read_text()
-        self.assertIn('/resolve-release-tag.sh" "$REF_NAME" "$TRIGGER_COMMIT"', plan)
+        preflight = (ROOT / "scripts/release_preflight.py").read_text()
+        self.assertIn('--tag "$REF_NAME" --builder "$TRIGGER_COMMIT"', plan)
+        self.assertIn('--resolver "$tools/resolve-release-tag.sh" --verifier "$SOURCE_ATTESTATION_VERIFIER"', plan)
+        self.assertIn('["bash", args.resolver, args.tag, args.builder]', preflight)
+        self.assertIn('["bash", args.verifier, args.tag, source, args.builder, run_id]', preflight)
         self.assertNotIn("tag_json=", plan)
         self.assertIn(
             '"resolve-release-tag.sh"',

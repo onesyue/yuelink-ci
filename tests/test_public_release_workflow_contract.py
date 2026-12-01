@@ -102,8 +102,19 @@ class PublicReleaseWorkflowContractTests(unittest.TestCase):
         self.assertIn("Verify APK signature is the pinned release key", android)
 
     def test_coverage_tools_use_the_public_builder_commit(self) -> None:
+        caller_jobs = yaml.safe_load(BUILD.read_text())["jobs"]
+        plan_doc = yaml.load((BUILD.parent / "plan.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = yaml.safe_load((BUILD.parent / "validate.yml").read_text())["jobs"]
         builder_ref = "${{ github.sha }}"
+        verified_ref = "${{ inputs.coverage_tools_sha }}"
+        self.assertEqual(
+            plan_doc["on"]["workflow_call"]["outputs"]["coverage_tools_sha"]["value"],
+            "${{ jobs.source_binding.outputs.coverage_tools_sha }}",
+        )
+        self.assertEqual(
+            caller_jobs["validate"]["with"]["coverage_tools_sha"],
+            "${{ needs.plan.outputs.coverage_tools_sha }}",
+        )
         for job in ("preflight", "coverage_shard", "coverage_join"):
             with self.subTest(job=job):
                 checkouts = [
@@ -114,7 +125,7 @@ class PublicReleaseWorkflowContractTests(unittest.TestCase):
                 ]
                 self.assertEqual(len(checkouts), 1)
                 self.assertEqual(checkouts[0]["repository"], "onesyue/yuelink-ci")
-                self.assertEqual(checkouts[0]["ref"], builder_ref)
+                self.assertEqual(checkouts[0]["ref"], verified_ref)
 
         verifier = next(
             step for step in jobs["preflight"]["steps"]

@@ -208,6 +208,7 @@ class ReleaseSourceBindingBehaviorTests(unittest.TestCase):
         dispatch_source: str = "",
         runs: str | None = None,
         ref_name: str = "v9.8.7",
+        dispatch_on_tag: bool = False,
         run_pages: Sequence[object] | None = None,
         runs_api_ok: bool = True,
     ) -> tuple[BindingResult, str]:
@@ -276,9 +277,9 @@ class ReleaseSourceBindingBehaviorTests(unittest.TestCase):
                 "EVENT_NAME": event,
                 "REPOSITORY": "onesyue/yuelink-ci",
                 "REF": f"refs/tags/{ref_name}"
-                if event != "workflow_dispatch"
+                if event != "workflow_dispatch" or dispatch_on_tag
                 else "refs/heads/master",
-                "REF_NAME": ref_name if event != "workflow_dispatch" else "master",
+                "REF_NAME": ref_name if event != "workflow_dispatch" or dispatch_on_tag else "master",
                 "TRIGGER_COMMIT": BUILDER,
                 "DISPATCH_SOURCE_SHA": dispatch_source,
                 "FAKE_RUN_PAGES": json.dumps(run_pages) if run_pages is not None else

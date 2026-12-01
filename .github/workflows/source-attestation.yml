@@ -766,3 +766,58 @@ jobs:
           set -euo pipefail
           echo "::error::a required gate failed; cancelling run $RUN_ID"
           gh run cancel "$RUN_ID"
+
+  cancel-duplicate-run:
+    # If a raw gh workflow run is dispatched when a verified green Source
+    # attestation run already exists for (inputs.source_sha, github.sha),
+    # cancel this duplicate run within seconds so macOS and Windows do not
+    # re-compile from scratch while the existing green run remains intact.
+    name: Reuse existing green attestation
+    if: github.ref == 'refs/heads/master' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      attestations: read
+      contents: read
+    steps:
+      - name: Checkout public builder deduplicator
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check for an existing verified green run
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BUILDER_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/source_attestation_dispatch.py check-existing \
+            --source-sha "$SOURCE_SHA" \
+            --builder-sha "$BUILDER_SHA" \
+            --exclude-run-id "$RUN_ID"
+
+      - name: Cancel duplicate run when verified proof exists
+        if: steps.check.outputs.reusable_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REUSABLE_RUN_ID: ${{ steps.check.outputs.reusable_run_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Reused existing verified Source attestation"
+            echo "- source: \`$SOURCE_SHA\`"
+            echo "- verified green run: \`$REUSABLE_RUN_ID\`"
+            echo "- duplicate run cancelled: \`$RUN_ID\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          gh run cancel "$RUN_ID"

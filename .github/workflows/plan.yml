@@ -22,6 +22,9 @@ on:
       attestation_run_id:
         description: green source-attestation run
         value: ${{ jobs.source_binding.outputs.attestation_run_id }}
+      coverage_tools_sha:
+        description: coverage tools verified against the exact public builder
+        value: ${{ jobs.source_binding.outputs.coverage_tools_sha }}
       matrix:
         description: JSON build matrix
         value: ${{ jobs.prepare.outputs.matrix }}
@@ -65,6 +68,7 @@ env:
 jobs:
   source_binding:
     name: Bind exact attested source
+    timeout-minutes: 2
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -72,6 +76,7 @@ jobs:
       attestations: read
       contents: read
     outputs:
+      coverage_tools_sha: ${{ steps.coverage.outputs.sha }}
       source_commit: ${{ steps.bind.outputs.source_commit }}
       attestation_run_id: ${{ steps.bind.outputs.attestation_run_id }}
     steps:
@@ -83,6 +88,16 @@ jobs:
           ref: ${{ github.sha }}
           path: .source-binding-tools
           persist-credentials: false
+
+      - name: Verify coverage tools at the release builder
+        id: coverage
+        if: github.repository == 'onesyue/yuelink-ci'
+        env:
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          tools_sha="$(git -C .source-binding-tools rev-parse HEAD)"
+          python3 .source-binding-tools/scripts/release_preflight.py coverage "$tools_sha" "$BUILDER_SHA"
+          printf 'sha=%s\n' "$tools_sha" >> "$GITHUB_OUTPUT"
 
       - name: Resolve immutable source binding
         id: bind
@@ -100,6 +115,15 @@ jobs:
           set -euo pipefail
           verify_public_attestation=0
           verify_tag="$REF_NAME"
+          if [[ "$REF" == refs/tags/* ]] && [ "$REPOSITORY" = onesyue/yuelink-ci ]; then
+            tools="$(dirname "$SOURCE_ATTESTATION_VERIFIER")"
+            args=(release --tag "$REF_NAME" --builder "$TRIGGER_COMMIT"
+                  --resolver "$tools/resolve-release-tag.sh" --verifier "$SOURCE_ATTESTATION_VERIFIER")
+            if [ "$EVENT_NAME" = workflow_dispatch ]; then
+              args+=(--dispatch-source "$DISPATCH_SOURCE_SHA")
+            fi
+            exec python3 "$tools/release_preflight.py" "${args[@]}"
+          fi
           if [[ "$REF" == refs/tags/* ]] &&
              [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::only stable vX.Y.Z release tags are supported; prerelease is retired"
@@ -119,6 +143,10 @@ jobs:
                 "repos/$REPOSITORY/actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&status=success&per_page=100" \
                 --paginate --slurp
             )"
+            # Keep .head_sha == $TRIGGER_COMMIT exact: OIDC SLSA provenance
+            # signs the exact builder commit (--source-digest/--signer-digest)
+            # and client release_preflight requires proof.workflowSha == GITHUB_SHA.
+            # Deduplication happens in release.sh / source-attestation.yml.
             attestation_run_id="$(jq -r \
               --arg title "$attestation_title" \
               --arg builder "$TRIGGER_COMMIT" '
@@ -162,12 +190,6 @@ jobs:
             }
             verify_public_attestation=1
           elif [[ "$REF" == refs/tags/* ]] &&
-               [ "$REPOSITORY" = onesyue/yuelink-ci ]; then
-            tag_binding="$(bash "$(dirname "$SOURCE_ATTESTATION_VERIFIER")/resolve-release-tag.sh" "$REF_NAME" "$TRIGGER_COMMIT")"
-            source_commit="$(jq -er '.source' <<<"$tag_binding")"
-            attestation_run_id="$(jq -er '.attestation_run' <<<"$tag_binding")"
-            verify_public_attestation=1
-          elif [[ "$REF" == refs/tags/* ]] &&
                [ "$REPOSITORY" = onesyue/yuelink ]; then
             # The private workflow is retained only as a parity template. Its
             # own tag is not an authority for the public release build.
@@ -209,10 +231,38 @@ jobs:
   # 动态矩阵:按 workflow_dispatch 的 only 输入裁剪要构建的平台。job 级 if 无法用
   # matrix 上下文(GitHub 限制),故用一个轻量 prepare job 算出矩阵,build 用
   # fromJSON 消费。tag/push 发版时 only 为空 → 全平台。
+  release_preflight:
+    name: Runner capability (${{ matrix.host }})
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: linux, image: ubuntu-24.04}
+          - {host: macos, image: macos-26}
+          - {host: windows, image: windows-latest}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check host for the selected dial platform
+        shell: bash
+        env:
+          DIAL_HOST: ${{ matrix.host }}
+        run: python scripts/release_preflight.py capability "$DIAL_HOST"
+      - name: Check the Android emulator device on its Linux image
+        if: matrix.host == 'linux'
+        run: sudo python3 scripts/release_preflight.py capability android-kvm
+      - name: Check the Apple build pin on its macOS image
+        if: matrix.host == 'macos' && (inputs.only == '' || inputs.only == 'all' || inputs.only == 'macos' || inputs.only == 'ios')
+        run: python3 scripts/release_preflight.py capability xcode
+
   prepare:
     name: Prepare matrix
     runs-on: ubuntu-24.04
-    needs: source_binding
+    needs: [source_binding, release_preflight]
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
     steps:

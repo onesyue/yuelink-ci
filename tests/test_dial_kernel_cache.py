@@ -55,7 +55,7 @@ def dial_kernel_cache_issues(workflow):
     if 'value: ${{ jobs.source_binding.outputs.source_commit }}' not in workflow:
         issues.append('plan does not publish the attested source commit')
     host = step_named(job, 'Dial on the runner')
-    if 'run: bash candidate/core/dialgate/ci/run.sh host\n' not in host:
+    if 'run: python .dial-tools/scripts/dial_thresholds.py bash candidate/core/dialgate/ci/run.sh host\n' not in host:
         issues.append('host dial command is missing')
     if 'cache-hit' in host:
         issues.append('host dial is conditional on the kernel cache')
@@ -127,7 +127,7 @@ class DialKernelCacheTests(unittest.TestCase):
             caller_source_issues(without_ref))
         job = dial_step_job(workflow)
         without_host = workflow.replace(
-            'run: bash candidate/core/dialgate/ci/run.sh host\n',
+            'run: python .dial-tools/scripts/dial_thresholds.py bash candidate/core/dialgate/ci/run.sh host\n',
             'run: echo skipped\n', 1)
         self.assertIn(
             'host dial command is missing', dial_kernel_cache_issues(without_host))

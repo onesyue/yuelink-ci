@@ -166,7 +166,7 @@ def validate_pull_request_dial_ref(caller: str, dial: str) -> str:
     if "feat/real-dial-gate-20261111" in caller or "feat/real-dial-gate-20261111" in dial:
         raise DialConcurrencyError("dial still names the deleted feature branch")
     call = _single_job(caller, "dial_gate")
-    if "    uses: ./.github/workflows/dial-gate.yml\n" not in call:
+    if not re.search(r"(?m)^    uses: \./\.github/workflows/dial-gate\.yml(?: +#.*)?$", call):
         raise DialConcurrencyError("caller must invoke the shared dial workflow")
     bindings = re.findall(r"(?m)^      candidate_ref: (.+)$", call)
     if len(bindings) != 1:

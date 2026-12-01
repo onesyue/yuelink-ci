@@ -199,13 +199,14 @@ class WarmUpDerivesTheBuildIdentity(unittest.TestCase):
 
 
 class WarmUpWorkflowBoundary(unittest.TestCase):
-    def test_runs_only_after_green_master_attestation(self) -> None:
-        self.assertIn('workflows: ["Build YueLink", "Source attestation"]', NIGHTLY)
+    def test_runs_only_on_manual_master_dispatch_never_after_attestation(self) -> None:
+        self.assertIn('workflows: ["Build YueLink"]', NIGHTLY)
+        self.assertNotIn('"Source attestation"', NIGHTLY.split("\njobs:\n", 1)[0])
         self.assertNotIn("\n    branches:", NIGHTLY)
-        for guard in ("github.event.workflow_run.name == 'Source attestation'",
-                      "github.event.workflow_run.conclusion == 'success'",
-                      "github.event.workflow_run.head_branch == 'master'",
-                      "github.event.workflow_run.event == 'workflow_dispatch'"):
+        for guard in ("github.event_name == 'workflow_dispatch'",
+                      "inputs.version == ''",
+                      "inputs.source_commit != ''",
+                      "github.ref == 'refs/heads/master'"):
             self.assertIn(guard, WARM)
 
     def test_cannot_publish_sign_or_reach_release_secrets(self) -> None:

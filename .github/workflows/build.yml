@@ -92,12 +92,14 @@ env:
   # warning. Safe to drop once Node 24 is the runner default.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+# These job-level local calls resolve at the caller commit before any runner
+# checkout. The pinned actionlint rejects the alternative $/ syntax.
 jobs:
   osv_scan:
     name: PR dependency scan
     # Fork PRs have no deploy key for the private source repository.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    uses: ./.github/workflows/osv-scan.yml
+    uses: ./.github/workflows/osv-scan.yml # zizmor: ignore[self-repository]
     with:
       # On pull_request there are no dispatch inputs. The dial gate uses master.
       source_ref: master
@@ -111,7 +113,7 @@ jobs:
       actions: read
       attestations: read
       contents: read
-    uses: ./.github/workflows/plan.yml
+    uses: ./.github/workflows/plan.yml # zizmor: ignore[self-repository]
     with:
       only: ${{ github.event.inputs.only }}
       source_sha: ${{ inputs.source_sha }}
@@ -124,8 +126,9 @@ jobs:
       actions: read
       attestations: read
       contents: read
-    uses: ./.github/workflows/validate.yml
+    uses: ./.github/workflows/validate.yml # zizmor: ignore[self-repository]
     with:
+      coverage_tools_sha: ${{ needs.plan.outputs.coverage_tools_sha }}
       source_commit: ${{ needs.plan.outputs.source_commit }}
       attestation_run_id: ${{ needs.plan.outputs.attestation_run_id }}
     secrets:
@@ -146,7 +149,7 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: ./.github/workflows/build-matrix.yml
+    uses: ./.github/workflows/build-matrix.yml # zizmor: ignore[self-repository]
     with:
       source_commit: ${{ needs.plan.outputs.source_commit }}
       matrix: ${{ needs.plan.outputs.matrix }}
@@ -176,7 +179,7 @@ jobs:
       contents: write
       actions: read
       attestations: read
-    uses: ./.github/workflows/publish.yml
+    uses: ./.github/workflows/publish.yml # zizmor: ignore[self-repository]
     with:
       source_commit: ${{ needs.plan.outputs.source_commit }}
       attestation_run_id: ${{ needs.plan.outputs.attestation_run_id }}
@@ -209,7 +212,7 @@ jobs:
     if: >-
       always() &&
       (github.event_name == 'pull_request' || needs.plan.result == 'success')
-    uses: ./.github/workflows/dial-gate.yml
+    uses: ./.github/workflows/dial-gate.yml # zizmor: ignore[self-repository]
     with:
       candidate_ref: ${{ github.event.inputs.dialgate_candidate_ref || (github.event_name == 'pull_request' && 'master') || needs.plan.outputs.source_commit }}
       run_pr_checks: ${{ github.event_name == 'pull_request' }}
@@ -230,6 +233,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: dial-gate-*
@@ -252,6 +257,8 @@ jobs:
           python3 - <<'PY'
           import json, os, re, sys
           from pathlib import Path
+          from scripts.dial_thresholds import (MEASURED_SAMPLES, ROUNDS, SAMPLES_PER_ROUND, TABLE_HEADER,
+                                               TABLE_DIVIDER, format_row, within_thresholds)
           want = ["windows", "macos", "linux", "android"]
           skipped = set()
           if os.environ.get("REQUIRE_SOURCE_COMMIT") == "false":
@@ -281,7 +288,7 @@ jobs:
               platform = data.get("platform")
               if platform not in want or path.parent.name != f"dial-gate-{platform}" or platform in found:
                   sys.exit("invalid or duplicate dial-gate platform evidence")
-              for field, expected in (("schema_version", 2), ("rounds", 5), ("samples_per_round", 20), ("warmup", 1)):
+              for field, expected in (("schema_version", 2), ("rounds", ROUNDS), ("samples_per_round", SAMPLES_PER_ROUND), ("warmup", 1)):
                   if type(data.get(field)) is not int or data[field] != expected:
                       sys.exit(f"invalid fixed-round metadata for {platform}")
               identity = []
@@ -320,21 +327,21 @@ jobs:
                   if type(row.get("pass")) is not bool:
                       sys.exit(f"invalid protocol verdict for {platform}")
                   for field in ("baseline_samples", "candidate_samples"):
-                      if type(row.get(field)) is not int or row[field] != 100:
+                      if type(row.get(field)) is not int or row[field] != MEASURED_SAMPLES:
                           sys.exit(f"insufficient dial samples for {platform}")
                   rounds = row.get("rounds")
-                  if not isinstance(rounds, list) or len(rounds) != 5:
+                  if not isinstance(rounds, list) or len(rounds) != ROUNDS:
                       sys.exit(f"incomplete dial rounds for {platform}")
                   seen = set()
                   for item in rounds:
                       if not isinstance(item, dict) or type(item.get("round")) is not int:
                           sys.exit(f"invalid dial round for {platform}")
                       index = item["round"]
-                      if index not in range(5) or index in seen:
+                      if index not in range(ROUNDS) or index in seen:
                           sys.exit(f"duplicate or invalid dial round for {platform}")
                       seen.add(index)
                       for field in ("baseline_samples", "candidate_samples"):
-                          if type(item.get(field)) is not int or item[field] != 20:
+                          if type(item.get(field)) is not int or item[field] != SAMPLES_PER_ROUND:
                               sys.exit(f"incomplete dial round samples for {platform}")
                       if item.get("success_pass") is not True:
                           sys.exit(f"failed dial round success gate for {platform}")
@@ -342,8 +349,7 @@ jobs:
           if skipped & set(found):
               sys.exit("skipped platform also produced dial evidence")
           required = [platform for platform in want if platform not in skipped]
-          lines = ["| platform | protocol | baseline | candidate | baseline p95 ms | candidate p95 ms | pass |",
-                   "|---|---|---:|---:|---:|---:|:---:|"]
+          lines = [TABLE_HEADER, TABLE_DIVIDER]
           for platform in want:
               if platform in skipped:
                   lines.append(f"| {platform} | unchanged inputs | | | | | skip |")
@@ -357,26 +363,10 @@ jobs:
               if not data.get("pass"):
                   ok = False
               for row in data.get("rows", []):
-                  def rate(value, n_ok, n):
-                      if not n:
-                          return "n/a"
-                      return f"{value:.2f} ({n_ok}/{n})"
-                  def ms(value):
-                      return "n/a" if value is None else f"{value:.1f}"
-                  mark = "pass" if row.get("pass") else "FAIL"
-                  if not row.get("pass"):
+                  passed = row["pass"] and within_thresholds(row)
+                  if not passed:
                       ok = False
-                  lines.append(
-                      "| {platform} | {protocol} | {b} | {c} | {bp} | {cp} | {mark} |".format(
-                          platform=platform,
-                          protocol=row.get("protocol", ""),
-                          b=rate(row.get("baseline_success_rate") or 0, row.get("baseline_ok") or 0, row.get("baseline_samples") or 0),
-                          c=rate(row.get("candidate_success_rate") or 0, row.get("candidate_ok") or 0, row.get("candidate_samples") or 0),
-                          bp=ms(row.get("baseline_p95_ms")),
-                          cp=ms(row.get("candidate_p95_ms")),
-                          mark=mark,
-                      )
-                  )
+                  lines.append(format_row(platform, row, passed))
           table = "\n".join(lines) + "\n"
           print(table)
           path = os.environ.get("GITHUB_STEP_SUMMARY")
