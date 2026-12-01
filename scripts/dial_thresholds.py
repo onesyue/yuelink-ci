@@ -72,12 +72,12 @@ def measured_median(report, row, role):
 
 def judge(directory, native_status):
     gate_path = directory / "gate.json"
-    gate = json.loads(gate_path.read_text())
+    gate = json.loads(gate_path.read_text(encoding="utf-8"))
     if gate["pass"] is not (native_status == 0) or not gate["rows"]:
         raise ValueError("native status differs from its validated dial verdict")
     if gate["pass"] != all(row["pass"] is True for row in gate["rows"]):
         raise ValueError("platform verdict differs from protocol verdicts")
-    reports = {role: json.loads((directory / (role + ".json")).read_text())
+    reports = {role: json.loads((directory / (role + ".json")).read_text(encoding="utf-8"))
                for role in ("baseline", "candidate")}
     for row in gate["rows"]:
         for role, report in reports.items():
@@ -93,10 +93,12 @@ def judge(directory, native_status):
         if not row["pass"] and not row.get("reason"):
             row["reason"] = "candidate failed dial success or median latency threshold"
     gate["pass"] = all(row["pass"] for row in gate["rows"])
-    gate_path.write_text(json.dumps(gate, indent=2) + "\n")
+    gate_path.write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
     lines = [TABLE_HEADER, TABLE_DIVIDER]
     lines.extend(format_row(gate["platform"], row, row["pass"]) for row in gate["rows"])
     table = "\n".join(lines) + "\n"
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(table, end="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
