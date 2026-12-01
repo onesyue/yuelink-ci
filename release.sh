@@ -233,11 +233,12 @@ fetch_private_source_snapshot() {
       -u GIT_TRACE -u GIT_TRACE_PACKET -u GIT_TRACE_CURL \
       -u GIT_CURL_VERBOSE -u GIT_TRACE_PERFORMANCE \
       git -C "$SOURCE_SNAPSHOT" \
+      -c http.version=HTTP/1.1 \
       -c credential.helper= \
       -c 'credential.helper=!gh auth git-credential' \
       -c "http.lowSpeedLimit=$SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND" \
       -c "http.lowSpeedTime=$SOURCE_FETCH_LOW_SPEED_SECONDS" \
-      fetch --depth=1 --quiet --no-tags \
+      fetch --filter=blob:none --depth=1 --quiet --no-tags \
       "$YUELINK_PRIVATE_REPOSITORY" \
       "refs/tags/$TAG:refs/tags/$TAG" 2>"$FETCH_ERR"; then
       if [[ "$FETCH_ERR" == */yuelink-ci-source-fetch.* ]]; then

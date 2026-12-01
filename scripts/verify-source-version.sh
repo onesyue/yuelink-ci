@@ -14,7 +14,18 @@ if [ "$(git -C "$repo" rev-parse "refs/tags/${tag}^{commit}")" != "$source_sha" 
   echo '::error::source tag does not match the attested source SHA' >&2
   exit 1
 fi
-version="$(git -C "$repo" show "refs/tags/$tag:pubspec.yaml" |
+pubspec_raw=""
+for _attempt in 1 2 3 4; do
+  if pubspec_raw="$(git -C "$repo" \
+      -c http.version=HTTP/1.1 \
+      -c credential.helper= \
+      -c 'credential.helper=!gh auth git-credential' \
+      show "refs/tags/$tag:pubspec.yaml" 2>/dev/null)"; then
+    break
+  fi
+  sleep "$_attempt"
+done
+version="$(printf '%s\n' "$pubspec_raw" |
   sed -nE "s/^version:[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/\1/p")"
 if [ "v$version" != "$tag" ]; then
   echo '::error::source tag differs from pubspec.yaml version; release admission rejected' >&2

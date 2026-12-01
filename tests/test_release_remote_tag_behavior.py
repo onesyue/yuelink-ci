@@ -292,11 +292,12 @@ class ReleaseSourceSnapshotFetchTests(unittest.TestCase):
                 fetch["argv"],
                 [
                     "-C", init["dir"],
+                    "-c", "http.version=HTTP/1.1",
                     "-c", "credential.helper=",
                     "-c", "credential.helper=!gh auth git-credential",
                     "-c", "http.lowSpeedLimit=1000",
                     "-c", "http.lowSpeedTime=60",
-                    "fetch", "--depth=1", "--quiet", "--no-tags",
+                    "fetch", "--filter=blob:none", "--depth=1", "--quiet", "--no-tags",
                     "https://github.com/onesyue/yuelink.git",
                     "refs/tags/v9.8.7:refs/tags/v9.8.7",
                 ],
