@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.202",
+  "channel": "stable",
+  "publishedAt": "2026-11-25T05:53:22Z",
+  "expiresAt": "2026-12-30T05:53:22Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "- 本地配置没有 DNS 设置时，首次连接可以直接使用内置域名和 IP 规则，即使当时无法下载规则。\n",
+  "notesEn": "- When a local configuration has no DNS settings, the first connection can use built-in domain and IP rules while the network is unavailable for rule downloads.\n",
+  "sourceCommit": "4de0a2ca69d697df1a85c1d3db1a2b1ac93919ec",
+  "sha256SumsSha256": "a601c85de1ba3a7f9e71bd409001f9c628bd65870db444c6733171a2a574429c",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-android-arm64-v8a.apk",
+      "sha256": "97e059e2d751b849c084e457ee929fcfd84cc996d91d0726b78f29fae3c3f720"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-android-armeabi-v7a.apk",
+      "sha256": "ca946493e293f8d461e4d6bfad7f58011740db0a6017f6db7b6e292e033b5b57"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-android-x86_64.apk",
+      "sha256": "e80654c83370dbfee65ea8c53b0921cdb5d95f5f93b990c73133d71d816d8d23"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-android-universal.apk",
+      "sha256": "0eb75116bf9602452c2edc1f603fe91cc0fe516ba29ae926689dadbda085b1c9"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-ios.ipa",
+      "sha256": "f9c3228beeb5642708ad2e10ef2465945004ddb2a6bda26b4a34cbaede415e74"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-macos-universal.dmg",
+      "sha256": "51f0f1a22c82f372a9e3ac4988c3a0a3972ecbd0a2248a8e879f739bdaa670bf",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-windows-amd64-setup.exe",
+      "sha256": "6e3c4bd2dad4912a446997369ec267f9136b63659de842d75189d680135e6e8c"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-windows-amd64-portable.zip",
+      "sha256": "e8e70ba824460bce19513f742fee5abd219944def3ccd16ba10f2591e365324f"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.202/YueLink-1.3.202-linux-amd64.AppImage",
+      "sha256": "4659648e49fbf6764a271826d30072eab3c4daead963b070190a32fe58fe16fb"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "33f9b7cde92fa4e998b0aed8e57b075570a0e8e9b8373ea88fed372eb7774ecb",
+    "sha256SumsSha256": "a601c85de1ba3a7f9e71bd409001f9c628bd65870db444c6733171a2a574429c",
+    "payloadBundleSha256": "c336ad3a6b37df43126de42eda81ad1570f16d59c8f5a6b2ef5d5dff45b4e073",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:6EzlhKcHVA4Y3AepXlgJHyAf6CZvB79JKA1LJJJbA22ceCJdoWk/g+5vzZNTRSlZ/Jyn3nYI3NN1eV/wpP60Ag=="
+}
