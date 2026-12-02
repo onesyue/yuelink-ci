@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.210",
+  "channel": "stable",
+  "publishedAt": "2026-12-02T01:38:24Z",
+  "expiresAt": "2027-01-06T01:38:24Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "连接自愈更稳、界面操控更顺。\n\n- 增强桌面端 TUN 冲突自动修复与一键切换系统代理重连，优化 iOS VPN 权限与签名提示。\n- 升级首页仪表盘、节点地区快筛与活跃连接管理界面，优化边缘网关连通性与更新提示。\n",
+  "notesEn": "Steadier tunnel recovery and smoother controls.\n\n- Adds automatic desktop TUN conflict recovery, one-tap System Proxy fallback, and clearer iOS VPN setup guidance.\n- Refines the dashboard, quick node filters, active connection tools, edge selection, and update prompts.\n",
+  "sourceCommit": "f2a108707843f7464d746aac0995c385a79bea36",
+  "sha256SumsSha256": "41573bfd139c1c5c7262b7a8019e27a4755189ce8bd4166fa5030a5c1eb1e95b",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-android-arm64-v8a.apk",
+      "sha256": "55b1dd647a591dc6b71d65384e1ec02807a13405ab5136ceaf1c63ace342c816"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-android-armeabi-v7a.apk",
+      "sha256": "f0652e0849f5b9b4e05ba553078bf7d5e5b5d20348ddae7031926faea0813f41"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-android-x86_64.apk",
+      "sha256": "2f8adb12cf73d4f2ce6bd64a0958f4542720ba2c6214cb007e6a6a0e48e54c85"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-android-universal.apk",
+      "sha256": "6349f0ab4b950533feaad0c3cfbc365feeece97f41ab96966ff2366db21c7bc8"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-ios.ipa",
+      "sha256": "1d9df2f192486cbfb2decaa334993f07a62ff7e54da2718606e1fbe047a3c717"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-macos-universal.dmg",
+      "sha256": "0e117e1ed1537b23611cdf26b62d6e84f4486688943080e6e00cfb8406cb99ae",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-windows-amd64-setup.exe",
+      "sha256": "3432957aedaaab8d6c8c681a308f36244460eb7f487e4ebb6eefc00eed7b5224"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-windows-amd64-portable.zip",
+      "sha256": "1796770a54189b852b75eed0da967f8e22686af428bfce6a7912e0231176c2ef"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.210/YueLink-1.3.210-linux-amd64.AppImage",
+      "sha256": "6b0c9165185eace994b7dbeb8a86d12b5ca9612a4fe9e3121880f6a21a84d9b8"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "5103db526149117caaaf152b13c24677609a287a2ad17db3615e7840aa094a51",
+    "sha256SumsSha256": "41573bfd139c1c5c7262b7a8019e27a4755189ce8bd4166fa5030a5c1eb1e95b",
+    "payloadBundleSha256": "35d706ce41e1e3b36af12578f3af7c0ec785b2b85cb935606114d5fe4edd8854",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:RyESMf0m50EwcbUwGo9jdfAJNBsZs+8PXBVOhTYvr4PLO/H9hyoOpSagM2zXUKfq4+F2e6tC6xnOMNtgcDTNDA=="
+}
