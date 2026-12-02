@@ -14,17 +14,13 @@ if [ "$(git -C "$repo" rev-parse "refs/tags/${tag}^{commit}")" != "$source_sha" 
   echo '::error::source tag does not match the attested source SHA' >&2
   exit 1
 fi
-pubspec_raw=""
-for _attempt in 1 2 3 4; do
-  if pubspec_raw="$(git -C "$repo" \
-      -c http.version=HTTP/1.1 \
-      -c credential.helper= \
-      -c 'credential.helper=!gh auth git-credential' \
-      show "refs/tags/$tag:pubspec.yaml" 2>/dev/null)"; then
-    break
-  fi
-  sleep "$_attempt"
-done
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A partial clone may fetch this blob lazily. Only the object read can retry.
+pubspec_raw="$(bash "$script_dir/release-network.sh" blob git -C "$repo" \
+  -c http.version=HTTP/1.1 \
+  -c credential.helper= \
+  -c 'credential.helper=!gh auth git-credential' \
+  show "refs/tags/$tag:pubspec.yaml")" || exit 1
 version="$(printf '%s\n' "$pubspec_raw" |
   sed -nE "s/^version:[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/\1/p")"
 if [ "v$version" != "$tag" ]; then

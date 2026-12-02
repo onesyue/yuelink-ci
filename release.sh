@@ -8,21 +8,23 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Retry only validated reads; tag creation/push and promotion never enter this helper.
+# shellcheck source=scripts/release-network.sh
+source "$SCRIPT_DIR/scripts/release-network.sh"
+
+# Keep the existing read allowlist, deadlines and artifact isolation.
 gh_read() {
-  python3 "$SCRIPT_DIR/scripts/gh-read-retry.py" "$@"
+  release_gh_read "$SCRIPT_DIR/scripts/gh-read-retry.py" "$@"
 }
 
 SOURCE_SNAPSHOT=""
-FETCH_ERR=""
+GH_ADAPTER_DIR=""
 cleanup() {
   if [[ "$SOURCE_SNAPSHOT" == */yuelink-ci-source-tag.* ]] &&
      [ -d "$SOURCE_SNAPSHOT" ]; then
     rm -rf -- "$SOURCE_SNAPSHOT"
   fi
-  if [[ "$FETCH_ERR" == */yuelink-ci-source-fetch.* ]] &&
-     [ -f "$FETCH_ERR" ]; then
-    rm -f -- "$FETCH_ERR"
+  if [[ "$GH_ADAPTER_DIR" == */yuelink-ci-gh.* ]]; then
+    rm -rf -- "$GH_ADAPTER_DIR"
   fi
 }
 trap cleanup EXIT
@@ -58,6 +60,16 @@ command -v python3 >/dev/null 2>&1 || {
   exit 1
 }
 
+# Install the same transport handling for gh reads made by Python children.
+# Keep the adapter private to this process tree.
+RELEASE_GH_BIN="$(type -P gh)"
+RELEASE_GH_OUTPUT_LIMIT="$(python3 "$SCRIPT_DIR/scripts/constants.py" GH_READ_OUTPUT_LIMIT)"
+RELEASE_GH_ATTEMPT_SECONDS="$(python3 "$SCRIPT_DIR/scripts/constants.py" GH_READ_ATTEMPT_SECONDS)"
+export RELEASE_GH_OUTPUT_LIMIT RELEASE_GH_ATTEMPT_SECONDS
+GH_ADAPTER_DIR="$(mktemp -d "${TMPDIR:-/tmp}/yuelink-ci-gh.XXXXXXXX")"
+ln -s "$SCRIPT_DIR/scripts/release-network.sh" "$GH_ADAPTER_DIR/gh"
+export RELEASE_GH_BIN PATH="$GH_ADAPTER_DIR:$PATH"
+
 verify_clean_master() {
   [ "$(git branch --show-current)" = "master" ] || {
     echo "::error::必须从 yuelink-ci/master 发版。"
@@ -68,7 +80,7 @@ verify_clean_master() {
     exit 1
   }
 
-  git fetch --prune --no-tags origin master
+  release_retry fetch git fetch --prune --no-tags origin master
   [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || {
     echo "::error::本地 master 不是 origin/master；先拉取并确认最新发布门禁。"
     exit 1
@@ -97,9 +109,10 @@ verify_builder_commit() {
 if [ "$ATTEST_ONLY" -eq 1 ]; then
   verify_clean_master
   verify_builder_commit
-  exec python3 "$SCRIPT_DIR/scripts/source_attestation_dispatch.py" ensure \
+  python3 "$SCRIPT_DIR/scripts/source_attestation_dispatch.py" ensure \
     --source-sha "$ATTEST_SOURCE_SHA" \
     --builder-sha "$BUILDER_COMMIT"
+  exit $?
 fi
 
 # GitHub does not expose secret values, but it does expose configured names.
@@ -140,11 +153,11 @@ if ! PRIVATE_TAG_REF_JSON="$(
 fi
 PRIVATE_TAG_OBJECT_SHA="$(jq -er '.object.sha' <<<"$PRIVATE_TAG_REF_JSON")"
 PRIVATE_TAG_REF_TYPE="$(jq -er '.object.type' <<<"$PRIVATE_TAG_REF_JSON")"
-[[ "$PRIVATE_TAG_OBJECT_SHA" =~ ^[0-9a-f]{40}$ ]] &&
-  [ "$PRIVATE_TAG_REF_TYPE" = tag ] || {
+if ! [[ "$PRIVATE_TAG_OBJECT_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+  ! [ "$PRIVATE_TAG_REF_TYPE" = tag ]; then
   echo "::error::私仓 tag ${TAG} 必须是 signed annotated tag，拒绝 lightweight tag。"
   exit 1
-}
+fi
 PRIVATE_TAG_JSON="$(
   gh_read gh api "repos/onesyue/yuelink/git/tags/$PRIVATE_TAG_OBJECT_SHA"
 )"
@@ -216,55 +229,22 @@ fetch_private_source_snapshot() {
   fi
   local -r SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND="$(python3 "$_ci_constants" SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND)"
   local -r SOURCE_FETCH_LOW_SPEED_SECONDS="$(python3 "$_ci_constants" SOURCE_FETCH_LOW_SPEED_SECONDS)"
-  local -r SOURCE_FETCH_ATTEMPTS="$(python3 "$_ci_constants" SOURCE_FETCH_ATTEMPTS)"
   local -r YUELINK_PRIVATE_REPOSITORY="$(python3 "$_ci_constants" YUELINK_PRIVATE_REPOSITORY)"
-  local attempt
-  FETCH_ERR="$(mktemp "${TMPDIR:-/tmp}/yuelink-ci-source-fetch.XXXXXX")"
-  for ((attempt = 1; attempt <= SOURCE_FETCH_ATTEMPTS; attempt++)); do
-    if [[ "$SOURCE_SNAPSHOT" == */yuelink-ci-source-tag.* ]] &&
-       [ -d "$SOURCE_SNAPSHOT" ]; then
-      rm -rf -- "$SOURCE_SNAPSHOT"
-    fi
-    SOURCE_SNAPSHOT="$(mktemp -d "${TMPDIR:-/tmp}/yuelink-ci-source-tag.XXXXXX")"
-    git init -q "$SOURCE_SNAPSHOT"
-    # Clear inherited credential helpers, then use gh. Drop curl/git traces so
-    # a stalled fetch cannot write Authorization headers into the error log.
-    if env \
-      -u GIT_TRACE -u GIT_TRACE_PACKET -u GIT_TRACE_CURL \
-      -u GIT_CURL_VERBOSE -u GIT_TRACE_PERFORMANCE \
-      git -C "$SOURCE_SNAPSHOT" \
-      -c http.version=HTTP/1.1 \
-      -c credential.helper= \
-      -c 'credential.helper=!gh auth git-credential' \
-      -c "http.lowSpeedLimit=$SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND" \
-      -c "http.lowSpeedTime=$SOURCE_FETCH_LOW_SPEED_SECONDS" \
-      fetch --filter=blob:none --depth=1 --quiet --no-tags \
-      "$YUELINK_PRIVATE_REPOSITORY" \
-      "refs/tags/$TAG:refs/tags/$TAG" 2>"$FETCH_ERR"; then
-      if [[ "$FETCH_ERR" == */yuelink-ci-source-fetch.* ]]; then
-        rm -f -- "$FETCH_ERR"
-      fi
-      FETCH_ERR=""
-      return 0
-    fi
-    if [ "$attempt" -lt "$SOURCE_FETCH_ATTEMPTS" ]; then
-      echo "::notice::private source tag fetch failed; retry ${attempt}/${SOURCE_FETCH_ATTEMPTS}." >&2
-      sleep "$attempt"
-    fi
-  done
-  echo '::error::cannot fetch private source tag; release admission rejected' >&2
-  if [ -f "$FETCH_ERR" ]; then
-    sed -E \
-      -e '/^[[:space:]]*(=> )?Send header:/d' \
-      -e '/^[[:space:]]*[Aa]uthorization:/d' \
-      -e '/^[[:space:]]*[Pp]rivate-token:/d' \
-      -e '/^[[:space:]]*[Cc]redential:/d' \
-      -e 's/[Bb]earer[[:space:]]+[A-Za-z0-9._~+/=-]+/Bearer [redacted]/g' \
-      -e 's/(ghp_|github_pat_|gho_|ghu_|ghs_|ghr_)[A-Za-z0-9_]+/[redacted]/g' \
-      -e 's#(https?://)[^[:space:]@/]+@#\1#g' \
-      "$FETCH_ERR" | tail -n 20 >&2
-  fi
-  return 1
+  # Discard the whole private object store after an interrupted transfer.
+  SOURCE_SNAPSHOT="$(env \
+    -u GIT_TRACE -u GIT_TRACE_PACKET -u GIT_TRACE_CURL \
+    -u GIT_CURL_VERBOSE -u GIT_TRACE_PERFORMANCE \
+    bash "${_ci_constants%/*}/release-network.sh" snapshot \
+    -c http.version=HTTP/1.1 \
+    -c credential.helper= \
+    -c 'credential.helper=!gh auth git-credential' \
+    -c "http.lowSpeedLimit=$SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND" \
+    -c "http.lowSpeedTime=$SOURCE_FETCH_LOW_SPEED_SECONDS" \
+    fetch --filter=blob:none --depth=1 --quiet --no-tags \
+    "$YUELINK_PRIVATE_REPOSITORY" "refs/tags/$TAG:refs/tags/$TAG")" || {
+      echo '::error::cannot fetch private source tag; release admission rejected' >&2
+      return 1
+    }
 }
 
 fetch_private_source_snapshot
@@ -276,53 +256,38 @@ bash scripts/verify-source-version.sh "$SOURCE_SNAPSHOT" "$TAG" "$SOURCE_COMMIT"
 echo "✓ 工作区、公开构建器自检和 tag 状态均已验证"
 
 remote_public_tag_state() {
-  local _ci_constants="scripts/constants.py"
-  if [ -n "${SCRIPT_DIR:-}" ] && [ -f "$SCRIPT_DIR/scripts/constants.py" ]; then
-    _ci_constants="$SCRIPT_DIR/scripts/constants.py"
-  fi
-  local -r PUBLIC_TAG_LOOKUP_ATTEMPTS="$(python3 "$_ci_constants" PUBLIC_TAG_LOOKUP_ATTEMPTS)"
-  local status attempt
-  # Only this read is replayed. A transient transport failure does not prove
-  # absence, and an uncertain push must still be resolved by remote readback.
-  for ((attempt = 1; attempt <= PUBLIC_TAG_LOOKUP_ATTEMPTS; attempt++)); do
-    set +e
-    git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1
+  local status
+  if bash "${SCRIPT_DIR:-.}/scripts/release-network.sh" lookup \
+      git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+    echo exists
+  else
     status=$?
-    set -e
-    case "$status" in
-      0) echo exists; return 0 ;;
-      2) echo absent; return 0 ;;
-    esac
-    if [ "$attempt" -lt "$PUBLIC_TAG_LOOKUP_ATTEMPTS" ]; then
-      echo "::notice::远端 tag 读取失败（git ls-remote exit=${status}）；重试只读查询 ${attempt}/${PUBLIC_TAG_LOOKUP_ATTEMPTS}。" >&2
-      sleep "$attempt"
-    fi
-  done
-  echo "::error::无法确定远端 public tag 状态（git ls-remote exit=${status}）；拒绝把网络错误当作不存在。" >&2
-  return 1
+    if [[ $status == 2 ]]; then echo absent; return 0; fi
+    echo "::error::无法确定远端 public tag 状态（git ls-remote exit=${status}）；拒绝把网络错误当作不存在。" >&2
+    return 1
+  fi
 }
 
 inspect_remote_public_tag() {
   local ref_json tag_object_sha ref_type tag_json
   if ! ref_json="$(
-    gh api "repos/onesyue/yuelink-ci/git/ref/tags/$TAG" 2>/dev/null
+    gh api "repos/onesyue/yuelink-ci/git/ref/tags/$TAG"
   )"; then
-    # Only an explicit API 404 means the immutable object is not visible yet.
-    jq -e '.status == "404" or .status == 404' <<<"$ref_json" >/dev/null && return 1
     return 2
   fi
   tag_object_sha="$(jq -er '.object.sha' <<<"$ref_json")" || return 2
   ref_type="$(jq -er '.object.type' <<<"$ref_json")" || return 2
-  [[ "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$ref_type" = tag ] || {
+  if ! [[ "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]] || ! [ "$ref_type" = tag ]; then
     echo "::error::远端 $TAG 已存在但不是 annotated tag；绝不覆盖。" >&2
     return 2
-  }
-  tag_json="$(
-    gh api "repos/onesyue/yuelink-ci/git/tags/$tag_object_sha" 2>/dev/null
-  )" || {
-    jq -e '.status == "404" or .status == 404' <<<"$tag_json" >/dev/null && return 1
+  fi
+  if [[ -n ${EXPECTED_PUBLIC_TAG_OBJECT:-} && $tag_object_sha != "$EXPECTED_PUBLIC_TAG_OBJECT" ]]; then
+    echo "::error::远端 $TAG 的 tag 对象已变化；绝不覆盖。" >&2
     return 2
-  }
+  fi
+  tag_json="$(
+    gh api "repos/onesyue/yuelink-ci/git/tags/$tag_object_sha"
+  )" || return 2
   jq -e --arg tag "$TAG" --arg builder "$BUILDER_COMMIT" \
     --arg message "$PUBLIC_TAG_MESSAGE" '
     # GitHub currently returns a signed annotated tag message as the exact
@@ -385,7 +350,7 @@ wait_for_verified_remote_public_tag() {
         echo "✓ GitHub 已验真 signed public tag: $TAG -> $BUILDER_COMMIT"
         return 0
         ;;
-      1) ;; # Explicitly pending/not visible only.
+      1) ;; # GitHub verification service explicitly pending.
       *) return 1 ;;
     esac
     [ "$attempt" -eq "$PUBLIC_TAG_VERIFY_ATTEMPTS" ] || sleep "$PUBLIC_TAG_VERIFY_INTERVAL_SECONDS"
@@ -396,10 +361,10 @@ wait_for_verified_remote_public_tag() {
 }
 
 inspect_local_public_tag() {
-  local actual_annotation_sha expected_annotation_sha
-  if [ "$(git cat-file -t "$TAG")" != tag ] ||
-     [ "$(git rev-parse "${TAG}^{}")" != "$BUILDER_COMMIT" ] ||
-     ! git verify-tag "$TAG" >/dev/null; then
+  local object=${1:-refs/tags/$TAG} actual_annotation_sha expected_annotation_sha
+  if [ "$(git cat-file -t "$object")" != tag ] ||
+     [ "$(git rev-parse "${object}^{}")" != "$BUILDER_COMMIT" ] ||
+     ! git verify-tag "$object" >/dev/null; then
     echo "::error::本机同名 tag 不是 exact verified signed builder tag；绝不 push/覆盖。" >&2
     return 1
   fi
@@ -410,7 +375,7 @@ inspect_local_public_tag() {
   # Command substitutions carry fixed-size digests, never message text whose
   # terminating bytes the shell could discard.
   if ! actual_annotation_sha="$(
-    git cat-file tag "$TAG" |
+    git cat-file tag "$object" |
       TAG="$TAG" BUILDER_COMMIT="$BUILDER_COMMIT" python3 -c '
 import hashlib
 import os
@@ -452,37 +417,28 @@ print(hashlib.sha256(annotation).hexdigest())
     printf '%s\n' "$PUBLIC_TAG_MESSAGE" |
       python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
   )"
-  [[ "$actual_annotation_sha" =~ ^[0-9a-f]{64}$ ]] &&
-    [ "$actual_annotation_sha" = "$expected_annotation_sha" ] || {
+  if ! [[ "$actual_annotation_sha" =~ ^[0-9a-f]{64}$ ]] ||
+    ! [ "$actual_annotation_sha" = "$expected_annotation_sha" ]; then
     echo "::error::本机同名 signed tag annotation 与 exact source/attestation binding 不一致；绝不 push。" >&2
     return 1
-  }
+  fi
 }
 
-remote_state="$(remote_public_tag_state)"
+remote_state="$(remote_public_tag_state)" || exit 1
+EXPECTED_PUBLIC_TAG_OBJECT=""
+if git show-ref --verify --quiet "refs/tags/$TAG"; then
+  echo "::notice::复用本机 exact signed tag ${TAG}（按 tag 对象核对）。"
+  EXPECTED_PUBLIC_TAG_OBJECT="$(git rev-parse "refs/tags/$TAG")"
+fi
 if [ "$remote_state" = exists ]; then
-  echo "::notice::远端 $TAG 已存在；进入幂等验真，不创建也不覆盖。"
   wait_for_verified_remote_public_tag
 else
-  if git show-ref --verify --quiet "refs/tags/$TAG"; then
-    echo "::notice::复用本机 exact signed tag ${TAG}（此前 push 结果可能不确定）。"
-  else
+  if [[ -z $EXPECTED_PUBLIC_TAG_OBJECT ]]; then
     git tag -s -m "$PUBLIC_TAG_MESSAGE" "$TAG" "$BUILDER_COMMIT"
+    EXPECTED_PUBLIC_TAG_OBJECT="$(git rev-parse "refs/tags/$TAG")"
   fi
-
-  # A prior uncertain push can leave a local signed tag behind. Revalidate the
-  # complete annotation bytes as well as type/peel/signature before *every*
-  # public push; builder equality alone must not authorize a stale run binding.
-  inspect_local_public_tag
-
-  if ! git push origin "refs/tags/$TAG:refs/tags/$TAG"; then
-    echo "::warning::public tag push 返回失败；重新读取远端真相，绝不盲目重推或覆盖。" >&2
-    remote_state="$(remote_public_tag_state)" || exit 1
-    [ "$remote_state" = exists ] || {
-      echo "::error::push 失败且远端 tag 不存在；保留本机 signed tag，修复连接后幂等重跑。" >&2
-      exit 1
-    }
-  fi
+  inspect_local_public_tag "$EXPECTED_PUBLIC_TAG_OBJECT"
+  release_push_tag "refs/tags/$TAG" "$EXPECTED_PUBLIC_TAG_OBJECT"
   wait_for_verified_remote_public_tag
 fi
 

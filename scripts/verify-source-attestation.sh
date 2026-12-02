@@ -11,7 +11,11 @@ set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gh_read() {
-  python3 "$SCRIPT_DIR/gh-read-retry.py" "$@"
+  if [[ -n ${RELEASE_GH_BIN:-} ]]; then
+    bash "$SCRIPT_DIR/release-network.sh" gh-read "$SCRIPT_DIR/gh-read-retry.py" "$@"
+  else
+    python3 "$SCRIPT_DIR/gh-read-retry.py" "$@"
+  fi
 }
 
 REPOSITORY=onesyue/yuelink-ci
@@ -44,6 +48,7 @@ download_attestation_proof() {
 # workflow commit (--source-digest / --signer-digest), and yuelink's tag
 # preflight/promoter require proof.workflowSha == BUILDER_COMMIT. Duplicate
 # dispatches are short-circuited in release.sh / source_attestation_dispatch.py.
+# shellcheck disable=SC2016 # jq binds these variables.
 EXACT_RUN_FILTER='
     ((.workflow_id | tostring) == $workflow_id) and
     (.name == "Source attestation" or
@@ -64,15 +69,15 @@ if [ "${1:-}" = "--same-source" ]; then
   shift 2
   same_export=""
   if [ "${1:-}" = "--export-proof" ]; then
-    [ "$#" -eq 2 ] && [[ "${2:-}" = /* ]] || {
+    if ! [ "$#" -eq 2 ] || ! [[ "${2:-}" = /* ]]; then
       echo "::error::invalid source proof export arguments" >&2
       exit 2
-    }
+    fi
     same_export="$2"
-    [ ! -e "$same_export" ] && [ ! -L "$same_export" ] || {
+    if [[ -e $same_export || -L $same_export ]]; then
       echo "::error::source proof export must be a new file" >&2
       exit 2
-    }
+    fi
   elif [ "$#" -ne 0 ]; then
     echo "::error::invalid same-source reuse arguments" >&2
     exit 2
@@ -114,6 +119,7 @@ if [ "${1:-}" = "--same-source" ]; then
     GH_PROMPT_DISABLED=1 gh_read gh api \
       "repos/$REPOSITORY/actions/workflows/source-attestation.yml/runs?status=success&branch=master&per_page=100&page=${page}" \
       > "$page_json"
+    # shellcheck disable=SC2016 # jq binds these variables.
     list_filter='[.workflow_runs[]?
       | select((.head_sha | type == "string") and (.head_sha | test("^[0-9a-f]{40}$"))
           and (.id | tostring | test("^[1-9][0-9]*$"))
@@ -181,9 +187,9 @@ PROOF_FILE=""
 BUNDLE_FILE=""
 shift 4
 while (( $# )); do
-  [ "$#" -ge 2 ] && [[ "$2" = /* ]] || {
+  if ! [ "$#" -ge 2 ] || ! [[ "$2" = /* ]]; then
     echo "::error::invalid source proof arguments" >&2; exit 2;
-  }
+  fi
   case "$1" in
     --export-proof) option=EXPORT_PROOF ;;
     --export-verified-proof) option=EXPORT_VERIFIED_PROOF ;;
@@ -210,13 +216,13 @@ done
 }
 WORKFLOW_IDENTITY=onesyue/yuelink-ci/.github/workflows/source-attestation.yml
 
-[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
-  [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
-  [[ "$BUILDER_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
-  [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || {
+if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+  ! [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
+  ! [[ "$BUILDER_COMMIT" =~ ^[0-9a-f]{40}$ ]] ||
+  ! [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::invalid source-attestation tag/source/builder/run identity" >&2
   exit 2
-}
+fi
 for command_name in gh jq python3 mktemp find wc tr; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "::error::missing source-attestation verifier command: $command_name" >&2
@@ -254,6 +260,7 @@ WORKFLOW_ID="$(read_active_workflow_id "$workflow_json")" || {
   echo "::error::source-attestation workflow identity is not the exact active workflow" >&2
   exit 1
 }
+# shellcheck disable=SC2016 # jq binds these variables.
 identity_filter='(.id | tostring) == $run and
 '"$EXACT_RUN_FILTER"
 jq -e \
@@ -274,12 +281,12 @@ if [ -n "$PROOF_FILE" ]; then
 else
   download_attestation_proof "$proof_dir"
 fi
-[ -f "$proof" ] && [ ! -L "$proof" ] &&
-  [ "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d '[:space:]')" = 1 ] &&
-  [ -z "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ] || {
+if ! [ -f "$proof" ] || ! [ ! -L "$proof" ] ||
+  ! [ "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d '[:space:]')" = 1 ] ||
+  [ -n "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ]; then
   echo "::error::source-attestation artifact must contain exactly one regular proof file" >&2
   exit 1
-}
+fi
 
 # releaseTag was derived from the source checkout's pubspec.yaml.
 if ! jq -e --arg release "$TAG" '.releaseTag == $release' "$proof" >/dev/null; then
