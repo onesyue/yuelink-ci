@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,10 @@ class AdvanceReplayFloor(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "REFUSED"):
             tool.plan(V210, floor_raw=V211, fixtures=self.tmp)
 
+    def test_same_version_different_bytes_refused(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "same version with different bytes"):
+            tool.plan(V211 + b"\n", floor_raw=V211, fixtures=self.tmp)
+
     def test_tampered_root_refused(self) -> None:
         with self.assertRaisesRegex(SystemExit, "REFUSED"):
             tool.plan(V211.replace(b"1.3.211", b"1.3.299"), floor_raw=V210, fixtures=self.tmp)
@@ -73,6 +78,19 @@ class AdvanceReplayFloor(unittest.TestCase):
         self.assertEqual(rc.returncode, 0, rc.stderr)
         self.assertIn("no change", rc.stdout)
         self.assertEqual(sorted(p.name for p in FIX.iterdir()), before)
+
+    def test_cli_check_against_newer_root_writes_nothing(self) -> None:
+        (self.tmp / "update-manifest-v1.json").write_bytes(V210)
+        before = {p.name: p.read_bytes() for p in self.tmp.iterdir()}
+        rc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"),
+             str(FIX / "update-manifest-v1.3.211.json"), "--check"],
+            env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(rc.returncode, 0, rc.stderr)
+        self.assertIn("would write", rc.stdout)
+        self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()}, before)
 
 
 if __name__ == "__main__":
