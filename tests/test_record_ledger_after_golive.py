@@ -26,9 +26,13 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         )
         recorder.chmod(0o755)
 
-    def run_script(self, live: str, **extra: str) -> subprocess.CompletedProcess[str]:
+    def run_script(self, live: str, raw: bytes | None = None, arg: str = "1.3.205",
+                   **extra: str) -> subprocess.CompletedProcess[str]:
         manifest = self.dir / "update.json"
-        manifest.write_text(json.dumps({"version": live}))
+        if raw is None:
+            manifest.write_text(json.dumps({"version": live}))
+        else:
+            manifest.write_bytes(raw)
         env = {
             **os.environ,
             "YUETO_ROOT": str(self.dir / "yueto"),
@@ -40,7 +44,7 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
             **extra,
         }
         return subprocess.run(
-            ["bash", str(SCRIPT), "1.3.205"], env=env, capture_output=True, text=True, timeout=30
+            ["bash", str(SCRIPT), arg], env=env, capture_output=True, text=True, timeout=30
         )
 
     def test_records_once_live_matches(self) -> None:
@@ -58,6 +62,26 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         ran = self.run_script("1.3.205", RECORDER_RC="3")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn("::warning::", ran.stderr)
+
+    def test_unsigned_live_root_never_moves_the_floor(self) -> None:
+        fixtures = ROOT / "tests/fixtures"
+        before = {p.name: p.read_bytes() for p in fixtures.glob("update-manifest-v1*.json")}
+        ran = self.run_script("1.3.205")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("advance-replay-floor refused", ran.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in fixtures.glob("update-manifest-v1*.json")}, before)
+
+    def test_signed_newer_live_root_advances_the_floor(self) -> None:
+        fixtures = self.dir / "fixtures"
+        fixtures.mkdir()
+        v210 = (ROOT / "tests/fixtures/update-manifest-v1.3.210.json").read_bytes()
+        v211 = (ROOT / "tests/fixtures/update-manifest-v1.3.211.json").read_bytes()
+        (fixtures / "update-manifest-v1.json").write_bytes(v210)
+        ran = self.run_script("1.3.211", raw=v211, arg="1.3.211",
+                              REPLAY_FLOOR_FIXTURES_DIR=str(fixtures))
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual((fixtures / "update-manifest-v1.json").read_bytes(), v211)
+        self.assertEqual((fixtures / "update-manifest-v1.3.210.json").read_bytes(), v210)
 
     def test_bad_version_is_refused(self) -> None:
         ran = subprocess.run(["bash", str(SCRIPT), "v1.3"], capture_output=True, text=True)

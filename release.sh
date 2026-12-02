@@ -493,8 +493,8 @@ if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
   会签名并 CAS 切根（2026-09-03 起），看 run 摘要里的「Root manifest promoted in-pipeline」。
   兜底（该步失败且需人工时，只在 bastion 起一次、绝不中途杀）:
   bash scripts/ci/release-promote-local.sh <X.Y.Z> <source40hex> <candidate64hex>
-  上线验收后:把精确签名根更新到 tests/fixtures/update-manifest-v1.json
-  并把旧根保留为 replay regression fixture；不得从 CDN 动态学习地板。
+  上线验收后:python3 scripts/advance-replay-floor.py <live update.json>
+  自动把精确签名根写入 tests/fixtures/update-manifest-v1.json 并归档旧根（不得手改）；提交后用 yt-push 合入。
   最后收敛 yueto 签名发布账本：见 docs/reconcile-yuelink-pin.md，
   用 scripts/reconcile-yuelink-pin.py 生成验签后的 write-yuelink 参数；release-state 的 yuelink 行须为 OK。"
   # Opt-in: with YUETO_ROOT (and YUELINK_CHECKOUT) set, wait for go-live and
