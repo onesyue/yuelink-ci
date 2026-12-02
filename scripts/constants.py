@@ -141,3 +141,18 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
+
+# Actions retention (scripts/actions-retention.py). Kept here so the literal
+# ratchet continues to treat this file as the single config module.
+RETENTION_GITHUB_API_ORIGIN = "https://api.github.com"
+RETENTION_RUN_DAYS = 30
+RETENTION_CACHE_DAYS = 7
+RETENTION_PER_PAGE = 100
+RETENTION_PAGE_CAP = 100
+RETENTION_READ_PAUSE_SECONDS = 0.25
+RETENTION_WRITE_PAUSE_SECONDS = 1.0
+RETENTION_ATTEMPTS = 4
+RETENTION_WAIT_CEILING_SECONDS = 300
+RETENTION_DELETE_CAP = 1000
+RETENTION_ROUND_CAP = 5
+RETENTION_HTTP_TIMEOUT_SECONDS = 60

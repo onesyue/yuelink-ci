@@ -9,8 +9,8 @@ name: Retention
 # KEEP_RUN_IDS are never deleted. Fresh refs/heads/master caches are kept.
 #
 # Scheduled runs delete. A manual dispatch defaults to dry_run so a first look
-# deletes nothing. Repository variables RETENTION_KEEP_SHAS and
-# RETENTION_KEEP_RUN_IDS (default empty) pin release evidence for scheduled runs.
+# deletes nothing. workflow_dispatch inputs keep_shas / keep_run_ids pin release evidence;
+# scheduled runs use an empty keep-set (the 30-day / 7-day cutoffs still apply).
 
 on:
   schedule:
@@ -58,6 +58,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-          KEEP_SHAS: ${{ inputs.keep_shas || vars.RETENTION_KEEP_SHAS || '' }}
-          KEEP_RUN_IDS: ${{ inputs.keep_run_ids || vars.RETENTION_KEEP_RUN_IDS || '' }}
+          KEEP_SHAS: ${{ inputs.keep_shas || '' }}
+          KEEP_RUN_IDS: ${{ inputs.keep_run_ids || '' }}
         run: python3 scripts/actions-retention.py

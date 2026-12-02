@@ -25,7 +25,7 @@ KEEP_* values abort before any call is made.
 Rate limits: every call is preceded by a pause (reads READ_PAUSE, deletes
 WRITE_PAUSE seconds). A 429, or a 403 that is a rate limit (Retry-After header,
 x-ratelimit-remaining: 0, or "rate limit" in the message), is retried a bounded
-number of times honouring the server's wait; a wait above MAX_WAIT_SECONDS or
+number of times honouring the server's wait; a wait above WAIT_CEILING_SECONDS or
 exhausted retries STOP the run (exit 3). A plain 403 is a permission error, not
 retried. 5xx / network errors are retried with backoff.
 
@@ -46,18 +46,38 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-RUN_RETENTION_DAYS = 30
-CACHE_RETENTION_DAYS = 7
+from pathlib import Path as _Path
+import sys as _sys
+_SCRIPTS = str(_Path(__file__).resolve().parent)
+if _SCRIPTS not in _sys.path:
+    _sys.path.insert(0, _SCRIPTS)
+from constants import (
+    RETENTION_ATTEMPTS,
+    RETENTION_CACHE_DAYS,
+    RETENTION_DELETE_CAP,
+    RETENTION_GITHUB_API_ORIGIN,
+    RETENTION_HTTP_TIMEOUT_SECONDS,
+    RETENTION_PAGE_CAP,
+    RETENTION_PER_PAGE,
+    RETENTION_READ_PAUSE_SECONDS,
+    RETENTION_ROUND_CAP,
+    RETENTION_RUN_DAYS,
+    RETENTION_WAIT_CEILING_SECONDS,
+    RETENTION_WRITE_PAUSE_SECONDS,
+)
+
+RUN_RETENTION_DAYS = RETENTION_RUN_DAYS
+CACHE_RETENTION_DAYS = RETENTION_CACHE_DAYS
 PROTECTED_CACHE_REF = "refs/heads/master"
-DEFAULT_API_URL = "https://api.github.com"
-PER_PAGE = 100
-MAX_PAGES = 100
-READ_PAUSE = 0.25
-WRITE_PAUSE = 1.0
-MAX_RETRIES = 4
-MAX_WAIT_SECONDS = 300
-DEFAULT_MAX_DELETES = 1000
-DEFAULT_MAX_ROUNDS = 5
+DEFAULT_API_URL = RETENTION_GITHUB_API_ORIGIN
+PER_PAGE = RETENTION_PER_PAGE
+PAGE_CAP = RETENTION_PAGE_CAP
+READ_PAUSE = RETENTION_READ_PAUSE_SECONDS
+WRITE_PAUSE = RETENTION_WRITE_PAUSE_SECONDS
+ATTEMPTS = RETENTION_ATTEMPTS
+WAIT_CEILING_SECONDS = RETENTION_WAIT_CEILING_SECONDS
+DELETE_CAP = RETENTION_DELETE_CAP
+ROUND_CAP = RETENTION_ROUND_CAP
 RUN_ID_RE = re.compile(r"^\d+$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -86,7 +106,7 @@ def urllib_transport(method: str, url: str, headers: dict):
     opener = urllib.request.build_opener(_NoRedirect)
     request = urllib.request.Request(url, method=method, headers=headers)
     try:
-        with opener.open(request, timeout=60) as response:
+        with opener.open(request, timeout=RETENTION_HTTP_TIMEOUT_SECONDS) as response:
             return response.status, dict(response.headers.items()), response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers.items()), exc.read()
@@ -116,7 +136,7 @@ class Client:
                    "Authorization": f"Bearer {self._token}", "User-Agent": "yueto-ci-retention",
                    **(headers or {})}
         pause = self._read_pause if method == "GET" else self._write_pause
-        for attempt in range(MAX_RETRIES + 1):
+        for attempt in range(ATTEMPTS + 1):
             self._sleep(pause)
             status, response_headers, body = self._transport(method, url, headers)
             response_headers = {str(k).lower(): str(v) for k, v in response_headers.items()}
@@ -125,11 +145,11 @@ class Client:
             message = _message(body)
             if status == 429 or (status == 403 and _is_rate_limit(response_headers, message)):
                 wait = _rate_limit_wait(response_headers, attempt, self._clock())
-                if attempt == MAX_RETRIES or wait > MAX_WAIT_SECONDS:
+                if attempt == ATTEMPTS or wait > WAIT_CEILING_SECONDS:
                     raise RateLimited(status, f"rate limited, stopping (wait {wait:.0f}s): {message}")
                 self._sleep(wait)
                 continue
-            if (status == 0 or status >= 500) and attempt < MAX_RETRIES:
+            if (status == 0 or status >= 500) and attempt < ATTEMPTS:
                 self._sleep(min(2 ** (attempt + 1), 30))
                 continue
             raise ApiError(status, message or "request failed")
@@ -137,13 +157,13 @@ class Client:
 
     def paginate(self, path, key, params=None):
         items = []
-        for page in range(1, MAX_PAGES + 1):
+        for page in range(1, PAGE_CAP + 1):
             _, data = self.request("GET", path, {**(params or {}), "per_page": PER_PAGE, "page": page})
             batch = (data or {}).get(key) or []
             items.extend(batch)
             if len(batch) < PER_PAGE:
                 return items
-        print(f"warning: {path} truncated at {MAX_PAGES} pages")
+        print(f"warning: {path} truncated at {PAGE_CAP} pages")
         return items
 
 
@@ -346,8 +366,8 @@ def prune_caches(client, repo, now, summary, dry_run, budget):
                 summary, "caches", dry_run)
 
 
-def run(client, repo, now, keep, dry_run=False, max_deletes=DEFAULT_MAX_DELETES,
-        max_rounds=DEFAULT_MAX_ROUNDS) -> Summary:
+def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
+        max_rounds=ROUND_CAP) -> Summary:
     summary = Summary()
     try:
         runs = collect_old_runs(client, repo, now)
@@ -371,9 +391,9 @@ def main(argv=None, env=None, transport=urllib_transport, sleep=time.sleep, now=
     parser.add_argument("--repo", default=env.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--dry-run", action="store_true",
                         default=env.get("RETENTION_DRY_RUN", "").lower() in ("1", "true", "yes"))
-    parser.add_argument("--max-deletes", type=int, default=DEFAULT_MAX_DELETES,
+    parser.add_argument("--max-deletes", type=int, default=DELETE_CAP,
                         help="per-category deletion budget for one invocation")
-    parser.add_argument("--max-rounds", type=int, default=DEFAULT_MAX_ROUNDS)
+    parser.add_argument("--max-rounds", type=int, default=ROUND_CAP)
     args = parser.parse_args(argv)
     try:
         token = env.get("GITHUB_TOKEN", "")

@@ -200,7 +200,7 @@ class ActionsRetention(unittest.TestCase):
         env = Env(fake)
         code, out = env.main(module=module)
         self.assertEqual(code, 3, out)
-        self.assertEqual(len(fake.deleted("runs")), module.MAX_RETRIES + 1)
+        self.assertEqual(len(fake.deleted("runs")), module.ATTEMPTS + 1)
         self.assertIn(2, fake.runs, "no further deletion once stopped")
 
     def test_rate_limit_wait_beyond_the_cap_stops_instead_of_sleeping(self):
