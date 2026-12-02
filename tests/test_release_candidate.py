@@ -1,20 +1,22 @@
 """Exercise live patch allocation and both hosted release admission boundaries."""
 
+import hashlib
 import json
 import os
-from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import chdir
+from pathlib import Path
 from unittest.mock import patch
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from scripts import check_packaging_icons as packaging_icons
 from scripts import release_candidate as candidate
 from scripts import stable_preflight
 
@@ -25,13 +27,22 @@ TAG = "v1.3.212"
 
 class CandidateTests(unittest.TestCase):
     def setUp(self):
-        self.dry_run: dict[str, object] = dict(id=17, run_attempt=2, run_number=5, status="completed", conclusion="success",
-                        display_title=f"Release dry run {SOURCE}", path=".github/workflows/release-dry-run.yml",
-                        event="workflow_dispatch", head_branch="master", head_sha=BUILDER,
-                        repository={"full_name": candidate.REPOSITORY})
+        self.dry_run: dict[str, object] = {
+            "id": 17,
+            "run_attempt": 2,
+            "run_number": 5,
+            "status": "completed",
+            "conclusion": "success",
+            "display_title": f"Release dry run {SOURCE}",
+            "path": ".github/workflows/release-dry-run.yml",
+            "event": "workflow_dispatch",
+            "head_branch": "master",
+            "head_sha": BUILDER,
+            "repository": {"full_name": candidate.REPOSITORY},
+        }
         self.runs = [self.dry_run]
-        self.job = dict(name=f"Pre-tag receipt {TAG} 41/3", status="completed", conclusion="success")
-        self.proof = dict(status="completed", conclusion="success", run_attempt=3)
+        self.job = {"name": f"Pre-tag receipt {TAG} 41/3", "status": "completed", "conclusion": "success"}
+        self.proof = {"status": "completed", "conclusion": "success", "run_attempt": 3}
         self.enterContext(patch.object(candidate, "github", side_effect=self.github))
         self.enterContext(patch.object(candidate, "live_tag", return_value=candidate.next_tag("1.3.211")))
 
@@ -52,9 +63,11 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(candidate.next_tag("1.3.211"), TAG, "increment only the live patch")
         self.require()
         self.require()
-        with patch.object(candidate, "live_tag", return_value=candidate.next_tag("1.3.212")):
-            with self.assertRaisesRegex(ValueError, "live \\+ 1 patch"):
-                self.require()
+        with (
+            patch.object(candidate, "live_tag", return_value=candidate.next_tag("1.3.212")),
+            self.assertRaisesRegex(ValueError, "live \\+ 1 patch"),
+        ):
+            self.require()
 
     def test_skip_and_live_reuse_are_refused(self):
         for tag in ("v1.3.213", "v1.3.211", "v1.4.0", "v1.3.0212"):
@@ -87,9 +100,12 @@ class CandidateTests(unittest.TestCase):
         for field, value in (("name", "Pre-tag receipt v1.3.213 41/3"),
                              ("name", f"Pre-tag receipt {TAG} 43/3"),
                              ("name", f"Pre-tag receipt {TAG} 41/2"), ("conclusion", "skipped")):
-            with self.subTest(value=value), patch.dict(self.job, {field: value}):
-                with self.assertRaisesRegex(ValueError, "missing successful receipt job"):
-                    self.require()
+            with (
+                self.subTest(value=value),
+                patch.dict(self.job, {field: value}),
+                self.assertRaisesRegex(ValueError, "missing successful receipt job"),
+            ):
+                self.require()
         with patch.dict(self.proof, conclusion="failure"), self.assertRaisesRegex(ValueError, "attestation is not green"):
             self.require()
 
@@ -121,7 +137,7 @@ class AbandonedTagTests(unittest.TestCase):
                     candidate.require_receipt(tag, SOURCE, BUILDER, "41")
 
     def test_entries_need_reason_evidence_decision_and_unique_valid_tags(self):
-        good = dict(tag="v1.3.212", reason="r", evidence="e", decision="d")
+        good = {"tag": "v1.3.212", "reason": "r", "evidence": "e", "decision": "d"}
         bad = [
             {**good, "reason": " "}, {**good, "evidence": ""}, {**good, "decision": None},
             {**good, "tag": "1.3.212"}, {**good, "tag": "v1.3.0212"}, {**good, "extra": "x"},
@@ -146,20 +162,48 @@ class LiveRootTests(unittest.TestCase):
     def test_tampered_manifest_cannot_allocate_a_version(self):
         manifest = json.loads((ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes())
         manifest["version"] = candidate.next_tag(manifest["version"])[1:]
-        with patch.object(candidate, "read_live_manifest", return_value=json.dumps(manifest).encode()):
-            with self.assertRaisesRegex(ValueError, "signature"):
-                candidate.live_tag()
+        with (
+            patch.object(candidate, "read_live_manifest", return_value=json.dumps(manifest).encode()),
+            self.assertRaisesRegex(ValueError, "signature"),
+        ):
+            candidate.live_tag()
 
     def test_transport_failure_and_oversized_response_are_closed(self):
-        with patch.object(candidate.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "curl")):
-            with self.assertRaises(subprocess.CalledProcessError):
-                candidate.live_tag()
-        with patch.object(candidate, "read_live_manifest", return_value=b"a" * (candidate.MAX_UPDATE_MANIFEST_BYTES + 1)):
-            with self.assertRaisesRegex(ValueError, "exceeds size limit"):
-                candidate.live_tag()
+        with (
+            patch.object(candidate.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "curl")),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            candidate.live_tag()
+        with (
+            patch.object(candidate, "read_live_manifest", return_value=b"a" * (candidate.MAX_UPDATE_MANIFEST_BYTES + 1)),
+            self.assertRaisesRegex(ValueError, "exceeds size limit"),
+        ):
+            candidate.live_tag()
 
 
 class PreflightTests(unittest.TestCase):
+    @staticmethod
+    def _png_header(width: int, height: int) -> bytes:
+        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height)
+
+    def _write_manifest(self, entries: list[tuple[str, str, object]]) -> None:
+        Path("brand").mkdir(exist_ok=True)
+        targets = []
+        for rel_path, variant, size in entries:
+            digest = hashlib.sha256(Path(rel_path).read_bytes()).hexdigest()
+            targets.append(
+                {
+                    "path": rel_path,
+                    "variant": variant,
+                    "size": size,
+                    "sha256": digest,
+                }
+            )
+        Path("brand/brand-assets.manifest.json").write_text(
+            json.dumps({"schema": 1, "repo": "yuelink", "targets": targets}),
+            encoding="utf-8",
+        )
+
     def setUp(self):
         root = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(chdir(root))
@@ -168,13 +212,27 @@ class PreflightTests(unittest.TestCase):
         images = [{"filename": f"app_icon_{size}.png"} for size in (16, 32, 64, 128, 256, 512, 1024)]
         (self.iconset / "Contents.json").write_text(json.dumps({"images": images}))
         Path("assets").mkdir()
-        Path("assets/icon.png").write_bytes(b"fixture")
+        Path("assets/icon.png").write_bytes(self._png_header(1024, 1024))
+        Path("assets/icon_desktop.png").write_bytes(self._png_header(1024, 1024))
+        Path("assets/dmg_background.png").write_bytes(self._png_header(660, 400))
+        manifest_entries: list[tuple[str, str, object]] = [
+            ("assets/dmg_background.png", "dmg", [660, 400]),
+            ("assets/icon.png", "full", 1024),
+            ("assets/icon_desktop.png", "squircle", 1024),
+        ]
         for image in images:
             path = self.iconset / image["filename"]
             size = int(path.stem.removeprefix("app_icon_"))
-            path.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", size, size))
-        self.env = dict(GITHUB_REF="refs/heads/master", GITHUB_WORKFLOW="Release dry run",
-                        GITHUB_EVENT_NAME="workflow_dispatch", RELEASE_TAG=TAG)
+            path.write_bytes(self._png_header(size, size))
+            manifest_entries.append((path.as_posix(), "squircle", size))
+        self._write_manifest(manifest_entries)
+        self.manifest_entries = manifest_entries
+        self.env = {
+            "GITHUB_REF": "refs/heads/master",
+            "GITHUB_WORKFLOW": "Release dry run",
+            "GITHUB_EVENT_NAME": "workflow_dispatch",
+            "RELEASE_TAG": TAG,
+        }
         self.enterContext(patch.dict(os.environ, self.env))
         self.execute = self.enterContext(patch.object(stable_preflight.subprocess, "run"))
 
@@ -183,17 +241,22 @@ class PreflightTests(unittest.TestCase):
             with self.subTest(ref=ref), patch.dict(os.environ, GITHUB_REF=ref):
                 self.execute.reset_mock()
                 self.assertEqual(stable_preflight.main(), 0)
-                release, icons = self.execute.call_args_list
+                release, compare_icons, icons = self.execute.call_args_list
                 self.assertEqual(release.args[0], ["bash", "scripts/ci/release_preflight.sh"])
                 self.assertEqual(release.kwargs["env"]["GITHUB_REF"], f"refs/tags/{TAG}")
                 self.assertEqual(os.environ["GITHUB_REF"], ref)
                 self.assertTrue(release.kwargs["check"], "source preflight failure must block receipt")
+                self.assertEqual(
+                    compare_icons.args[0][:5],
+                    [sys.executable, "scripts/check_brand_parity.py", "--root", ".", "--compare-artifacts"],
+                )
+                self.assertTrue(compare_icons.kwargs["check"], "artifact comparison failure must block receipt")
                 self.assertEqual(icons.args[0], ["dart", "run", "tool/round_appicon.dart"])
                 self.assertTrue(icons.kwargs["check"], "packaging failure must block receipt")
 
     def test_failure_in_source_preflight_or_packager_blocks_the_receipt(self):
         failure = subprocess.CalledProcessError(1, "fixture")
-        for results in ([failure], [None, failure]):
+        for results in ([failure], [None, failure], [None, None, failure]):
             with self.subTest(results=results), self.assertRaises(subprocess.CalledProcessError):
                 self.execute.side_effect = results
                 stable_preflight.main()
@@ -201,9 +264,12 @@ class PreflightTests(unittest.TestCase):
     def test_untrusted_rehearsal_context_does_not_start_the_source_gate(self):
         for field, value in (("GITHUB_REF", "refs/heads/side"), ("GITHUB_WORKFLOW", "Build YueLink"),
                              ("GITHUB_EVENT_NAME", "push")):
-            with self.subTest(value=value), patch.dict(os.environ, {field: value}):
-                with self.assertRaisesRegex(ValueError, "requires the release dry-run workflow on master"):
-                    stable_preflight.main()
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {field: value}),
+                self.assertRaisesRegex(ValueError, "requires the release dry-run workflow on master"),
+            ):
+                stable_preflight.main()
             self.execute.assert_not_called()
 
     def test_missing_packaging_input_or_catalog_entry_blocks_preflight(self):
@@ -216,6 +282,25 @@ class PreflightTests(unittest.TestCase):
             stable_preflight.main()
         (self.iconset / "Contents.json").write_text('{"images":[]}')
         with self.assertRaisesRegex(ValueError, "icon catalog differs"):
+            stable_preflight.main()
+
+    def test_unmanaged_or_retired_packaging_icon_blocks_preflight(self):
+        filtered = [row for row in self.manifest_entries if row[0] != "assets/dmg_background.png"]
+        self._write_manifest(filtered)
+        with self.assertRaisesRegex(ValueError, "UNMANAGED-PACKAGING-ICON: assets/dmg_background.png"):
+            stable_preflight.main()
+
+        self._write_manifest(self.manifest_entries)
+        manifest_path = Path("brand/brand-assets.manifest.json")
+        retired_sha = next(iter(packaging_icons.RETIRED_LOGO_SHA256))
+        doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        doc["targets"][0]["sha256"] = retired_sha
+        manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "RETIRED-LOGO-HASH"):
+            stable_preflight.main()
+
+        manifest_path.unlink()
+        with self.assertRaisesRegex(ValueError, "BRAND-MANIFEST-MISSING"):
             stable_preflight.main()
 
 
