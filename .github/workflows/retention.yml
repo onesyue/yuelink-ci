@@ -1,0 +1,63 @@
+name: Retention
+
+# Recurring GitHub Actions retention so old runs, artifacts and caches do not
+# regrow (t1604u). Uses only this workflow's own GITHUB_TOKEN with
+# actions: write and contents: read; no PAT is read or minted.
+#
+# Completed runs and artifacts older than 30 days and caches not accessed for
+# 7 days are deleted. Incomplete runs, anything younger, and KEEP_SHAS /
+# KEEP_RUN_IDS are never deleted. Fresh refs/heads/master caches are kept.
+#
+# Scheduled runs delete. A manual dispatch defaults to dry_run so a first look
+# deletes nothing. Repository variables RETENTION_KEEP_SHAS and
+# RETENTION_KEEP_RUN_IDS (default empty) pin release evidence for scheduled runs.
+
+on:
+  schedule:
+    - cron: '47 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'List what would be deleted without deleting'
+        required: false
+        type: boolean
+        default: true
+      keep_shas:
+        description: 'Extra head SHAs to keep (comma separated)'
+        required: false
+        type: string
+        default: ''
+      keep_run_ids:
+        description: 'Extra run ids to keep (comma separated)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retention
+  cancel-in-progress: false
+
+jobs:
+  actions:
+    name: Prune Actions runs, artifacts and caches
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout retention script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Prune
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RETENTION_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          KEEP_SHAS: ${{ inputs.keep_shas || vars.RETENTION_KEEP_SHAS || '' }}
+          KEEP_RUN_IDS: ${{ inputs.keep_run_ids || vars.RETENTION_KEEP_RUN_IDS || '' }}
+        run: python3 scripts/actions-retention.py
