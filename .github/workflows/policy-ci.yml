@@ -3,7 +3,7 @@ name: Policy CI
 on:
   pull_request: {}
   push:
-    branches: [master]
+    branches: [master, 'lane/**']
   workflow_dispatch:
     inputs:
       yuelink_sha:
@@ -45,9 +45,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # This job is the required status check on pull_request and on push
-      # to master. The step scans this repository's tree and, on a pull
-      # request, only the commits unique to that request.
+      # Lane pushes run this required check on the commit that will land on master.
+      # Gitleaks scans the tree and the commit range when the event supplies one.
       - name: Scan secrets with pinned Gitleaks
         run: python3 scripts/gitleaks_scan.py
 
