@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.211",
+  "version": "1.3.213",
   "channel": "stable",
-  "publishedAt": "2026-12-02T06:53:59Z",
-  "expiresAt": "2027-01-06T06:53:59Z",
+  "publishedAt": "2026-12-02T14:29:23Z",
+  "expiresAt": "2027-01-06T14:29:23Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "焕新视觉体验与时光回忆剧场。\n\n- 全面升级明暗双色空间层级、仪表盘星轨连接盘与实时流量波形展示。\n- 重构「时光回忆」双栏画廊与六幕年度故事卡，支持月度签到点按回看与总览海报一键保存分享。\n",
-  "notesEn": "Refreshed visual hierarchy and Studio Memories theater.\n\n- Upgrades light and dark spatial surfaces, the orbital connection dial, and live throughput sparklines across the dashboard and client views.\n- Rebuilds Memories into an adaptive dual-column gallery and six-chapter annual story with interactive monthly heat readouts and clean poster export without desktop clipping.\n",
-  "sourceCommit": "a0a3529aabb0380b3286563c489d9c3280c6e44c",
-  "sha256SumsSha256": "614bebd390b6b608f9bc89f0dbd241ea842683c3bba40bb8eca4d068444f3637",
+  "notes": "全平台图标统一与时光回忆细节修复。\n\n- Android、iOS、macOS、Windows、Linux 的应用图标、托盘、安装包、启动页与通知图标统一为蓝色星轨 Y 标志。\n- 时光回忆年度故事的翻页按钮改用标准箭头，触控区域更大，窄屏与英文界面不再裁切文字。\n",
+  "notesEn": "Unified app icons across platforms and Memories polish.\n\n- Android, iOS, macOS, Windows and Linux now share the same blue orbital Y mark for the app icon, tray, installer, splash screen and notifications.\n- The Memories annual story uses standard arrow buttons with larger touch targets, and labels no longer clip on narrow screens or in English.\n",
+  "sourceCommit": "d8e52835a2408ae345f7d88586edfab9d1a1fd04",
+  "sha256SumsSha256": "7f5ee6190d6ba14e9a34e678e7ab807986b37275d3c79a33b034ac79a60b1f9a",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-android-arm64-v8a.apk",
-      "sha256": "d74b0d3d07a85e0528951a2d10b0f6e26f8011f08ed6dbd77909666fcd8774b8"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-android-arm64-v8a.apk",
+      "sha256": "bb98f4c04ff8c74c373d6e021292b4e57d8b10bd9832525028b3f9e38ab1fa5d"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-android-armeabi-v7a.apk",
-      "sha256": "dfc2839ddf8a713df19230ccdf8419b4847f642226fc9dd812c939a05f0bf7f1"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-android-armeabi-v7a.apk",
+      "sha256": "fd223f111dcc1a703a8040720872b0de439db2231ca2238ad935078bdc8527b0"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-android-x86_64.apk",
-      "sha256": "a1c219ccb49d382fd484d005996925a33a8497896f765afcd56a79d27953fa72"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-android-x86_64.apk",
+      "sha256": "8bb445c7ec9bcf6b5ca9714c1b59b73e0420c115c8cdeed1db6e8a50300ad579"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-android-universal.apk",
-      "sha256": "967f24b73fc12cd9f1fc5eb90607588a3609e713eee7dbcbd145786a6ca1bd0e"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-android-universal.apk",
+      "sha256": "2ce017c542495d9410f38bec9e997a7cd7aab2ad83e0d8f5f04e3e1f6587074c"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-ios.ipa",
-      "sha256": "a25b6c1c8b141b4718c24edaa28ea75a529bedfca03ac58a01df9df384d9c83c"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-ios.ipa",
+      "sha256": "e8eac92a1ae4f679c88ec323cd128f63f955cd7c454d5f107a7b9cc820637fd5"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-macos-universal.dmg",
-      "sha256": "d6c1d03e4251653bc2f6eb7956a2e3ebe0d77973a7843cde5de30ca884bd3a82",
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-macos-universal.dmg",
+      "sha256": "ecff4e0fb358edb3e341859c8a1b4be7b54dd79b8a7446c721f7fc26e5b91d8a",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-windows-amd64-setup.exe",
-      "sha256": "22f43dd0bc66386377950e28fd67bb94003e3c06754bfcd7cbcc928a2fbdc1c3"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-windows-amd64-setup.exe",
+      "sha256": "2a51d98e9116e78ba8eae2579cb31e92a8218cfe3ec73798cbbebd9a8eff7cb5"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-windows-amd64-portable.zip",
-      "sha256": "21fcd378571691b08a600a4f2cf2f50a7a978d12049b14e8e6b1c98c331cb806"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-windows-amd64-portable.zip",
+      "sha256": "780076dd7d611dc52fd4f44faa0048b4347cc0fd8ad992d67a7b9984fdadd029"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.211/YueLink-1.3.211-linux-amd64.AppImage",
-      "sha256": "6a39d3ff4341afcd413db0807483d7380e5b9100eb0b9efe949b734ae16fe2a0"
+      "url": "https://yuetong.app/v1.3.213/YueLink-1.3.213-linux-amd64.AppImage",
+      "sha256": "1caedac4c28acfe2496085d7728f9667c4a2b9cd23ccc153bad851cca13d6659"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "494ada0ff4fd631b4a995f23dd16c561ff551dff1eecfb281ddcc72867bb9bbd",
-    "sha256SumsSha256": "614bebd390b6b608f9bc89f0dbd241ea842683c3bba40bb8eca4d068444f3637",
-    "payloadBundleSha256": "261893c783fb149942590a634d9d55db7cf4bc1bfb569bfa48c04b59c0035031",
+    "candidateSha256": "a9008ce37f32fcfd30d68d3dc1ae8faacdb9ed4f5a06dfa3ffd06527ef0b85f4",
+    "sha256SumsSha256": "7f5ee6190d6ba14e9a34e678e7ab807986b37275d3c79a33b034ac79a60b1f9a",
+    "payloadBundleSha256": "2b421cddb7744fd3d659d0dd5fa771213d9a133f232dfb7c8981ffd3c615ccb7",
     "payloadCount": 19
   },
-  "sig": "ed25519:9jiFFQlAtuCOVSej0fEOAzGvL1ae8emiUrPpbv9wyl7VEdSjPO+3OIklaFALkzK5yOHL+UBiAS1bQ79MqNwSBw=="
+  "sig": "ed25519:1qtUHh77+ovd0L4wXTwejah4lsNjboOhvSQFNgyrSIB+mLPFZdFWKIEYmZjiar/7+NBqn3reOa12zES82OsZDQ=="
 }
