@@ -15,7 +15,15 @@ PRUNE_R2 = ROOT / ".github/workflows/nightly.yml"
 # 归档的旧签名根，用来证明「签名合法但版本更旧」会被单调地板拒绝。
 # 指向**最近**的那一个而不是最老的：上一版真正在 CDN 上服役过的根
 # 是最现实的回放样本。更早的那些仍留在仓里。
-OLDER_FIXTURE = ROOT / "tests/fixtures/update-manifest-v1.3.211.json"
+_FLOOR_SPEC = importlib.util.spec_from_file_location(
+    "advance_replay_floor_for_tests", ROOT / "scripts/advance-replay-floor.py"
+)
+assert _FLOOR_SPEC and _FLOOR_SPEC.loader
+_FLOOR_TOOL = importlib.util.module_from_spec(_FLOOR_SPEC)
+_FLOOR_SPEC.loader.exec_module(_FLOOR_TOOL)
+# Derived, never hand-edited: scripts/advance-replay-floor.py archives the
+# previous floor as update-manifest-v<old>.json when it advances.
+OLDER_FIXTURE = _FLOOR_TOOL.newest_archive()
 # 1.3.6 是最后一个没有可选 `notesEn` 的真实签名根。它单独覆盖旧 schema
 # 兼容性；不能复用紧邻 replay fixture，因为 1.3.7 起该字段已经存在。
 LEGACY_WITHOUT_OPTIONAL_FIXTURE = (
