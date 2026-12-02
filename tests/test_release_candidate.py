@@ -100,6 +100,48 @@ class CandidateTests(unittest.TestCase):
                 candidate.require_receipt(TAG, source, BUILDER, run_id)
 
 
+class AbandonedTagTests(unittest.TestCase):
+    def test_registry_records_the_burned_windows_crlf_tag(self):
+        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212"}))
+
+    def test_allocation_passes_only_over_recorded_abandoned_tags(self):
+        burned = frozenset({"v1.3.212"})
+        self.assertEqual(candidate.allocate_tag("1.3.211", burned), "v1.3.213")
+        self.assertEqual(candidate.allocate_tag("1.3.211", frozenset()), "v1.3.212")
+        self.assertEqual(candidate.allocate_tag("1.3.212", burned), "v1.3.213")
+        self.assertEqual(candidate.allocate_tag("1.3.211", frozenset({"v1.3.212", "v1.3.213"})), "v1.3.214")
+        # An unrecorded gap is still a skip: only listed tags are passed over.
+        self.assertEqual(candidate.allocate_tag("1.3.211", frozenset({"v1.3.213"})), "v1.3.212")
+
+    def test_live_tag_uses_the_registry_and_admission_refuses_other_numbers(self):
+        with patch.object(candidate, "live_tag", return_value=candidate.allocate_tag("1.3.211")):
+            self.assertEqual(candidate.live_tag(), "v1.3.213")
+            for tag in ("v1.3.212", "v1.3.214", "v1.3.211"):
+                with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "live \\+ 1 patch"):
+                    candidate.require_receipt(tag, SOURCE, BUILDER, "41")
+
+    def test_entries_need_reason_evidence_decision_and_unique_valid_tags(self):
+        good = dict(tag="v1.3.212", reason="r", evidence="e", decision="d")
+        bad = [
+            {**good, "reason": " "}, {**good, "evidence": ""}, {**good, "decision": None},
+            {**good, "tag": "1.3.212"}, {**good, "tag": "v1.3.0212"}, {**good, "extra": "x"},
+            {"tag": "v1.3.212"},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "abandoned.json"
+            for entry in bad:
+                with self.subTest(entry=entry), self.assertRaises(ValueError):
+                    path.write_text(json.dumps({"schema": 1, "abandoned": [entry]}))
+                    candidate.abandoned_tags(path)
+            for document in ({"schema": 2, "abandoned": []}, {"schema": 1}, []):
+                with self.subTest(document=document), self.assertRaises(ValueError):
+                    path.write_text(json.dumps(document))
+                    candidate.abandoned_tags(path)
+            path.write_text(json.dumps({"schema": 1, "abandoned": [good, good]}))
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                candidate.abandoned_tags(path)
+
+
 class LiveRootTests(unittest.TestCase):
     def test_tampered_manifest_cannot_allocate_a_version(self):
         manifest = json.loads((ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes())

@@ -14,6 +14,8 @@ from source_attestation_dispatch import PAGE_SIZE, REPOSITORY
 
 SCRIPTS = Path(__file__).resolve().parent
 WORKFLOW = "release-dry-run.yml"
+ABANDONED = SCRIPTS / "abandoned_tags.json"
+TAG_PATTERN = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 
 
 def next_tag(version: object) -> str:
@@ -21,6 +23,34 @@ def next_tag(version: object) -> str:
         raise ValueError("invalid live stable version")
     major, minor, patch = version.split(".")
     return f"v{major}.{minor}.{int(patch) + 1}"
+
+
+def abandoned_tags(path: Path = ABANDONED) -> frozenset[str]:
+    """Tags that can never publish, each recorded with its reason, evidence and owner decision."""
+    document = json.loads(path.read_bytes())
+    if not isinstance(document, dict) or document.get("schema") != 1 or not isinstance(document.get("abandoned"), list):
+        raise ValueError("invalid abandoned tag registry")
+    tags = []
+    for entry in document["abandoned"]:
+        if not isinstance(entry, dict) or set(entry) != {"tag", "reason", "evidence", "decision"}:
+            raise ValueError("invalid abandoned tag entry")
+        if not isinstance(entry["tag"], str) or not TAG_PATTERN.fullmatch(entry["tag"]):
+            raise ValueError("invalid abandoned tag entry")
+        if not all(isinstance(entry[key], str) and entry[key].strip() for key in ("reason", "evidence", "decision")):
+            raise ValueError("abandoned tag needs a reason, evidence and owner decision")
+        tags.append(entry["tag"])
+    if len(set(tags)) != len(tags):
+        raise ValueError("duplicate abandoned tag")
+    return frozenset(tags)
+
+
+def allocate_tag(version: object, abandoned: frozenset[str] | None = None) -> str:
+    """The live patch + 1, passing only over recorded abandoned tags."""
+    skipped = abandoned_tags() if abandoned is None else abandoned
+    tag = next_tag(version)
+    while tag in skipped:
+        tag = next_tag(tag[1:])
+    return tag
 
 
 def read_live_manifest() -> bytes:
@@ -41,7 +71,7 @@ def live_tag() -> str:
     if len(raw) > MAX_UPDATE_MANIFEST_BYTES:
         raise ValueError("live update manifest exceeds size limit")
     verify = runpy.run_path(str(SCRIPTS / "verify-update-manifest.py"))["verify"]
-    return next_tag(verify(raw)["version"])
+    return allocate_tag(verify(raw)["version"])
 
 
 def github(endpoint: str) -> dict:

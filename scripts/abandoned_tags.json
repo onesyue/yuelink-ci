@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "abandoned": [
+    {
+      "tag": "v1.3.212",
+      "reason": "The Windows build failed brand parity after tag publication because the runner checked out text assets with CRLF line endings; the tag and its attestation can never publish.",
+      "evidence": "onesyue/yuelink-ci Build YueLink run 46885771003; fixed in onesyue/yuelink 14058434",
+      "decision": "owner t1595u 2026-12-02"
+    }
+  ]
+}
