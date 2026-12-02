@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 HISTORICAL_YUEOPS_FINGERPRINT = "7ba416b81d34"
 ALLOWLIST_PATHS = (
@@ -206,14 +208,22 @@ class GitleaksGateTests(unittest.TestCase):
             self.assertIn(path, text)
         self.assertNotIn("regexes", text)
 
-    def test_policy_job_runs_the_scan_on_pull_request_and_master(self) -> None:
+    def test_lane_push_runs_the_required_manifest_check(self) -> None:
+        path = ROOT / ".github" / "workflows" / "policy-ci.yml"
+        workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        push = workflow["on"]["push"]
+        self.assertEqual(set(push), {"branches"})
+        self.assertCountEqual(push["branches"], ["master", "lane/**"])
+        job = workflow["jobs"]["manifest_contract"]
+        self.assertEqual(job["name"], "Updater manifest trust contract")
+        self.assertNotIn("if", job)
+
+    def test_policy_and_attestation_jobs_run_the_reviewed_scans(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "policy-ci.yml").read_text(encoding="utf-8")
         attestation = (ROOT / ".github" / "workflows" / "source-attestation.yml").read_text(
             encoding="utf-8"
         )
         self.assertIn("pull_request: {}", workflow)
-        self.assertIn("branches: [master]", workflow)
-        self.assertIn("name: Updater manifest trust contract", workflow)
         self.assertIn("python3 scripts/gitleaks_scan.py", workflow)
         self.assertNotIn("gitleaks git", workflow)
         self.assertIn(f"GITLEAKS_VERSION: '{CONSTANTS.GITLEAKS_VERSION}'", attestation)
