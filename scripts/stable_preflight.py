@@ -1,15 +1,30 @@
 """Run the source-owned stable release gates on a tag or its hosted rehearsal."""
 
+import importlib.util
 import json
 import os
-from pathlib import Path
 import struct
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
+
+BUILDER_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_packaging_gate():
+    gate_path = Path(__file__).resolve().with_name("check_packaging_icons.py")
+    spec = importlib.util.spec_from_file_location("check_packaging_icons", gate_path)
+    if spec is None or spec.loader is None:
+        raise ValueError("missing packaging icon gate: check_packaging_icons.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def check_packaging_assets() -> None:
-    # Desktop packaging refreshes these assets after the clean-tree release guard.
+    # Verify projected brand assets, --compare-artifacts samples and platform parity.
     iconset = Path("macos/Runner/Assets.xcassets/AppIcon.appiconset")
     required_icons = {f"app_icon_{size}.png" for size in (16, 32, 64, 128, 256, 512, 1024)}
     images = json.loads((iconset / "Contents.json").read_text())["images"]
@@ -28,6 +43,22 @@ def check_packaging_assets() -> None:
         expected = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", size, size)
         if header != expected:
             raise ValueError(f"packaging icon dimensions or format differ: {name}")
+    gate = _load_packaging_gate()
+    _, manifest = gate.verify_packaging_inputs(Path("."), builder_root=BUILDER_ROOT)
+    with tempfile.TemporaryDirectory(prefix="yuelink-preflight-icons-") as stage_root:
+        stage_dir = Path(stage_root)
+        gate.stage_compare_artifacts(Path("."), manifest, stage_dir)
+        subprocess.run(
+            [
+                sys.executable,
+                "scripts/check_brand_parity.py",
+                "--root",
+                ".",
+                "--compare-artifacts",
+                str(stage_dir),
+            ],
+            check=True,
+        )
     subprocess.run(["dart", "run", "tool/round_appicon.dart"], check=True)
 
 

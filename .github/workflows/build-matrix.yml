@@ -1022,6 +1022,15 @@ jobs:
           cp "$ICONS/app_icon_512.png"  "$ICONSET/icon_256x256@2x.png"
           cp "$ICONS/app_icon_512.png"  "$ICONSET/icon_512x512.png"
           cp "$ICONS/app_icon_1024.png" "$ICONSET/icon_512x512@2x.png"
+          BRAND_ARTIFACTS="$RUNNER_TEMP/brand-artifacts-macos"
+          rm -rf "$BRAND_ARTIFACTS" && mkdir -p "$BRAND_ARTIFACTS"
+          cp "$ICONSET/icon_32x32.png"      "$BRAND_ARTIFACTS/macos__volicon_32.png"
+          cp "$ICONSET/icon_32x32@2x.png"   "$BRAND_ARTIFACTS/macos__volicon_64.png"
+          cp "$ICONSET/icon_128x128.png"    "$BRAND_ARTIFACTS/macos__volicon_128.png"
+          cp "$ICONSET/icon_256x256.png"    "$BRAND_ARTIFACTS/macos__volicon_256.png"
+          cp "$ICONSET/icon_512x512.png"    "$BRAND_ARTIFACTS/macos__volicon_512.png"
+          cp "$ICONSET/icon_512x512@2x.png" "$BRAND_ARTIFACTS/macos__volicon_1024.png"
+          python3 scripts/check_brand_parity.py --root . --compare-artifacts "$BRAND_ARTIFACTS"
           iconutil -c icns -o /tmp/yuelink_volicon.icns "$ICONSET"
 
           DMG_NAME="YueLink-${APP_VERSION}-macos-universal.dmg"
@@ -1351,10 +1360,13 @@ jobs:
           StartupNotify=true
           DESKTOP
 
-          if [ -f "assets/icon_desktop.png" ]; then
-            cp "assets/icon_desktop.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/yuelink.png"
-            cp "assets/icon_desktop.png" "$APPDIR/yuelink.png"
-          fi
+          cp "assets/icon_desktop.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/yuelink.png"
+          cp "assets/icon_desktop.png" "$APPDIR/yuelink.png"
+          BRAND_ARTIFACTS="$RUNNER_TEMP/brand-artifacts-linux"
+          rm -rf "$BRAND_ARTIFACTS" && mkdir -p "$BRAND_ARTIFACTS"
+          cp "$APPDIR/usr/share/icons/hicolor/256x256/apps/yuelink.png" "$BRAND_ARTIFACTS/linux__hicolor_yuelink.png"
+          cp "$APPDIR/yuelink.png" "$BRAND_ARTIFACTS/linux__appdir_yuelink.png"
+          python3 scripts/check_brand_parity.py --root . --compare-artifacts "$BRAND_ARTIFACTS"
 
           cat > "$APPDIR/AppRun" << 'APPRUN'
           #!/usr/bin/env bash

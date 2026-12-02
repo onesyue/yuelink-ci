@@ -1,0 +1,982 @@
+#!/usr/bin/env python3
+"""Gate YueLink packaging icon inputs, --compare-artifacts wiring, and retired hashes.
+
+This gate operates on two layers:
+1. Public builder surfaces in yuelink-ci (.github/workflows/build-matrix.yml,
+   .github/workflows/publish.yml, scripts/stable_preflight.py, and first-party
+   builder docs/scripts):
+   - No fail-open icon existence checks in packaging workflows.
+   - Packaging workflows and preflight wire scripts/check_brand_parity.py
+     --compare-artifacts with valid <platform>__<name>.png sample names.
+   - No inline data:image/ icon payloads, unversioned icon/logo URLs, or
+     retired old-logo SHA-256 digests in builder surfaces.
+2. Source packaging inputs in a YueLink checkout (--source-root):
+   - Every icon/artwork path referenced by build-matrix.yml, stable_preflight.py,
+     windows/installer.iss, windows/runner/Runner.rc, scripts/build_linux.sh,
+     and AppIcon.appiconset/Contents.json must be declared in
+     brand/brand-assets.manifest.json with matching SHA-256 bytes.
+   - No manifest digest or file digest may match RETIRED_LOGO_SHA256.
+   - Packaging PNGs (>=32px) and embedded .ico PNG frames (>=32px) stage cleanly
+     under <platform>__<variant>__<stem>.png for --compare-artifacts verification.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+BUILDER_ROOT = Path(__file__).resolve().parents[1]
+BRAND_MANIFEST_REL = "brand/brand-assets.manifest.json"
+BRAND_CHECKER_REL = "scripts/check_brand_parity.py"
+
+BUILDER_ICON_FLOOR = 9
+COMPARE_WIRING_FLOOR = 8
+BUILDER_FILE_FLOOR = 40
+COMPARE_SAMPLE_PX = 32
+
+ALLOWED_COMPARE_PLATFORMS = frozenset(
+    {
+        "ios",
+        "macos",
+        "windows",
+        "linux",
+        "desktop",
+        "android",
+        "android-round",
+        "android-fg",
+    }
+)
+ALLOWED_COMPARE_VARIANTS = frozenset(
+    {
+        "fg",
+        "full",
+        "mark-black",
+        "mark-white",
+        "round",
+        "rounded",
+        "squircle",
+    }
+)
+TEXT_SUFFIXES = frozenset(
+    {
+        ".css",
+        ".dart",
+        ".html",
+        ".js",
+        ".json",
+        ".mjs",
+        ".plist",
+        ".svg",
+        ".ts",
+        ".tsx",
+        ".xml",
+    }
+)
+ARTWORK_SUFFIXES = frozenset({".png", ".ico", ".icns", ".bmp", ".svg", ".webp"})
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+# Split halves so scanning builder text never self-matches a retired 64-hex digest.
+_RETIRED_HALVES: tuple[tuple[str, str, str], ...] = (
+    (
+        "5b477ab94316eb6c7161731cfa5c1a4f",
+        "9e07b427cbfb5e1521922e71b67e8359",
+        "retired-yueboard-favicon-ico",
+    ),
+    (
+        "78eecac154f0ac5c8fb167d42edb2283",
+        "d01042d79aa56874da38bc699f0ce7eb",
+        "retired-202607-portal-favicon-ico",
+    ),
+    (
+        "11db04ac2b60a15432a62a647708b96a",
+        "cefbd3150769239c6334b86cf7f06efb",
+        "retired-202603-indigo-icon-png",
+    ),
+    (
+        "515db70036bc5dff79a42a3f6bb54210",
+        "f1c4c251118c5dd17ada064c43a06d62",
+        "retired-202604-yuelink-icon-png",
+    ),
+    (
+        "3356424e2767fb589968c79d4478c9e5",
+        "3e84cf1454600000db2349bbcc4b3205",
+        "retired-202604-yuelink-icon-desktop-png",
+    ),
+    (
+        "c9960df3e1e4f8d791af7c6d9fd77074",
+        "531a03aedcb3fe2948fd73083edd80fc",
+        "retired-20260406-yuelink-icon-desktop-png",
+    ),
+    (
+        "71760910e84bf83c52c902950098e54c",
+        "14683859adfc310f7562a7abda7aed97",
+        "retired-202604-yuelink-icon-macos-png",
+    ),
+    (
+        "7b9fe115804f582809a97b42653ca3ff",
+        "4beaf7196f9bde7dcf7bbeadb7169e59",
+        "retired-20260412-macos-app-icon-1024-png",
+    ),
+    (
+        "1e3de1c2e4defcb7c19cea3c34b25e20",
+        "56995d0041b6f2c27ceea2dca8f419df",
+        "retired-20260411-macos-app-icon-1024-png",
+    ),
+    (
+        "61496d4fac186d71ecce40cadaf37aaa",
+        "61c574fd3d49d0f2e4d67ab6b44c9aa2",
+        "retired-20260407-macos-app-icon-1024-png",
+    ),
+    (
+        "d097a12fd7c9dd1ec774a80daa0b1a8a",
+        "167aa54a033b5002c50c8da35b02a55e",
+        "retired-202606-windows-app-icon-ico",
+    ),
+    (
+        "2d617525f4d59487bba62c90c0fb66f3",
+        "530216675259e1d1185c68c6309df44d",
+        "retired-20260415-windows-app-icon-ico",
+    ),
+    (
+        "467555fa140b9941a076c7f0606c32fe",
+        "dad8a8c27c2ef1daf2c650f20b2bfa70",
+        "retired-20260414-tray-icon-ico",
+    ),
+    (
+        "1071bbee4ce0593c581c864df1a0318c",
+        "cea17f2c4ef485ea8591b4e64a6886ce",
+        "retired-20260407-windows-app-icon-ico",
+    ),
+    (
+        "72d22e8cf8edc88310cdaea5ba804e83",
+        "90accd497c7e1b257bbe0116966f846d",
+        "retired-20260407b-windows-app-icon-ico",
+    ),
+    (
+        "ebe40b411b0f688f8d0c9b8989f174b6",
+        "7cba05afe960445dac9745e8a63b46c0",
+        "retired-20260406-windows-app-icon-ico",
+    ),
+    (
+        "3906220c021cb4593118ecbd8a02176d",
+        "ef04557787aa14c6ad853ae375280de6",
+        "retired-202606-dmg-background-png",
+    ),
+    (
+        "89bd3c923014375dae1a62c4c412c631",
+        "c8f11947701d96015f5be67c6fb35eb7",
+        "retired-20260411-dmg-background-png",
+    ),
+    (
+        "71d5b461d8c839234ee13dc1a7335117",
+        "e9ff59bb06fd565d5c7201addd48123c",
+        "retired-20260406-dmg-background-png",
+    ),
+    (
+        "62b8ea1ee97b6fe943e3a7e7d1c2bbd0",
+        "bf805b799c0b141bd068e34a2c8f96b9",
+        "retired-202606-installer-logo-bmp",
+    ),
+    (
+        "2a80168a4636256823c514c0e23f4598",
+        "79640503bc04da4d8e134075e0e3c6ca",
+        "retired-202604-wizard-image-bmp",
+    ),
+    (
+        "029e47999515b20dbdb56d25febdb9b0",
+        "2f369969f3b42561864100d5bb4c7c13",
+        "retired-202604-wizard-small-bmp",
+    ),
+    (
+        "031a202b903353bce6ad52aed1f924a9",
+        "4a15133369058c38843e7cc560815d07",
+        "retired-unprojected-app-icon-ico",
+    ),
+    (
+        "bbc57ba21c3fe1c2f3aebd3b6132504f",
+        "692e1fd2404bea4e5996442d2551ba17",
+        "retired-unprojected-icon-desktop-png",
+    ),
+    (
+        "c702b200f455eb794753663fe052bc55",
+        "8e882d872e832818e70379106bbe401a",
+        "retired-unprojected-dmg-background-png",
+    ),
+    (
+        "c7a53f2e6a44aa58add49d5cce6273f3",
+        "c12c0eb6e8c97dfff017664f252aba56",
+        "retired-unprojected-installer-logo-bmp",
+    ),
+    (
+        "f246f2e6d7f763904817bd3847568683",
+        "c1f8c3829c1b1f48c186b63e43cfcf56",
+        "retired-unprojected-wizard-image-bmp",
+    ),
+    (
+        "05d103c8b602c838013d722458bbd948",
+        "6227a14c3bab9ce99d495c50bc69268e",
+        "retired-unprojected-wizard-small-bmp",
+    ),
+    (
+        "ac1f86753ffc34e28328449e9aa7224c",
+        "a4f2274da09c638a2ca44002522353f7",
+        "retired-unprojected-site-icon-png",
+    ),
+)
+RETIRED_LOGO_SHA256: dict[str, str] = {
+    left + right: label for left, right, label in _RETIRED_HALVES
+}
+
+FAIL_OPEN_ICON_RE = re.compile(
+    r"""if\s+\[\s+-[ef]\s+["']?[^"'\n\]]*(?:icon|logo|favicon|dmg_background|wizard)[^"'\n\]]*""",
+    re.IGNORECASE,
+)
+SHELL_VAR_ASSIGN_RE = re.compile(
+    r"^[ \t]*([A-Z_][A-Z0-9_]*)=([A-Za-z0-9_./-]+)[ \t]*$",
+    re.MULTILINE,
+)
+COMPARE_DEST_RE = re.compile(
+    r"""["']?\$BRAND_ARTIFACTS/([A-Za-z0-9_.@-]+\.png)["']?"""
+)
+COMPARE_CALL_RE = re.compile(
+    r"check_brand_parity\.py[^\n]*--compare-artifacts"
+)
+WORKFLOW_ASSET_TOKEN_RE = re.compile(
+    r"""(?:\$\{?[A-Z_][A-Z0-9_]*\}?/)?[A-Za-z0-9_./@-]+\.(?:png|ico|icns|bmp|svg)\b"""
+)
+ICON_URL_RE = re.compile(
+    r"""https?://[^\s"'`<>]+(?:\.(?:png|ico|svg|icns|bmp|webp)|/og/|favicon)[^\s"'`<>]*""",
+    re.IGNORECASE,
+)
+VERSIONED_QUERY_RE = re.compile(r"(?:[?&])v=[0-9a-f]{8,64}\b")
+ISS_KEY_RE = re.compile(
+    r"^\s*(WizardImageFile|WizardSmallImageFile|SetupIconFile)\s*=\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+ISS_SOURCE_RE = re.compile(r'^\s*Source:\s*"([^"]+)"', re.IGNORECASE)
+RC_ICON_RE = re.compile(r'^\s*\w+\s+ICON\s+"([^"]+)"', re.IGNORECASE)
+LINUX_CP_RE = re.compile(
+    r"""^\s*cp\s+["']?([^"'\s]+\.(?:png|svg|ico|icns))["']?\s+["']?(?:\$\{?APPDIR\}?)""",
+)
+
+BUILDER_SCAN_ENTRIES = (
+    Path(".github"),
+    Path("docs"),
+    Path("policy"),
+    Path("scripts"),
+    Path("README.md"),
+    Path("FINDINGS.md"),
+    Path("release.sh"),
+    Path("sync-build.sh"),
+)
+BUILDER_SCAN_EXCLUDES = frozenset({"fixtures", "release-proofs", "__pycache__"})
+BUILDER_SCAN_SUFFIXES = frozenset(
+    {
+        ".py",
+        ".sh",
+        ".yml",
+        ".yaml",
+        ".md",
+        ".json",
+        ".txt",
+        ".toml",
+        ".png",
+        ".ico",
+        ".icns",
+        ".bmp",
+        ".svg",
+        ".webp",
+    }
+)
+
+
+class PackagingIconError(ValueError):
+    """Raised when packaging icon inputs, wiring, or hashes violate brand policy."""
+
+
+@dataclass(frozen=True)
+class BuilderAudit:
+    packaging_paths: tuple[str, ...]
+    compare_filenames: tuple[str, ...]
+    scanned_files: int
+    problems: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PackagingReport:
+    checked_paths: tuple[str, ...]
+    manifest_targets: int
+
+
+def file_digest(path: Path) -> str:
+    data = path.read_bytes()
+    if path.suffix.lower() in TEXT_SUFFIXES and b"\0" not in data:
+        data = data.replace(b"\r\n", b"\n")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _normalize_rel(raw: str) -> str:
+    cleaned = raw.replace("\\", "/").strip().strip("\"'")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if not cleaned or cleaned.startswith("/"):
+        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
+    parts: list[str] = []
+    for part in cleaned.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
+        parts.append(part)
+    if not parts:
+        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
+    return "/".join(parts)
+
+
+def validate_compare_artifact_filename(filename: str) -> tuple[str, str]:
+    """Validate <platform>__<name>.png against check_brand_parity.py's grammar."""
+    if "/" in filename or "\\" in filename or not filename.lower().endswith(".png"):
+        raise PackagingIconError(
+            f"COMPARE-ARTIFACTS-WIRING: {filename} must be a flat .png filename"
+        )
+    stem = filename[:-4]
+    platform, sep, name = stem.lower().partition("__")
+    if not sep or not platform or not name:
+        raise PackagingIconError(
+            f"COMPARE-ARTIFACTS-WIRING: {filename} must match <platform>__<name>.png"
+        )
+    first_token = name.split("__")[0]
+    if first_token in ALLOWED_COMPARE_VARIANTS:
+        if platform not in ALLOWED_COMPARE_PLATFORMS and platform not in ALLOWED_COMPARE_VARIANTS:
+            raise PackagingIconError(
+                f"COMPARE-ARTIFACTS-WIRING: {filename} uses unknown platform {platform!r}"
+            )
+        return platform, first_token
+    if platform == "android":
+        if "foreground" in name:
+            return platform, "fg"
+        if "round" in name:
+            return platform, "round"
+        if "splash_logo" in name:
+            return platform, "mark-white"
+    if platform == "macos" and "tray" in name:
+        return platform, ("mark-white" if "white" in name else "mark-black")
+    if platform in ALLOWED_COMPARE_VARIANTS:
+        return platform, platform
+    if platform not in ALLOWED_COMPARE_PLATFORMS:
+        raise PackagingIconError(
+            f"COMPARE-ARTIFACTS-WIRING: {filename} uses unknown platform {platform!r}"
+        )
+    default_variants = {
+        "ios": "full",
+        "macos": "squircle",
+        "windows": "squircle",
+        "linux": "squircle",
+        "desktop": "squircle",
+        "android": "rounded",
+        "android-round": "round",
+        "android-fg": "fg",
+    }
+    return platform, default_variants[platform]
+
+
+def _extract_workflow_packaging_paths(workflow_text: str) -> set[str]:
+    variables = dict(SHELL_VAR_ASSIGN_RE.findall(workflow_text))
+    found: set[str] = set()
+    ignored_prefixes = (
+        "$ICONSET/",
+        "${ICONSET}/",
+        "$APPDIR/",
+        "${APPDIR}/",
+        "$BRAND_ARTIFACTS/",
+        "${BRAND_ARTIFACTS}/",
+        "$RUNNER_TEMP/",
+        "${RUNNER_TEMP}/",
+        "tmp/",
+        "build/",
+        "dist/",
+        "dmg_source/",
+        "scripts/native_tests/",
+    )
+    for raw_token in WORKFLOW_ASSET_TOKEN_RE.findall(workflow_text):
+        token = raw_token.lstrip("/")
+        if raw_token.startswith("/tmp/") or token.startswith(ignored_prefixes):
+            continue
+        if token.startswith("$"):
+            var_part, _, tail = token.partition("/")
+            var_name = var_part.lstrip("$").strip("{}")
+            resolved = variables.get(var_name)
+            if not resolved or not tail:
+                continue
+            token = f"{resolved}/{tail}"
+        normalized = _normalize_rel(token)
+        if normalized.startswith(("build/", "dist/", "scripts/native_tests/")):
+            continue
+        found.add(normalized)
+    return found
+
+
+def _extract_preflight_packaging_paths(preflight_text: str) -> set[str]:
+    found: set[str] = set()
+    for literal in re.findall(
+        r"""Path\(\s*["']([^"']+\.(?:png|ico|icns|bmp|svg))["']\s*\)""",
+        preflight_text,
+    ):
+        found.add(_normalize_rel(literal))
+    iconset_match = re.search(
+        r"""iconset\s*=\s*Path\(\s*["']([^"']+)["']\s*\)""",
+        preflight_text,
+    )
+    sizes_match = re.search(
+        r"""app_icon_\{size\}\.png["']\s+for\s+size\s+in\s*\(([^)]+)\)""",
+        preflight_text,
+    )
+    if iconset_match and sizes_match:
+        base = _normalize_rel(iconset_match.group(1))
+        for item in sizes_match.group(1).split(","):
+            digits = item.strip()
+            if digits.isdigit():
+                found.add(f"{base}/app_icon_{digits}.png")
+    return found
+
+
+def _iter_builder_files(builder_root: Path) -> list[Path]:
+    files: list[Path] = []
+    for entry in BUILDER_SCAN_ENTRIES:
+        target = builder_root / entry
+        if target.is_symlink() or target.is_file():
+            files.append(target)
+            continue
+        if not target.is_dir():
+            continue
+        for child in target.rglob("*"):
+            if not child.is_symlink() and not child.is_file():
+                continue
+            rel = child.relative_to(builder_root)
+            if any(part in BUILDER_SCAN_EXCLUDES for part in rel.parts):
+                continue
+            if child.suffix.lower() not in BUILDER_SCAN_SUFFIXES and child.name not in {
+                "release.sh",
+                "sync-build.sh",
+            }:
+                continue
+            files.append(child)
+    return sorted(files)
+
+
+def audit_builder_surfaces(
+    builder_root: Path = BUILDER_ROOT,
+    *,
+    file_floor: int = BUILDER_FILE_FLOOR,
+) -> BuilderAudit:
+    problems: list[str] = []
+    matrix_path = builder_root / ".github/workflows/build-matrix.yml"
+    publish_path = builder_root / ".github/workflows/publish.yml"
+    preflight_path = builder_root / "scripts/stable_preflight.py"
+
+    for required in (matrix_path, publish_path, preflight_path):
+        rel = required.relative_to(builder_root).as_posix()
+        if required.is_symlink():
+            problems.append(f"BUILDER-SURFACE-SYMLINK: {rel}")
+        elif not required.is_file():
+            problems.append(f"BUILDER-SURFACE-MISSING: {rel}")
+
+    if problems:
+        return BuilderAudit((), (), 0, tuple(problems))
+
+    matrix_text = matrix_path.read_text(encoding="utf-8")
+    preflight_text = preflight_path.read_text(encoding="utf-8")
+
+    for match in FAIL_OPEN_ICON_RE.finditer(matrix_text):
+        snippet = " ".join(match.group(0).split())
+        problems.append(
+            f"PACKAGING-ICON-FAIL-OPEN: .github/workflows/build-matrix.yml ({snippet})"
+        )
+
+    packaging_paths = sorted(
+        _extract_workflow_packaging_paths(matrix_text)
+        | _extract_preflight_packaging_paths(preflight_text)
+    )
+    if len(packaging_paths) < BUILDER_ICON_FLOOR:
+        problems.append(
+            f"PACKAGING-SCAN-EMPTY: extracted {len(packaging_paths)} packaging icon paths; "
+            f"need at least {BUILDER_ICON_FLOOR}"
+        )
+
+    compare_calls = COMPARE_CALL_RE.findall(matrix_text)
+    if len(compare_calls) < 2:
+        problems.append(
+            "COMPARE-ARTIFACTS-WIRING: .github/workflows/build-matrix.yml must run "
+            "check_brand_parity.py --compare-artifacts for both macOS DMG and Linux AppImage"
+        )
+    compare_filenames = COMPARE_DEST_RE.findall(matrix_text)
+    if len(compare_filenames) < COMPARE_WIRING_FLOOR:
+        problems.append(
+            f"COMPARE-ARTIFACTS-WIRING: found {len(compare_filenames)} staged PNGs in "
+            f"build-matrix.yml; need at least {COMPARE_WIRING_FLOOR}"
+        )
+    compare_platforms: set[str] = set()
+    for filename in compare_filenames:
+        try:
+            platform, _ = validate_compare_artifact_filename(filename)
+            compare_platforms.add(platform)
+        except PackagingIconError as exc:
+            problems.append(str(exc))
+    for expected_platform in ("macos", "linux"):
+        if compare_filenames and expected_platform not in compare_platforms:
+            problems.append(
+                f"COMPARE-ARTIFACTS-WIRING: build-matrix.yml missing {expected_platform} "
+                "--compare-artifacts samples"
+            )
+
+    if "--compare-artifacts" not in preflight_text or "check_packaging_icons" not in preflight_text:
+        problems.append(
+            "COMPARE-ARTIFACTS-WIRING: scripts/stable_preflight.py must enforce "
+            "check_packaging_icons and --compare-artifacts"
+        )
+
+    scanned = 0
+    for file_path in _iter_builder_files(builder_root):
+        rel = file_path.relative_to(builder_root).as_posix()
+        scanned += 1
+        if file_path.is_symlink():
+            problems.append(f"BUILDER-SURFACE-SYMLINK: {rel}")
+            continue
+        raw = file_path.read_bytes()
+        raw_sha = hashlib.sha256(raw).hexdigest()
+        if raw_sha in RETIRED_LOGO_SHA256:
+            label = RETIRED_LOGO_SHA256[raw_sha]
+            problems.append(f"RETIRED-LOGO-HASH: {rel} matches {label} ({raw_sha})")
+            continue
+        if file_path.suffix.lower() in ARTWORK_SUFFIXES and b"\0" in raw:
+            continue
+        if rel == "scripts/check_packaging_icons.py":
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            problems.append(f"BUILDER-SURFACE-ENCODING: {rel} is not valid UTF-8")
+            continue
+        lowered = text.lower()
+        if "data:image/" in lowered:
+            problems.append(f"INLINE-ICON-DATAURI: {rel}")
+        for url in ICON_URL_RE.findall(text):
+            trimmed = url.rstrip(".,;:)")
+            if VERSIONED_QUERY_RE.search(trimmed) is None:
+                problems.append(f"UNVERSIONED-ICON-URL: {rel} -> {trimmed}")
+        for digest, label in RETIRED_LOGO_SHA256.items():
+            if digest in lowered:
+                problems.append(f"RETIRED-LOGO-HASH: {rel} embeds {label} ({digest})")
+
+    if scanned < file_floor:
+        problems.append(
+            f"PACKAGING-SCAN-EMPTY: scanned only {scanned} builder files; "
+            f"need at least {file_floor}"
+        )
+
+    return BuilderAudit(
+        tuple(packaging_paths),
+        tuple(compare_filenames),
+        scanned,
+        tuple(problems),
+    )
+
+
+def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
+    manifest_path = source_root / BRAND_MANIFEST_REL
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise PackagingIconError(f"BRAND-MANIFEST-MISSING: missing brand manifest: {BRAND_MANIFEST_REL}")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PackagingIconError(f"BRAND-MANIFEST-INVALID: {BRAND_MANIFEST_REL}: {exc}") from exc
+    if (
+        not isinstance(manifest, dict)
+        or manifest.get("schema") != 1
+        or manifest.get("repo") != "yuelink"
+        or not isinstance(manifest.get("targets"), list)
+        or not manifest["targets"]
+    ):
+        raise PackagingIconError(
+            f"BRAND-MANIFEST-INVALID: {BRAND_MANIFEST_REL} must declare schema=1, repo='yuelink', and targets"
+        )
+    by_path: dict[str, dict] = {}
+    for entry in manifest["targets"]:
+        if not isinstance(entry, dict):
+            raise PackagingIconError(f"BRAND-MANIFEST-INVALID: non-object target in {BRAND_MANIFEST_REL}")
+        raw_path = entry.get("path")
+        digest = entry.get("sha256")
+        variant = entry.get("variant")
+        if (
+            not isinstance(raw_path, str)
+            or not isinstance(digest, str)
+            or SHA256_RE.fullmatch(digest) is None
+            or not isinstance(variant, str)
+            or not variant
+        ):
+            raise PackagingIconError(
+                f"BRAND-MANIFEST-INVALID: malformed target {raw_path!r} in {BRAND_MANIFEST_REL}"
+            )
+        norm = _normalize_rel(raw_path)
+        if norm in by_path:
+            raise PackagingIconError(
+                f"BRAND-MANIFEST-INVALID: duplicate target {norm} in {BRAND_MANIFEST_REL}"
+            )
+        if digest in RETIRED_LOGO_SHA256:
+            label = RETIRED_LOGO_SHA256[digest]
+            raise PackagingIconError(
+                f"RETIRED-LOGO-HASH: {BRAND_MANIFEST_REL} target {norm} uses {label} ({digest})"
+            )
+        by_path[norm] = entry
+    return manifest, by_path
+
+
+def _parse_inno_setup_icons(iss_path: Path) -> set[str]:
+    found: set[str] = set()
+    section = ""
+    for raw_line in iss_path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(";"):
+            continue
+        if stripped.startswith("[") and stripped.endswith("]"):
+            section = stripped[1:-1].strip().lower()
+            continue
+        if section == "setup":
+            key_match = ISS_KEY_RE.match(raw_line)
+            if key_match:
+                rel_win = key_match.group(2).strip().strip('"').replace("\\", "/")
+                if not rel_win.startswith("{"):
+                    found.add(_normalize_rel(f"windows/{rel_win}"))
+        elif section == "files":
+            src_match = ISS_SOURCE_RE.match(raw_line)
+            if src_match:
+                rel_win = src_match.group(1).replace("\\", "/")
+                if rel_win.startswith(("../build/", "{")):
+                    continue
+                suffix = Path(rel_win).suffix.lower()
+                if suffix in ARTWORK_SUFFIXES:
+                    if rel_win.startswith("../"):
+                        found.add(_normalize_rel(rel_win[3:]))
+                    else:
+                        found.add(_normalize_rel(f"windows/{rel_win}"))
+    return found
+
+
+def _parse_runner_rc_icons(rc_path: Path) -> set[str]:
+    found: set[str] = set()
+    for raw_line in rc_path.read_text(encoding="utf-8").splitlines():
+        match = RC_ICON_RE.match(raw_line)
+        if match:
+            rel_rc = match.group(1).replace("\\", "/")
+            found.add(_normalize_rel(f"windows/runner/{rel_rc}"))
+    return found
+
+
+def _parse_linux_script_icons(script_path: Path) -> set[str]:
+    found: set[str] = set()
+    for raw_line in script_path.read_text(encoding="utf-8").splitlines():
+        if raw_line.lstrip().startswith("#"):
+            continue
+        match = LINUX_CP_RE.match(raw_line)
+        if match:
+            found.add(_normalize_rel(match.group(1)))
+    return found
+
+
+def _parse_appiconset_catalog(contents_path: Path, prefix: str) -> set[str]:
+    data = json.loads(contents_path.read_text(encoding="utf-8"))
+    images = data.get("images")
+    if not isinstance(images, list) or not images:
+        raise PackagingIconError(f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json has no images")
+    found: set[str] = set()
+    for item in images:
+        filename = item.get("filename") if isinstance(item, dict) else None
+        if isinstance(filename, str) and filename.strip():
+            found.add(_normalize_rel(f"{prefix}/{filename}"))
+    if not found:
+        raise PackagingIconError(f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json lists no filenames")
+    return found
+
+
+def collect_packaging_inputs(
+    source_root: Path,
+    *,
+    builder_root: Path = BUILDER_ROOT,
+) -> list[str]:
+    audit = audit_builder_surfaces(builder_root)
+    if audit.problems:
+        raise PackagingIconError("\n".join(audit.problems))
+    paths = set(audit.packaging_paths)
+
+    iss_path = source_root / "windows/installer.iss"
+    if iss_path.is_file():
+        iss_icons = _parse_inno_setup_icons(iss_path)
+        if not iss_icons:
+            raise PackagingIconError("PACKAGING-SCAN-EMPTY: windows/installer.iss yielded no icons")
+        paths |= iss_icons
+
+    rc_path = source_root / "windows/runner/Runner.rc"
+    if rc_path.is_file():
+        paths |= _parse_runner_rc_icons(rc_path)
+
+    linux_script = source_root / "scripts/build_linux.sh"
+    if linux_script.is_file():
+        linux_icons = _parse_linux_script_icons(linux_script)
+        if not linux_icons:
+            raise PackagingIconError("PACKAGING-SCAN-EMPTY: scripts/build_linux.sh yielded no icons")
+        paths |= linux_icons
+
+    for catalog_prefix in (
+        "macos/Runner/Assets.xcassets/AppIcon.appiconset",
+        "ios/Runner/Assets.xcassets/AppIcon.appiconset",
+    ):
+        contents = source_root / catalog_prefix / "Contents.json"
+        if contents.is_file():
+            paths |= _parse_appiconset_catalog(contents, catalog_prefix)
+
+    return sorted(paths)
+
+
+def _verify_file_within_root(source_root: Path, rel_path: str) -> Path:
+    root_resolved = source_root.resolve()
+    candidate = source_root / rel_path
+    if candidate.is_symlink():
+        raise PackagingIconError(f"PACKAGING-ICON-SYMLINK: {rel_path}")
+    if not candidate.is_file():
+        raise PackagingIconError(f"MISSING-PACKAGING-ICON: {rel_path}")
+    resolved = candidate.resolve()
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {rel_path} escapes root")
+    return candidate
+
+
+def verify_packaging_inputs(
+    source_root: Path,
+    *,
+    builder_root: Path = BUILDER_ROOT,
+    require_all_manifest_targets: bool = False,
+) -> tuple[PackagingReport, dict]:
+    manifest, by_path = load_brand_manifest(source_root)
+    packaging_paths = collect_packaging_inputs(source_root, builder_root=builder_root)
+
+    for rel_path in packaging_paths:
+        if rel_path not in by_path:
+            raise PackagingIconError(
+                f"UNMANAGED-PACKAGING-ICON: {rel_path} is not produced by {BRAND_MANIFEST_REL}"
+            )
+
+    paths_to_hash = set(packaging_paths)
+    for target_path in by_path:
+        if require_all_manifest_targets or (source_root / target_path).exists():
+            paths_to_hash.add(target_path)
+
+    for rel_path in sorted(paths_to_hash):
+        file_path = _verify_file_within_root(source_root, rel_path)
+        raw_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        if raw_digest in RETIRED_LOGO_SHA256:
+            label = RETIRED_LOGO_SHA256[raw_digest]
+            raise PackagingIconError(
+                f"RETIRED-LOGO-HASH: {rel_path} matches {label} ({raw_digest})"
+            )
+        actual_digest = file_digest(file_path)
+        if actual_digest in RETIRED_LOGO_SHA256:
+            label = RETIRED_LOGO_SHA256[actual_digest]
+            raise PackagingIconError(
+                f"RETIRED-LOGO-HASH: {rel_path} matches {label} ({actual_digest})"
+            )
+        expected_digest = by_path[rel_path]["sha256"]
+        if actual_digest != expected_digest:
+            raise PackagingIconError(
+                f"PACKAGING-ICON-HASH-DRIFT: {rel_path} sha256={actual_digest} "
+                f"expected={expected_digest}"
+            )
+
+    return PackagingReport(tuple(packaging_paths), len(by_path)), manifest
+
+
+def _platform_for_target(rel_path: str) -> str:
+    name = Path(rel_path).name.lower()
+    if rel_path.startswith("macos/") or "tray_icon_macos" in name:
+        return "macos"
+    if rel_path.startswith("ios/"):
+        return "ios"
+    if rel_path.startswith("android/"):
+        return "android"
+    if rel_path.startswith("windows/"):
+        return "windows"
+    if "desktop" in name:
+        return "linux"
+    return "desktop"
+
+
+def stage_compare_artifacts(
+    source_root: Path,
+    manifest: dict,
+    stage_dir: Path,
+    *,
+    paths: Iterable[str] | None = None,
+) -> list[str]:
+    selected = None if paths is None else set(paths)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged: list[str] = []
+
+    for entry in manifest["targets"]:
+        rel_path = _normalize_rel(entry["path"])
+        if selected is not None and rel_path not in selected:
+            continue
+        candidate = source_root / rel_path
+        if not candidate.is_file():
+            continue
+        variant = entry["variant"]
+        if variant not in ALLOWED_COMPARE_VARIANTS:
+            continue
+        path_obj = Path(rel_path)
+        suffix = path_obj.suffix.lower()
+        stem_token = re.sub(r"[^A-Za-z0-9_.@-]+", "_", f"{path_obj.parent.name}_{path_obj.stem}")
+
+        if suffix == ".png":
+            raw_bytes = candidate.read_bytes()
+            if len(raw_bytes) < 24 or raw_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} is not a valid PNG")
+            _, tag, width, height = struct.unpack_from(">I4sII", raw_bytes, 8)
+            if tag != b"IHDR":
+                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} missing IHDR")
+            if width < COMPARE_SAMPLE_PX or height < COMPARE_SAMPLE_PX:
+                continue
+            platform = _platform_for_target(rel_path)
+            out_name = f"{platform}__{variant}__{stem_token}.png"
+            validate_compare_artifact_filename(out_name)
+            shutil.copyfile(candidate, stage_dir / out_name)
+            staged.append(out_name)
+        elif suffix == ".ico":
+            blob = candidate.read_bytes()
+            if len(blob) < 6:
+                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} truncated ICO header")
+            reserved, ico_type, count = struct.unpack_from("<HHH", blob, 0)
+            if (reserved, ico_type) != (0, 1) or count < 1 or len(blob) < 6 + count * 16:
+                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} invalid ICO directory")
+            for idx in range(count):
+                w, h, _, _, _, _, length, offset = struct.unpack_from(
+                    "<BBBBHHII", blob, 6 + idx * 16
+                )
+                if offset + length > len(blob):
+                    raise PackagingIconError(
+                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} out of bounds"
+                    )
+                dim_w = w or 256
+                dim_h = h or 256
+                frame = blob[offset : offset + length]
+                if dim_w >= COMPARE_SAMPLE_PX and dim_h >= COMPARE_SAMPLE_PX and frame.startswith(
+                    b"\x89PNG\r\n\x1a\n"
+                ):
+                    out_name = f"windows__{variant}__{stem_token}_{dim_w}_{idx}.png"
+                    validate_compare_artifact_filename(out_name)
+                    (stage_dir / out_name).write_bytes(frame)
+                    staged.append(out_name)
+
+    if not staged:
+        raise PackagingIconError(
+            "COMPARE-ARTIFACTS-EMPTY: zero >=32px PNG samples staged for --compare-artifacts"
+        )
+    return sorted(staged)
+
+
+def run_compare_artifacts(
+    source_root: Path,
+    manifest: dict,
+    *,
+    paths: Iterable[str] | None = None,
+) -> list[str]:
+    checker = source_root / BRAND_CHECKER_REL
+    if checker.is_symlink() or not checker.is_file():
+        raise PackagingIconError(f"BRAND-CHECKER-MISSING: {BRAND_CHECKER_REL}")
+    with tempfile.TemporaryDirectory(prefix="yuelink-compare-artifacts-") as temp_dir:
+        stage_dir = Path(temp_dir)
+        staged = stage_compare_artifacts(source_root, manifest, stage_dir, paths=paths)
+        completed = subprocess.run(
+            [
+                sys.executable,
+                str(checker),
+                "--root",
+                str(source_root),
+                "--compare-artifacts",
+                str(stage_dir),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0:
+            detail = (completed.stdout or completed.stderr).strip()
+            raise PackagingIconError(
+                f"BRAND-ARTIFACT-MISMATCH: check_brand_parity.py --compare-artifacts failed: {detail}"
+            )
+    return staged
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--builder-root",
+        type=Path,
+        default=BUILDER_ROOT,
+        help="Path to the yuelink-ci repository root",
+    )
+    parser.add_argument(
+        "--source-root",
+        type=Path,
+        default=None,
+        help="Optional path to a YueLink source checkout for manifest and --compare-artifacts checks",
+    )
+    parser.add_argument(
+        "--require-all-targets",
+        action="store_true",
+        help="Require every target listed in brand-assets.manifest.json to exist on disk",
+    )
+    args = parser.parse_args(argv)
+
+    audit = audit_builder_surfaces(args.builder_root.resolve())
+    if audit.problems:
+        print("\n".join(audit.problems), file=sys.stderr)
+        return 1
+
+    if args.source_root is not None:
+        source_root = args.source_root.resolve()
+        try:
+            report, manifest = verify_packaging_inputs(
+                source_root,
+                builder_root=args.builder_root.resolve(),
+                require_all_manifest_targets=args.require_all_targets,
+            )
+            staged = run_compare_artifacts(source_root, manifest)
+        except PackagingIconError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(
+            f"packaging-icons gate: builder={audit.scanned_files} files, "
+            f"inputs={len(report.checked_paths)}, manifest_targets={report.manifest_targets}, "
+            f"compare_samples={len(staged)}"
+        )
+        return 0
+
+    print(
+        f"packaging-icons builder gate: scanned {audit.scanned_files} files, "
+        f"packaging_paths={len(audit.packaging_paths)}, "
+        f"compare_wiring={len(audit.compare_filenames)}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

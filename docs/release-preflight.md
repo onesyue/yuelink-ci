@@ -11,7 +11,10 @@ source shell receives the computed tag and exercises its attested preflight
 bootstrap, including the builder constants, release metadata and clean-tree
 checks. Only that shell subprocess rehearses the tag ref. The workflow retains
 its real branch identity and read-only GitHub token. Desktop packaging also
-checks the macOS catalog and PNG sizes and executes the platform icon generator.
+checks the macOS catalog and PNG sizes, verifies packaging icon inputs against
+`brand/brand-assets.manifest.json` and the retired-logo hash denylist, compares
+staged icons with `check_brand_parity.py --compare-artifacts`, and executes the
+platform icon parity gate.
 
 The receipt is the successful Actions job on the latest matching dry run. Its
 name records the computed tag and exact source-attestation run and attempt.
