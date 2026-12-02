@@ -68,7 +68,7 @@ verify_clean_master() {
     exit 1
   }
 
-  git fetch --prune --no-tags origin master
+  gh_read git fetch --prune --no-tags origin master
   [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || {
     echo "::error::本地 master 不是 origin/master；先拉取并确认最新发布门禁。"
     exit 1
@@ -196,7 +196,7 @@ if [[ ! "$ATTESTATION_RUN_ID" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-bash scripts/verify-source-attestation.sh \
+YUELINK_RELEASE_TRANSPORT_RETRY=1 bash scripts/verify-source-attestation.sh \
   "$TAG" "$SOURCE_COMMIT" "$BUILDER_COMMIT" "$ATTESTATION_RUN_ID"
 PUBLIC_TAG_MESSAGE="$(printf \
   'YueLink public builder %s\n\nATTESTED_SOURCE_COMMIT=%s\nSOURCE_ATTESTATION_RUN_ID=%s' \

@@ -25,6 +25,8 @@ REPOSITORY = "onesyue/yuelink-ci"
 
 def validate(argv: list[str]) -> Path | None:
     """Allow only the exact read families used by the two native consumers."""
+    if argv == ["git", "fetch", "--prune", "--no-tags", "origin", "master"]:
+        return None
     if (len(argv) == 5 and argv[:2] == ["gh", "api"]
             and re.fullmatch(r"repos/onesyue/yuelink-ci/releases/assets/[1-9][0-9]*", argv[2])
             and argv[3:] == ["-H", "Accept: application/octet-stream"]):
@@ -91,6 +93,29 @@ def retryable(stderr: bytes) -> bool:
         r'(?:read|write|dial) tcp [^\r\n]+: (?:read: |write: |connect: )?'
         r'(?:connection reset by peer|connection refused|i/o timeout|network is unreachable))\s*',
         text))
+
+
+def release_transport_class(stderr: bytes, *, download: bool) -> str | None:
+    message = stderr.decode(errors="replace").strip()
+    if download:
+        message = re.sub(r"^(?:error fetching artifacts|error downloading "
+                         r"yuelink-source-attestation-[0-9a-f]{40}): ", "", message)
+        status = re.fullmatch(r"(HTTP 5[0-9]{2})(?:[: ][^\r\n]*)?", message)
+        if status:
+            return status[1]
+        message = re.sub(r'^Get "https://[^"\r\n]+": |^error writing zip archive: ', "", message)
+    else:
+        message = re.sub(r"^fatal: unable to access '[^'\r\n]+': ", "", message)
+    message = re.sub(r"^(?:(?:read|write|dial) tcp [^\r\n]+?: (?:read: |write: |connect: )?"
+                     r"|net/http: |Recv failure: )", "", message)
+    if message in ("EOF", "unexpected EOF", "TLS handshake timeout", "i/o timeout"):
+        return message
+    if message.lower() in ("connection reset", "connection reset by peer"):
+        return "connection reset"
+    if re.fullmatch(r"(?:(?:LibreSSL|OpenSSL) SSL_connect: )?SSL_ERROR_SYSCALL"
+                    r"(?: in connection to [^\s]+)?", message):
+        return "SSL_ERROR_SYSCALL"
+    return None
 
 
 def signal_group(process: subprocess.Popen, sig: signal.Signals) -> None:
@@ -164,8 +189,17 @@ def execute(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
 def run(argv: list[str]) -> int:
     target = validate(argv)
     original = target.lstat() if target is not None else None
+    release_transport = argv[0] == "git" or (
+        target is not None and os.environ.get("YUELINK_RELEASE_TRANSPORT_RETRY") == "1")
+    delays = range(1, ATTEMPTS)
+    if release_transport:
+        # After the initial fault, give the read its full retry budget.
+        # Back off exponentially from the release verification interval.
+        interval = _LIMITS["PUBLIC_TAG_VERIFY_INTERVAL_SECONDS"]
+        delays = tuple(interval * 2**step for step in range(ATTEMPTS))
+    attempts = len(delays) + 1
     deadline = time.monotonic() + TOTAL_SECONDS
-    for attempt in range(1, ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return TIMEOUT_EXIT_CODE
@@ -176,10 +210,14 @@ def run(argv: list[str]) -> int:
             if target is not None:
                 command[-1] = temporary
             code, stdout, stderr = execute(command, min(ATTEMPT_SECONDS, remaining))
-            sys.stderr.buffer.write(stderr)
-            sys.stderr.buffer.flush()
+            if release_transport and target is not None:
+                # Blob download diagnostics can include a signed URL.
+                stderr = re.sub(rb'(https://[^\s?"\x27]+)\?[^\s"\x27)]*', rb'\1?[redacted]', stderr)
+            if not release_transport or code == 0:
+                sys.stderr.buffer.write(stderr)
+                sys.stderr.buffer.flush()
             if code == 0:
-                if target is not None:
+                if target is not None and original is not None:
                     current = target.lstat()
                     if ((current.st_dev, current.st_ino) != (original.st_dev, original.st_ino)
                             or not stat.S_ISDIR(current.st_mode) or any(target.iterdir())):
@@ -189,12 +227,22 @@ def run(argv: list[str]) -> int:
                 return 0
         # Deadline termination and arbitrary nonzero status are not evidence
         # of a retryable transport error. Keep them immediately red.
-        if code != 1 or not retryable(stderr) or attempt == ATTEMPTS:
+        if release_transport:
+            fault = release_transport_class(stderr, download=target is not None)
+            if code < 0 or fault is None or attempt == attempts:
+                sys.stderr.buffer.write(stderr)
+                return code if code > 0 else 1
+            notice = f"transport retry {attempt}/{attempts}: {fault}"
+        elif code == 1 and retryable(stderr) and attempt < attempts:
+            notice = f"release read transport failure; retry {attempt}/{attempts}"
+        else:
             return code if code > 0 else 1
-        pause = attempt
+        pause = delays[attempt - 1]
         if time.monotonic() + pause >= deadline:
+            if release_transport:
+                sys.stderr.buffer.write(stderr)
             return TIMEOUT_EXIT_CODE
-        print(f"release read transport failure; retry {attempt}/{ATTEMPTS}", file=sys.stderr)
+        print(notice, file=sys.stderr)
         time.sleep(pause)
     return 1
 
