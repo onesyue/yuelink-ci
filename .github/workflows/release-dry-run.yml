@@ -1,0 +1,79 @@
+name: Release dry run
+run-name: Release dry run ${{ inputs.source_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact attested source bump commit
+        type: string
+        required: true
+
+concurrency:
+  group: release-dry-run-${{ github.sha }}-${{ inputs.source_sha }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+  attestations: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/plan.yml # zizmor: ignore[self-repository]
+    with:
+      source_sha: ${{ inputs.source_sha }}
+
+  version:
+    needs: plan
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+      attempt: ${{ steps.candidate.outputs.attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Read the signed live root and attestation attempt
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTESTATION: ${{ needs.plan.outputs.attestation_run_id }}
+        run: |
+          set -euo pipefail
+          tag=$(python3 scripts/release_candidate.py next-tag)
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ATTESTATION" \
+            --jq 'select(.status == "completed" and .conclusion == "success") | .run_attempt')
+          [[ "$attempt" =~ ^[1-9][0-9]*$ ]]
+          printf 'tag=%s\nattempt=%s\n' "$tag" "$attempt" >> "$GITHUB_OUTPUT"
+
+  validate:
+    needs: [plan, version]
+    uses: ./.github/workflows/validate.yml # zizmor: ignore[self-repository]
+    with:
+      coverage_tools_sha: ${{ needs.plan.outputs.coverage_tools_sha }}
+      source_commit: ${{ needs.plan.outputs.source_commit }}
+      attestation_run_id: ${{ needs.plan.outputs.attestation_run_id }}
+      intended_tag: ${{ needs.version.outputs.tag }}
+    secrets:
+      SRC_DEPLOY_KEY: ${{ secrets.SRC_DEPLOY_KEY }}
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 != '' && 'configured' || '' }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD != '' && 'configured' || '' }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' && 'configured' || '' }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD != '' && 'configured' || '' }}
+      R2_KEY_ID: ${{ secrets.R2_KEY_ID != '' && 'configured' || '' }}
+      R2_APP_KEY: ${{ secrets.R2_APP_KEY != '' && 'configured' || '' }}
+      CLOUDFLARE_R2_CONFIG_TOKEN: ${{ secrets.CLOUDFLARE_R2_CONFIG_TOKEN }}
+
+  receipt:
+    name: Pre-tag receipt ${{ needs.version.outputs.tag }} ${{ needs.plan.outputs.attestation_run_id }}/${{ needs.version.outputs.attempt }}
+    needs: [plan, version, validate]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Record stable preflight completion
+        env:
+          KIND: ${{ needs.validate.outputs.tag_kind }}
+        run: test "$KIND" = stable

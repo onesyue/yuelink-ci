@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Verify one public source-attestation run.
-# Tag releases pass the tag, source, builder and run id. A preview passes
+# Four positional arguments authorize a public tag after proof verification.
+# The "proof" command and proof import/export calls authenticate evidence
+# independently of release admission (including historical evidence). A preview passes
 # --same-source and the source SHA; the builder is the attestation run's
 # own commit, not the workflow that is asking to reuse the receipt.
 # release.sh and build.yml share this script, so the two trust boundaries
@@ -154,7 +156,7 @@ if [ "${1:-}" = "--same-source" ]; then
   # Bash does not run the EXIT trap across exec. Remove the lookup tree first.
   trap - EXIT
   cleanup_lookup
-  args=("$release_tag" "$SOURCE_COMMIT" "$BUILDER_COMMIT" "$RUN_ID")
+  args=(proof "$release_tag" "$SOURCE_COMMIT" "$BUILDER_COMMIT" "$RUN_ID")
   if [ -n "$same_export" ]; then
     args+=(--export-proof "$same_export")
   fi
@@ -163,7 +165,13 @@ if [ "${1:-}" = "--same-source" ]; then
   exec bash "$0" "${args[@]}"
 fi
 
-TAG="${1:?usage: verify-source-attestation.sh TAG SOURCE_COMMIT BUILDER_COMMIT RUN_ID}"
+readonly DEFAULT_OPERATION=admit
+operation=$DEFAULT_OPERATION
+if [ "${1:-}" = proof ]; then
+  operation=proof
+  shift
+fi
+TAG="${1:?usage: verify-source-attestation.sh [proof] TAG SOURCE_COMMIT BUILDER_COMMIT RUN_ID}"
 SOURCE_COMMIT="${2:?source commit is required}"
 BUILDER_COMMIT="${3:?builder commit is required}"
 RUN_ID="${4:?source-attestation run id is required}"
@@ -368,6 +376,11 @@ fi
 
 if [ -n "$EXPORT_VERIFIED_PROOF" ]; then
   ( set -o noclobber; cat "$proof" > "$EXPORT_VERIFIED_PROOF" )
+fi
+
+# release.sh supplies the same four values it writes into the signed tag.
+if [ "$operation" = admit ] && [ -z "$PROOF_FILE$BUNDLE_FILE$EXPORT_PROOF$EXPORT_VERIFIED_PROOF" ]; then
+  python3 "$SCRIPT_DIR/release_candidate.py" require "$TAG" "$SOURCE_COMMIT" "$BUILDER_COMMIT" "$RUN_ID"
 fi
 
 echo "✓ exact public source attestation verified: run=$RUN_ID source=$SOURCE_COMMIT builder=$BUILDER_COMMIT"

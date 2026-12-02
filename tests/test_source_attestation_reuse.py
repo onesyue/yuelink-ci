@@ -88,9 +88,26 @@ sys.exit(9)
     def verify(self, *, export=True, builder=BUILDER, source=SOURCE):
         output = self.root / 'export.json'
         output.unlink(missing_ok=True)
-        command = ['bash', str(self.root / 'verify-source-attestation.sh'), TAG, source, builder, RUN]
+        command = ['bash', str(self.root / 'verify-source-attestation.sh'), 'proof', TAG, source, builder, RUN]
         if export: command += ['--export-proof', str(output)]
         return subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=20)
+
+    def test_default_tag_admission_passes_exact_annotation_to_receipt_gate(self):
+        admission = self.root / 'release_candidate.py'
+        admission.write_text(
+            'import os, sys\n'
+            'from pathlib import Path\n'
+            'Path(os.environ["FIXTURE"], "admission-args").write_text(" ".join(sys.argv[1:]))\n'
+            'sys.exit(int(os.environ["RECEIPT_STATUS"]))\n'
+        )
+        command = ['bash', str(self.root / 'verify-source-attestation.sh'), TAG, SOURCE, BUILDER, RUN]
+        for status in (0, 1):
+            with self.subTest(status=status):
+                result = subprocess.run(command, env={**self.env, 'RECEIPT_STATUS': str(status)},
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, status, 'receipt must control public tag admission')
+                self.assertEqual((self.root / 'admission-args').read_text(),
+                                 f'require {TAG} {SOURCE} {BUILDER} {RUN}')
 
     def test_explicit_proof_bytes_keep_identity_crypto_and_export_contract(self):
         proof = self.root / 'proof.json'

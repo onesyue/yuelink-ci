@@ -65,7 +65,7 @@ def release_binding(args: argparse.Namespace) -> bool:
     check("tag_binding", True, f"verified annotated {args.tag} on {args.builder}")
     if args.dispatch_source is not None and args.dispatch_source != source:
         return check("dispatch_source", False, "source_sha differs from the signed annotation")
-    verified = subprocess.run(["bash", args.verifier, args.tag, source, args.builder, run_id],
+    verified = subprocess.run(["bash", args.verifier, "proof", args.tag, source, args.builder, run_id],
                               capture_output=True, text=True)
     if verified.returncode:
         if "tag version does not match attested pubspec" in verified.stderr:

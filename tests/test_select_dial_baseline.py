@@ -396,7 +396,7 @@ class BaselineWorkflowTests(unittest.TestCase):
         self.assertIn('--tag "$REF_NAME" --builder "$TRIGGER_COMMIT"', plan)
         self.assertIn('--resolver "$tools/resolve-release-tag.sh" --verifier "$SOURCE_ATTESTATION_VERIFIER"', plan)
         self.assertIn('["bash", args.resolver, args.tag, args.builder]', preflight)
-        self.assertIn('["bash", args.verifier, args.tag, source, args.builder, run_id]', preflight)
+        self.assertIn('["bash", args.verifier, "proof", args.tag, source, args.builder, run_id]', preflight)
         self.assertNotIn("tag_json=", plan)
         self.assertIn(
             '"resolve-release-tag.sh"',

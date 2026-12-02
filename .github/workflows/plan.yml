@@ -68,7 +68,7 @@ env:
 jobs:
   source_binding:
     name: Bind exact attested source
-    timeout-minutes: 2
+    timeout-minutes: 8
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
@@ -214,7 +214,7 @@ jobs:
                 echo "::error::exact builder source-attestation verifier is missing or unsafe"
                 exit 1
               fi
-              bash "$SOURCE_ATTESTATION_VERIFIER" \
+              bash "$SOURCE_ATTESTATION_VERIFIER" proof \
                 "$verify_tag" "$source_commit" "$TRIGGER_COMMIT" "$attestation_run_id"
             fi
           fi
@@ -222,6 +222,16 @@ jobs:
             "$source_commit" "$attestation_run_id" >> "$GITHUB_OUTPUT"
           echo "ATTESTED_SOURCE_COMMIT=$source_commit"
 
+
+      - name: Require the pre-tag receipt before building
+        if: github.repository == 'onesyue/yuelink-ci' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SOURCE: ${{ steps.bind.outputs.source_commit }}
+          BUILDER: ${{ github.sha }}
+          ATTESTATION: ${{ steps.bind.outputs.attestation_run_id }}
+        run: python3 .source-binding-tools/scripts/release_candidate.py require "$TAG" "$SOURCE" "$BUILDER" "$ATTESTATION"
 
   # ───────────────────────────────────────────────────────────────────────────
   # Single matrix build — one row per target platform.

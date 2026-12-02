@@ -121,6 +121,16 @@ jobs:
           path: .release-builder
           persist-credentials: false
 
+      - name: Recheck release admission before publication
+        if: inputs.tag_kind == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          SOURCE: ${{ inputs.source_commit }}
+          BUILDER: ${{ github.sha }}
+          ATTESTATION: ${{ inputs.attestation_run_id }}
+        run: python3 .release-builder/scripts/release_candidate.py require "$TAG" "$SOURCE" "$BUILDER" "$ATTESTATION"
+
       - name: Set up Flutter for release-candidate verification
         if: inputs.tag_kind == 'stable'
         uses: onesyue/yuelink-ci/.github/actions/setup-flutter@d6c9eb965b79818ed944b3e2df168905b535ff49 # pinned installer v1

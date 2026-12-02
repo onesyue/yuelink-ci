@@ -80,7 +80,7 @@ class ReleaseReadRetryTests(unittest.TestCase):
         env = {**self.env, "FAIL_KEY": key, "FAIL_COUNT": str(failures)}
         if error is not None:
             env["FAIL_ERROR"] = error
-        return subprocess.run(["/bin/bash", str(VERIFIER), "v9.8.7", SOURCE, BUILDER, "12345"],
+        return subprocess.run(["/bin/bash", str(VERIFIER), "proof", "v9.8.7", SOURCE, BUILDER, "12345"],
                               env=env, capture_output=True, text=True, timeout=20)
 
     def test_actual_verifier_retries_transport_and_discards_partial_stdout(self):
@@ -219,7 +219,7 @@ class ReleaseReadRetryTests(unittest.TestCase):
     def test_missing_installed_helper_fails_before_gh(self):
         missing = self.path / "verify-source-attestation.sh"
         missing.write_bytes(VERIFIER.read_bytes())
-        result = subprocess.run(["bash", str(missing), "v9.8.7", SOURCE, BUILDER, "12345"],
+        result = subprocess.run(["bash", str(missing), "proof", "v9.8.7", SOURCE, BUILDER, "12345"],
                                 env=self.env, capture_output=True, timeout=10)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.calls(), [])

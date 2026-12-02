@@ -5,6 +5,10 @@ name: Validate YueLink source
 on:
   workflow_call:
     inputs:
+      intended_tag:
+        description: Computed release tag for a pre-tag rehearsal on master
+        type: string
+        required: false
       coverage_tools_sha:
         description: tools checkout verified in the release plan
         required: true
@@ -172,18 +176,17 @@ jobs:
         id: classify
         env:
           REF: ${{ github.ref }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.intended_tag || github.ref_name }}
         run: |
           set -euo pipefail
-          if [[ "$REF" == refs/tags/* ]]; then
+          if [[ "$REF" == refs/tags/* || "$GITHUB_WORKFLOW" == "Release dry run" ]]; then
             kind="$(bash scripts/ci/release_tag.sh kind "$TAG")"
           else
             kind="nonrelease"
           fi
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout non-reused coverage tools
-        if: github.repository != 'onesyue/yuelink-ci' || !startsWith(github.ref, 'refs/tags/v')
+      - name: Checkout exact public preflight tools
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: onesyue/yuelink-ci
@@ -192,7 +195,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify non-reused coverage tools
-        if: github.repository != 'onesyue/yuelink-ci' || !startsWith(github.ref, 'refs/tags/v')
+        if: github.repository != 'onesyue/yuelink-ci' || steps.classify.outputs.kind != 'stable'
         shell: bash
         env:
           EXPECTED_COVERAGE_TOOLS_SHA: ${{ github.sha }}
@@ -235,26 +238,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ATTESTED_SOURCE_COMMIT: ${{ inputs.source_commit }}
           SOURCE_ATTESTATION_RUN_ID: ${{ inputs.attestation_run_id }}
-          REUSE_SOURCE_GATES: ${{ github.repository == 'onesyue/yuelink-ci' && startsWith(github.ref, 'refs/tags/v') && 'true' || 'false' }}
+          REUSE_SOURCE_GATES: ${{ github.repository == 'onesyue/yuelink-ci' && (startsWith(github.ref, 'refs/tags/v') || github.workflow == 'Release dry run') && 'true' || 'false' }}
           YUELINK_CI_TOOLS_DIR: ${{ github.workspace }}/coverage/canonical-tools/scripts
-          RELEASE_TAG: ${{ github.ref_name }}
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          R2_KEY_ID: ${{ secrets.R2_KEY_ID }}
-          R2_APP_KEY: ${{ secrets.R2_APP_KEY }}
+          RELEASE_TAG: ${{ inputs.intended_tag || github.ref_name }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 != '' && 'configured' || '' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD != '' && 'configured' || '' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS != '' && 'configured' || '' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD != '' && 'configured' || '' }}
+          WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 != '' && 'configured' || '' }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD != '' && 'configured' || '' }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 != '' && 'configured' || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD != '' && 'configured' || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY != '' && 'configured' || '' }}
+          APPLE_ID: ${{ secrets.APPLE_ID != '' && 'configured' || '' }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD != '' && 'configured' || '' }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' && 'configured' || '' }}
+          R2_KEY_ID: ${{ secrets.R2_KEY_ID != '' && 'configured' || '' }}
+          R2_APP_KEY: ${{ secrets.R2_APP_KEY != '' && 'configured' || '' }}
           CLOUDFLARE_R2_CONFIG_TOKEN: ${{ secrets.CLOUDFLARE_R2_CONFIG_TOKEN != '' && 'configured' || '' }}
           YUELINK_FLUTTER_INSTALLER: onesyue/yuelink-ci/.github/actions/setup-flutter@d6c9eb965b79818ed944b3e2df168905b535ff49
-        run: bash scripts/ci/release_preflight.sh
+        run: |
+          if [[ "$REUSE_SOURCE_GATES" == true ]]; then
+            python3 "$YUELINK_CI_TOOLS_DIR/stable_preflight.py"
+          else
+            bash scripts/ci/release_preflight.sh
+          fi
 
       # Preserve timeout attempts, half reports and classifications for diagnosis.
       # Upload only the listed test-event/LCOV evidence patterns, never other files.
@@ -272,11 +280,11 @@ jobs:
           retention-days: 3
 
       - name: Verify live immutable version-prefix bucket lock
-        if: startsWith(github.ref, 'refs/tags/')
+        if: steps.classify.outputs.kind == 'stable'
         shell: bash
         env:
           BUCKET: yuelink-dist
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.intended_tag || github.ref_name }}
           R2_ACCOUNT_ID: 1e192a89cfaab399d211bb1dfe77a5cd
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_R2_CONFIG_TOKEN }}
         run: bash scripts/ci/verify_r2_bucket_lock.sh
@@ -303,7 +311,7 @@ jobs:
 
   coverage_shard:
     name: Coverage shard ${{ matrix.shard }}
-    if: github.event_name != 'pull_request' && !(github.repository == 'onesyue/yuelink-ci' && startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'pull_request' && !(github.repository == 'onesyue/yuelink-ci' && (startsWith(github.ref, 'refs/tags/v') || github.workflow == 'Release dry run'))
     runs-on: ubuntu-24.04
     environment: yuelink-build
     permissions:

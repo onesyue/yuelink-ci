@@ -8,8 +8,8 @@ policy checks and workflow ownership are in [README](../README.md).
 From a clean, current `master` checkout:
 
 ```bash
-./sync-build.sh --check
-git diff -- .github/workflows/build.yml
+TAG=$(python3 scripts/release_candidate.py next-tag) || exit 1
+# Prepare and sign the private bump for "$TAG" before computing SOURCE_SHA.
 ./sync-build.sh --check
 
 SOURCE_SHA=$(git -C ../yuelink rev-parse HEAD)
@@ -17,8 +17,9 @@ SOURCE_SHA=$(git -C ../yuelink rev-parse HEAD)
 # Reuses a verified green or active Source attestation run on this builder, or
 # dispatches source-attestation.yml once (-f source_sha="$SOURCE_SHA").
 # Wait for every source gate and the final provenance job to succeed.
-# Then create/push the signed private source tag and mirror it:
-./release.sh vX.Y.Z
+gh workflow run release-dry-run.yml --ref master -f source_sha="$SOURCE_SHA"
+# Wait for the green Pre-tag receipt, then create/push the signed private tag.
+./release.sh "$TAG"
 ```
 
 Hosted source attestation is mandatory; local test output is never accepted.
@@ -159,8 +160,8 @@ establishes a complete release. Use the existing public run's receipts.
 |---|---|
 | Generated workflow parity fails | Edit the public build.yml, run `sync-build.sh --check`, then re-attest the exact identities. |
 | Attestation/signature/environment check fails | Stop before tag/promotion; never substitute local test output or an older proof. |
-| Terminal transient build failure | Follow the client's bounded same-run recovery; preserve source/builder/tag and finite observation deadline. |
-| Missing platform / immutable-byte conflict | Do not borrow old binaries or overwrite an archive; use guarded recovery or a higher-version repair. |
+| Terminal transient build failure | Run `gh run rerun "$RUN_ID" --failed` on the original tag push and retain the same source and builder. |
+| Missing platform / immutable-byte conflict | Recover on the same tag. If publication is permanently impossible, record the abandoned tag, evidence and gap justification for owner review before allocating another version. |
 | Signed root replays | Compare against the reviewed local fixture floor; never learn the floor from the CDN under test. |
 | R2 lock proof expired | Obtain a fresh proof bound to the exact candidate; never extend its lifetime. |
 

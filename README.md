@@ -31,6 +31,11 @@ mode.
 
 ## Release contract
 
+Compute the stable tag with `python3 scripts/release_candidate.py next-tag` before
+preparing the source bump. It reads the signed live updater root and increments
+the patch by one. Use that value for the pubspec, both release notes, the
+CHANGELOG heading and the signed tags.
+
 Finalize, review and sign the public builder and private source before requesting
 hosted proof. Dispatch from the exact clean builder master; `release.sh` rejects
 a dirty or stale checkout. Synchronization changes must be committed first:
@@ -40,6 +45,21 @@ SOURCE_SHA=$(git -C ../yuelink rev-parse HEAD)
 ./release.sh --attest "$SOURCE_SHA"
 # (or raw dispatch: gh workflow run source-attestation.yml -R onesyue/yuelink-ci -f source_sha="$SOURCE_SHA")
 ```
+
+Once the source attestation is green, run the pre-tag rehearsal on the same
+builder master and exact source SHA. Wait for its green **Pre-tag receipt** job
+before creating the private source tag or invoking the public tag helper.
+
+```sh
+gh workflow run release-dry-run.yml --ref master -f "source_sha=$SOURCE_SHA"
+```
+
+If a tagged build fails before going live, rerun failed jobs on the original
+push run with `gh run rerun "$RUN_ID" --failed`. Keep the signed tag, source,
+builder and version. If the immutable tag can never publish, record the tag,
+both commits, failed run and permanent cause in the release ledger, with the
+owner's decision and justification for any gap. A gap needs a separately
+reviewed release decision. The ordinary release gate requires live patch + 1.
 
 Follow the runbook before creating any signed stable tag. Hosted attestation is
 mandatory; local test output is never accepted. The exact source proof uses
