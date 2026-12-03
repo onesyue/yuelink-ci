@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.216",
+  "channel": "stable",
+  "publishedAt": "2026-12-03T09:22:08Z",
+  "expiresAt": "2027-01-07T09:22:08Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "更简洁的连接、诊断和时光回忆页面。\n\n- 连接列表去掉多余的描边和协议标签，筛选改为朴素的文字按钮。\n- 连接诊断恢复为居中的单列，对话和操作按钮更简洁。\n- 时光回忆的月度和年度卡片改为素净的单色样式。\n",
+  "notesEn": "Calmer Connections, Diagnosis and Memories pages.\n\n- The connections list drops extra outlines and protocol badges, and filters become plain text buttons.\n- Connection Diagnosis returns to a centered single column with simpler chat and action buttons.\n- The monthly and annual Memories cards use a plain, single-colour style.\n",
+  "sourceCommit": "addc21e2bfd60135b65076149439cdb4bec44eb9",
+  "sha256SumsSha256": "2fb91ff98ce16bcd4b76d5414d024957d0a7fecf601f2da158e7b7f98a617ccc",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-android-arm64-v8a.apk",
+      "sha256": "eb599ed22fa30976ce6bfbae5be37ad5d9b1281d3a6f6ce4db7612521ffecc24"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-android-armeabi-v7a.apk",
+      "sha256": "210e1446794fbd9676577c1ce35716a8954da46e2a3ca0a4bac2b01bf1effc11"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-android-x86_64.apk",
+      "sha256": "c4f25dc1d2c56b9105c26df685523685d93b3a95c0c1594ad0fd4b986537fae4"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-android-universal.apk",
+      "sha256": "a88229f7ced4b1de7b3fcd6aa1d238ce5754d6c735230193786b817253a5c34c"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-ios.ipa",
+      "sha256": "825d3a1c7323ad97ec2bebd08598b3aa19c3642b00ddd43435a45c7a6cc5c561"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-macos-universal.dmg",
+      "sha256": "95939d2d459b115be68c6ff228b70b721b1d42730ec6ac0f81a789c1ace59880",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-windows-amd64-setup.exe",
+      "sha256": "8987069aebf5a74e99aa225173f482713b9ec3334cb500c48e6046ea848ab6c1"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-windows-amd64-portable.zip",
+      "sha256": "e59ce3a236520af0a63c46197298c4b53892d75fb19920a6398779664fc2d615"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.216/YueLink-1.3.216-linux-amd64.AppImage",
+      "sha256": "565dbeac865f982db81f56a96ac3b4027de777fa83775efbe314db33931d201f"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "3750a0c167ac23f09207a42df2640c27699e9be63e7016da3311a94daf176df6",
+    "sha256SumsSha256": "2fb91ff98ce16bcd4b76d5414d024957d0a7fecf601f2da158e7b7f98a617ccc",
+    "payloadBundleSha256": "aaad217254780e8cb96ce3caba515e443dd446e3fa5ec8e1ce195f44b061b1a6",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:R2E8tAiZXfve1uJjgBdu9oWyJQcL2KKjqa6re1X/yP68MpeOw8w4t633ueycvb1nF/gvAfyHsGlLSqjn3ntFDQ=="
+}
