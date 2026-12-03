@@ -59,8 +59,14 @@ if args==['--version','--machine']:
     print(json.dumps({k:('wrong' if os.environ.get('WRONG_SDK') else 'fixture') for k in ['frameworkVersion','frameworkRevision','engineRevision','dartSdkVersion']})); sys.exit(0)
 if args[:2]==['pub','get']:
     assert args==['pub','get','--offline','--enforce-lockfile']
-    sys.exit(8 if os.environ.get('PUBGET_FAILURE') else 0)
+    if os.environ.get('PUBGET_FAILURE'): sys.exit(8)
+    if os.environ.get('SLANG_LOG'):
+        Path('.dart_tool').mkdir()
+        Path('.dart_tool/fixture-pub-ready').touch()
+    sys.exit(0)
 assert args[:5]==['test','--no-pub','--coverage','--machine','--concurrency=1']
+if os.environ.get('SLANG_LOG'):
+    assert Path('lib/i18n/strings_g.dart').read_text()=='generated translations'
 files=[a for a in args if a.startswith('test/')]
 assert 1<=len(files)<=8
 if os.environ.get('SUBMODULE_REQUIRED'):
@@ -135,6 +141,21 @@ for suite,path in enumerate(files):
 if not (os.environ.get('MISSING_DONE') or (os.environ.get('HALF_MISSING_DONE') and report.stem.endswith('.half0'))): print(json.dumps({'type':'done','success':True}))
 if os.environ.get('CANCEL_ENGINE'): os.kill(os.getpid(),15)
 if os.environ.get('FLUTTER_FAILURE') or os.environ.get('FAIL_GROUP')==report.stem: sys.exit(7)
+''')
+        self.executable("dart", '''import os,sys
+from pathlib import Path
+assert sys.argv[1:]==['run','slang']
+assert Path('.dart_tool/fixture-pub-ready').is_file()
+worker=Path.cwd().name
+with Path(os.environ['SLANG_LOG']).open('a') as log:
+    print(worker, file=log)
+if os.environ.get('SLANG_FAIL_WORKER')==worker: sys.exit(17)
+generated=Path('lib/i18n/strings_g.dart')
+assert not generated.exists()
+generated.parent.mkdir(exist_ok=True)
+generated.write_text('generated translations')
+if os.environ.get('SLANG_TRACKED_MUTATION'):
+    Path('lib/a.dart').write_text('changed by generator')
 ''')
         self.executable("lcov", '''import os,sys
 from pathlib import Path
@@ -526,6 +547,50 @@ os.execv({real_git!r},[{real_git!r},*sys.argv[1:]])
             self.plan_path.write_text(json.dumps(reordered))
             with self.assertRaisesRegex(ValueError, "grouping inventory/blob/isolation plan mismatch"):
                 RUNNER.grouped_plan(self.root, inventory)
+
+    def add_slang_fixture(self, marker, contents):
+        path = self.root / marker
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+        (self.root / ".gitignore").write_text("/lib/i18n/strings_g*.dart\n")
+        subprocess.run(["git", "add", "--", marker, ".gitignore"], cwd=self.root, check=True)
+        self.commit_fixture(self.root, "Slang inputs with ignored generated Dart")
+        self.refresh_plan()
+        return self.root / "slang-workers.log"
+
+    def test_slang_runs_after_pub_get_and_before_tests_in_every_worker(self):
+        log = self.add_slang_fixture("slang.yaml", "base_locale: en\n")
+        result = self.run_gate(SLANG_LOG=str(log))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(log.read_text().splitlines(), [f"source-{index}" for index in range(4)])
+        out = self.root / "coverage/source-gate"
+        for index in range(len(self.plan["groups"])):
+            receipt = json.loads((out / f"{index}.execution.json").read_text())
+            self.assertEqual(receipt["worker"], f"source-{index % 4}")
+        self.assertFalse((self.root / "lib/i18n/strings_g.dart").exists())
+
+    def test_slang_failure_aborts_before_dispatching_any_worker_tests(self):
+        log = self.add_slang_fixture("lib/i18n/strings.i18n.json", '{"fixture":"translation"}')
+        result = self.run_gate(SLANG_LOG=str(log), SLANG_FAIL_WORKER="source-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("dart run slang failed in coverage worker source-1", result.stderr)
+        self.assertIn("exit status 17", result.stderr)
+        self.assertEqual(log.read_text().splitlines(), ["source-0", "source-1"])
+        out = self.root / "coverage/source-gate"
+        self.assertFalse(list(out.glob("*.jsonl")))
+        self.assertFalse((self.root / "coverage/lcov.info").exists())
+        receipt = json.loads((out / "execution.json").read_text())
+        self.assertEqual(receipt["status"], "INCOMPLETE")
+        self.assertTrue(receipt["cleanup_complete"])
+
+    def test_slang_cannot_change_tracked_worker_source(self):
+        log = self.add_slang_fixture("slang.yaml", "base_locale: en\n")
+        result = self.run_gate(SLANG_LOG=str(log), SLANG_TRACKED_MUTATION="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed by generator", result.stdout)
+        self.assertIn("'diff', '--exit-code', 'HEAD'", result.stderr)
+        self.assertFalse((self.root / "coverage/lcov.info").exists())
+        self.assertEqual((self.root / "lib/a.dart").read_text(), "void fixture() {}\n")
 
     def test_every_failed_engine_protocol_dependency_or_merge_blocks_acceptance(self):
         for failure in ["FLUTTER_FAILURE", "MISSING_DONE", "MISSING_COVERAGE",
