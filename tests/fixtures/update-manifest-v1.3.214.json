@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.214",
+  "channel": "stable",
+  "publishedAt": "2026-12-03T02:22:24Z",
+  "expiresAt": "2027-01-07T02:22:24Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "全新首页与细节优化。\n\n- 首页以当前出口为中心，显示上次使用的线路评分、今日流量和套餐用量；首页卡片可以自选，桌面端改为两栏布局。\n- 登录页去掉多余的底部署名。\n- 安卓电视版横幅改为蓝色星轨 Y 标志。\n- 时光回忆年度统计在闰年按正确天数计算。\n",
+  "notesEn": "A redesigned Home and small refinements.\n\n- Home now centres on your current exit, with its last-use score, today's traffic and plan usage; you can choose which Home cards to show, and desktop uses a two-column layout.\n- The login page drops the redundant footer credit.\n- The Android TV banner uses the blue orbital Y mark.\n- The Memories annual recap counts leap years correctly.\n",
+  "sourceCommit": "ed58d19ec55876991b104000404c1992372c657b",
+  "sha256SumsSha256": "1b87e559918ec3e2527c26d60b22289830667dac92c16f494327982f83b3dc79",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-android-arm64-v8a.apk",
+      "sha256": "585579a5cc137eba3289233c45f5f8129f634b7c31b8aab1dfca30602b0da4f6"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-android-armeabi-v7a.apk",
+      "sha256": "7f0f99e1d4fb93f3ca979e6d9ab428b2978c4c88a12e369bcb4f9cff5a4cc6cb"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-android-x86_64.apk",
+      "sha256": "2648904197acd8ac648e42c13fe3138085775e69b039f60967839e955545cd23"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-android-universal.apk",
+      "sha256": "f69ddc611f69aca93d3c05b144d02766d490fa486574cb4a397361d972f328ef"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-ios.ipa",
+      "sha256": "8493110afa5187d60c3a439756409e0615b12df7fd8dc536148253ee2d686c74"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-macos-universal.dmg",
+      "sha256": "c4d0f8c54d7d3e061615d1dc0977891b0cb71bd2978159711d546962e5d3d36b",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-windows-amd64-setup.exe",
+      "sha256": "6deda876ecea1206dc3e86ad83af60df03ae113600a9354b2b2e531595002dc7"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-windows-amd64-portable.zip",
+      "sha256": "3ae65adbe772a032fce7875b98381a4262c4fe53014571384ec79213696217f8"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.214/YueLink-1.3.214-linux-amd64.AppImage",
+      "sha256": "fd1f59028bf52a5ebc218c868f04918869bfc6917f5bb8a8c743322dc0b36f44"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "19eab1b17a97ca8fe4d59e3fdaab211dc99b47e52b6311047c765992f3fdab91",
+    "sha256SumsSha256": "1b87e559918ec3e2527c26d60b22289830667dac92c16f494327982f83b3dc79",
+    "payloadBundleSha256": "404b045763659bf77f64d9abf94b13f08cf71a9d421b0d63b5528e4b7fbb10cd",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:K4Ht/Tu+In/1d30AJDOIVDBm57mOriQ1RqKXA0gYm3pkmXu5tjJPHhlCmoaaeMrSW6iHAn+lWOpyx6YWRrMKAQ=="
+}
