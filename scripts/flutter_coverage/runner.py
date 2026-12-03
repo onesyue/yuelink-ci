@@ -818,6 +818,15 @@ def main() -> None:
                 add_gitlinks(root, worker, source, gitlinks)
                 subprocess.run(["flutter", "pub", "get", "--offline", "--enforce-lockfile"],
                                cwd=worker, check=True, timeout=_LIMITS["COVERAGE_PUB_GET_TIMEOUT_SECONDS"])
+                # The detached checkout does not contain ignored translations.
+                if (worker / "slang.yaml").is_file() or any(
+                    path.is_file() for path in (worker / "lib").rglob("*.i18n.json")
+                ):
+                    try:
+                        subprocess.run(["dart", "run", "slang"], cwd=worker, check=True,
+                                       timeout=_LIMITS["COVERAGE_SLANG_TIMEOUT_SECONDS"])
+                    except (OSError, subprocess.SubprocessError) as error:
+                        raise RuntimeError(f"dart run slang failed in coverage worker {worker.name}: {error}") from error
             assignments = selected
             with ThreadPoolExecutor(max_workers=capacity) as pool:
                 futures = [pool.submit(execute, worker, assignments[index::capacity])
