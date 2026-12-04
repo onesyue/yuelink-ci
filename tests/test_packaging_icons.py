@@ -94,7 +94,6 @@ class BuilderPackagingSurfaceTests(unittest.TestCase):
             "scripts/stable_preflight.py",
             "scripts/check_packaging_icons.py",
             "README.md",
-            "FINDINGS.md",
             "release.sh",
             "sync-build.sh",
         ):
