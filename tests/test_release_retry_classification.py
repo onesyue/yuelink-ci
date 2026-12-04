@@ -163,27 +163,11 @@ gh() {
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual((calls, sleeps), (expected_calls, expected_sleeps))
 
-    def test_sync_overlay_reconstructs_workflow(self):
-        # The retry classification now lives in the called workflows.
-        # Reverse then reapply the overlay in a temporary directory.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            names = ('resolve-release-tag.sh', 'publish.yml')
-            for name in names:
-                (root / name).write_bytes(
-                    (ROOT / ('scripts' if name.endswith('.sh') else '.github/workflows') / name).read_bytes())
-            patch = (ROOT / 'scripts/public-release-retry.patch').read_bytes()
-            for direction in ('--reverse', '--forward'):
-                subprocess.run(
-                    ['patch', '--batch', direction, '-p0'],
-                    input=patch, cwd=root, capture_output=True, check=True)
-            for name in names:
-                self.assertEqual(
-                    (root / name).read_bytes(),
-                    (ROOT / ('scripts' if name.endswith('.sh') else '.github/workflows') / name).read_bytes())
-            self.assertIn(
-                'gpgverify_unavailable',
-                (ROOT / 'scripts/resolve-release-tag.sh').read_text())
+    def test_obsolete_retry_overlay_stays_removed(self):
+        self.assertFalse(
+            os.path.lexists(ROOT / 'scripts/public-release-retry.patch'),
+            'Retry classification lives in the canonical release paths, not a sync overlay.',
+        )
 
 
 if __name__ == '__main__':
