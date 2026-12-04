@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.217",
+  "channel": "stable",
+  "publishedAt": "2026-12-03T21:49:26Z",
+  "expiresAt": "2027-01-07T21:49:26Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "安全更新。\n\n- 升级内核使用的网络与加密依赖，修复已公开的安全问题。\n",
+  "notesEn": "Security update.\n\n- The core's networking and cryptography libraries are updated to fix published security issues.\n",
+  "sourceCommit": "b4eb48af6d6836ab92da4879b2eeea0aa3709df0",
+  "sha256SumsSha256": "be07530c007bdb5593611b126ff8800a0397e532d4d2f4c59c10f901b2dd07ed",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-android-arm64-v8a.apk",
+      "sha256": "a5fc5cefa0902b5cd05b3d203b76f66255b630b6db18a5e0cdb2106f0b42080e"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-android-armeabi-v7a.apk",
+      "sha256": "34aa1e18cad801dbe0aafe04279278651661f6056cff7cbc8fccf9a96dc02044"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-android-x86_64.apk",
+      "sha256": "6fb9965c5e8d0845c6a8a665d56e32a5d4443066fb21d92cc0c69f1c2e4934f0"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-android-universal.apk",
+      "sha256": "ddab7a9ebca3921a938f77ec92a7bc9ea3a835a78d9749c4406cefab1e603915"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-ios.ipa",
+      "sha256": "ca24422d1a75c7f633738676ea033a7c9c645c416fd0eb33c14cb5469e6055af"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-macos-universal.dmg",
+      "sha256": "9bcc2e995fadcfcbad28815a7935c54b9a116f7f42a316e9ebb0c71c7ceb8356",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-windows-amd64-setup.exe",
+      "sha256": "6ff56a679611f4fdc4d21dac62c66bcf7782384aa38832a815708feb8a4622c3"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-windows-amd64-portable.zip",
+      "sha256": "fb2fb6e1563d841c0198ca9320e0954885b0e441556289309cc207e32b6dbabd"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.217/YueLink-1.3.217-linux-amd64.AppImage",
+      "sha256": "4e0cf3de2f0e6372e71b4dff4d22c7cfabac642434e9f63b049ecffef6dc3078"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "4cec1053b5a7c0aa41fbaa36871136226dde4822314bf1b1418ba505d203d7df",
+    "sha256SumsSha256": "be07530c007bdb5593611b126ff8800a0397e532d4d2f4c59c10f901b2dd07ed",
+    "payloadBundleSha256": "001fdbbab7658a6d09b7471c0c35dcd2c87d7b05ac62823dad53af0d2f947d56",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:axMsAsVlXcbmHZdQb55jnRCrsqt+fjMpI7ZFXBeSbVI3xJzST+pKTZBZFryd9ay28v3wS+hnD3ytcWp3RqKuAQ=="
+}
