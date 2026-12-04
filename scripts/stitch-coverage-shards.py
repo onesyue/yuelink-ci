@@ -19,6 +19,15 @@ def load_module(path: Path, name: str):
     return module
 
 
+def load_runner(here: Path):
+    """Load the coverage runner itself.
+
+    run-flutter-coverage.py is only a main() wrapper; partition,
+    execution_plan and MINIMUM_TESTS live in flutter_coverage/runner.py.
+    """
+    return load_module(here / "flutter_coverage" / "runner.py", "flutter_coverage.runner")
+
+
 def manifests_from(directory: Path) -> list[dict]:
     found = sorted(path for path in directory.glob("*/shard.json") if path.is_file())
     if not found:
@@ -70,7 +79,7 @@ def main() -> None:
         raise SystemExit("usage: stitch-coverage-shards.py SHARD_DIR")
     directory = Path(sys.argv[1])
     here = Path(__file__).resolve().parent
-    runner = load_module(here / "run-flutter-coverage.py", "coverage_runner")
+    runner = load_runner(here)
     root = Path.cwd()
     inventory = runner.partition(root)
     _, groups, _, _ = runner.execution_plan(root, inventory)

@@ -111,6 +111,12 @@ class ShardSelectionTests(unittest.TestCase):
         ]
         self.assertEqual(self.stitch.planned_observation(manifests, groups), 9)
 
+    def test_join_loads_the_runner_that_exports_the_plan(self):
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        runner = self.stitch.load_runner(scripts)
+        for name in ("partition", "execution_plan", "MINIMUM_TESTS"):
+            self.assertTrue(hasattr(runner, name), name)
+
     def test_join_refuses_an_empty_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(SystemExit) as raised:
