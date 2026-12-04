@@ -10,10 +10,10 @@ run-name: Nightly ${{ github.event_name }}
 # Manifest freshness keeps cron 17 2 * * *. The read-only R2 archive audit
 # keeps cron 30 18 * * * and still follows a successful Build YueLink run.
 # Lock proofs stay manual: set version. Empty manual dispatch runs the
-# manifest check and the R2 archive audit. Cache warming is manual on master
-# (set source_commit with empty version) and never publishes or signs; Source
-# attestation completion does not trigger workflow_run so release-eve proofs do
-# not launch 5-platform warm builds that collide with Build YueLink.
+# manifest check and the R2 archive audit. On master, manifest cron warms only
+# Android Gradle dependencies from the verified stable release. Full warming
+# stays manual (set source_commit with empty version) and never publishes or
+# signs. Source attestation completion does not trigger cache warming.
 
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] no upstream artifacts/code; exact run identity + pinned verifier + signed R2 roots. Only Build YueLink triggers workflow_run; Source attestation is excluded so release tagging never collides with 5-platform warm builds.
@@ -84,6 +84,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      promoted_source: ${{ steps.check.outputs.promoted_source }}
     steps:
       - name: Checkout pinned manifest verifier
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -239,6 +241,13 @@ jobs:
               exit 1
             fi
           done < <(jq -r '.platforms[] | [.url, .sha256] | @tsv' "$tmp")
+          # Only the verified stable manifest may supply a scheduled warm
+          # source. Older signed manifests without promotion evidence still
+          # pass the health check but do not seed a cache.
+          source_commit="$(jq -r '.sourceCommit // empty' "$tmp")"
+          if [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'promoted_source=%s\n' "$source_commit" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Report manifest failure
         if: failure()
@@ -506,11 +515,12 @@ jobs:
             echo "- provenance: $ATTESTATION_URL"
           } >> "$GITHUB_STEP_SUMMARY"
   plan:
+    needs: [manifest_check]
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      inputs.version == '' &&
-      inputs.source_commit != '' &&
-      github.ref == 'refs/heads/master'
+      !cancelled() && github.ref == 'refs/heads/master' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.version == '' && inputs.source_commit != '') ||
+       (github.event_name == 'schedule' && github.event.schedule == '17 2 * * *' &&
+        needs.manifest_check.result == 'success' && needs.manifest_check.outputs.promoted_source != ''))
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -531,9 +541,14 @@ jobs:
         shell: bash
         env:
           SOURCE_SHA: ${{ inputs.source_commit }}
+          PROMOTED_SOURCE_SHA: ${{ needs.manifest_check.outputs.promoted_source }}
         run: |
           set -euo pipefail
-          python3 scripts/release_cache_plan.py plan --source-sha "$SOURCE_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            python3 scripts/release_cache_plan.py plan --source-sha "$PROMOTED_SOURCE_SHA" --platform android
+          else
+            python3 scripts/release_cache_plan.py plan --source-sha "$SOURCE_SHA"
+          fi
 
   warm:
     if: github.ref == 'refs/heads/master'
@@ -543,6 +558,8 @@ jobs:
     needs: [plan]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    env:
+      WARM_CORE: ${{ github.event_name == 'workflow_dispatch' }}
     strategy:
       fail-fast: false
       matrix:
@@ -596,6 +613,7 @@ jobs:
           python3 .cache-tools/scripts/release_cache_plan.py keys --platform "$PLATFORM"
       - name: Restore compiled core from master
         id: core
+        if: env.WARM_CORE == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.cache_plan.outputs.gocore_path }}
@@ -615,31 +633,31 @@ jobs:
           path: ${{ steps.cache_plan.outputs.linux_media_path }}
           key: ${{ steps.cache_plan.outputs.linux_media_key }}
       - name: Set up Go
-        if: steps.core.outputs.cache-hit != 'true'
+        if: env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ needs.plan.outputs.go_version }}
           cache: false
       - name: Set up Flutter
         id: flutter
-        if: steps.core.outputs.cache-hit != 'true' || (matrix.platform == 'android' && steps.gradle.outputs.cache-hit != 'true')
+        if: (env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true') || (matrix.platform == 'android' && steps.gradle.outputs.cache-hit != 'true')
         uses: onesyue/yuelink-ci/.github/actions/setup-flutter@d6c9eb965b79818ed944b3e2df168905b535ff49 # pinned installer v1
         with:
           flutter-version: ${{ needs.plan.outputs.flutter_version }}
           cache: true
       - name: Restore shared pub dependencies
-        if: steps.core.outputs.cache-hit != 'true' || (matrix.platform == 'android' && steps.gradle.outputs.cache-hit != 'true')
+        if: (env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true') || (matrix.platform == 'android' && steps.gradle.outputs.cache-hit != 'true')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.cache_plan.outputs.pub_path }}
           key: ${{ steps.cache_plan.outputs.pub_key }}
       - name: Setup Android NDK tools
-        if: matrix.platform == 'android' && (steps.core.outputs.cache-hit != 'true' || steps.gradle.outputs.cache-hit != 'true')
+        if: matrix.platform == 'android' && (steps.gradle.outputs.cache-hit != 'true' || (env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'))
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
       - name: Install canonical NDK
-        if: matrix.platform == 'android' && (steps.core.outputs.cache-hit != 'true' || steps.gradle.outputs.cache-hit != 'true')
+        if: matrix.platform == 'android' && (steps.gradle.outputs.cache-hit != 'true' || (env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'))
         shell: bash
         env:
           NDK: ${{ needs.plan.outputs.ndk }}
@@ -647,7 +665,7 @@ jobs:
           set -euo pipefail
           sdkmanager "ndk;$NDK"
       - name: Build exact native core and service inputs
-        if: steps.core.outputs.cache-hit != 'true'
+        if: env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -724,7 +742,7 @@ jobs:
           path: ${{ steps.cache_plan.outputs.linux_media_path }}
           key: ${{ steps.cache_plan.outputs.linux_media_key }}
       - name: Save compiled core in master scope
-        if: github.ref == 'refs/heads/master' && steps.core.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/master' && env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.cache_plan.outputs.gocore_path }}
@@ -736,10 +754,16 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           CORE_HIT: ${{ steps.core.outputs.cache-hit }}
           CORE_KEY: ${{ steps.cache_plan.outputs.gocore_key }}
+          GRADLE_HIT: ${{ steps.gradle.outputs.cache-hit == 'true' }}
           SOURCE_SHA: ${{ needs.plan.outputs.source_sha }}
           JOB_STATUS: ${{ job.status }}
         run: |
           {
-            printf '### %s core cache\n\n' "$PLATFORM"
-            printf 'Source: %s\n\nCache hit: %s\n\nResult: %s\n\nKey: %s\n' "$SOURCE_SHA" "${CORE_HIT:-false}" "$JOB_STATUS" "$CORE_KEY"
+            printf '### %s cache warm-up\n\nSource: %s\n\nResult: %s\n\n' "$PLATFORM" "$SOURCE_SHA" "$JOB_STATUS"
+            if [[ "$WARM_CORE" == true ]]; then
+              printf 'Core cache hit: %s\n\nCore key: %s\n\n' "${CORE_HIT:-false}" "$CORE_KEY"
+            fi
+            if [[ "$PLATFORM" == android ]]; then
+              printf 'Gradle cache hit: %s\n' "$GRADLE_HIT"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

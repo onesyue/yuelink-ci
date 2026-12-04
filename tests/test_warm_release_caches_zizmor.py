@@ -48,7 +48,7 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
                     self.assertIn("matrix.platform == 'android'", plan.field(step, "if"))
                 self.assertIn(exports + '\nflutter pub get --enforce-lockfile', run)
 
-    def test_workflow_run_excludes_attestation_and_warm_requires_manual_master_dispatch(self):
+    def test_warm_requires_master_and_manual_dispatch_or_healthy_manifest_cron(self):
         self.assertRegex(
             self.workflow,
             r"(?m)^on:\n  workflow_run:[^\n]*\n"
@@ -56,24 +56,34 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
         )
         self.assertNotIn('"Source attestation"', self.workflow.split("\njobs:\n", 1)[0])
         self.assertNotIn("\n    branches:", self.workflow)
-        match = re.search(r"(?m)^  plan:\n    if: >-\n((?:      [^\n]+\n)+)", self.workflow)
-        self.assertIsNotNone(match)
-        self.assertCountEqual(
-            [guard.strip() for guard in match[1].split("&&")],
-            [
-                "github.event_name == 'workflow_dispatch'",
-                "inputs.version == ''",
-                "inputs.source_commit != ''",
-                "github.ref == 'refs/heads/master'",
-            ],
+        match = re.search(
+            r"(?m)^  plan:\n    needs: \[manifest_check\]\n    if: >-\n((?:      [^\n]+\n)+)",
+            self.workflow,
+        )
+        if match is None:
+            self.fail("warm-up plan must depend on manifest health")
+        self.assertEqual(
+            " ".join(match[1].split()),
+            "!cancelled() && github.ref == 'refs/heads/master' && "
+            "((github.event_name == 'workflow_dispatch' && inputs.version == '' && inputs.source_commit != '') || "
+            "(github.event_name == 'schedule' && github.event.schedule == '17 2 * * *' && "
+            "needs.manifest_check.result == 'success' && needs.manifest_check.outputs.promoted_source != ''))",
         )
         self.assertIn("\n  warm:\n    if: github.ref == 'refs/heads/master'\n", self.workflow)
         self.assertIn("\n    needs: [plan]\n", self.workflow.split("\n  warm:\n", 1)[1])
 
     def test_workflow_checks_out_full_source_commit_from_validated_input(self):
         derive = self.steps["Derive source, platform matrix and toolchains from canonical workflows"]
+        run = plan.field(derive, "run") or ""
         self.assertEqual(plan.field(derive, "SOURCE_SHA"), "${{ inputs.source_commit }}")
-        self.assertIn('python3 scripts/release_cache_plan.py plan --source-sha "$SOURCE_SHA"', plan.field(derive, "run"))
+        self.assertEqual(plan.field(derive, "PROMOTED_SOURCE_SHA"), "${{ needs.manifest_check.outputs.promoted_source }}")
+        self.assertIn('python3 scripts/release_cache_plan.py plan --source-sha "$SOURCE_SHA"', run)
+        self.assertIn(
+            'if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then\n'
+            'python3 scripts/release_cache_plan.py plan --source-sha "$PROMOTED_SOURCE_SHA" --platform android\n'
+            'else',
+            run,
+        )
         self.assertIn("\n      source_sha: ${{ steps.plan.outputs.source_sha }}\n", self.workflow)
         checkout = self.steps["Checkout exact attested source"]
         self.assertEqual(plan.field(checkout, "ref"), "${{ needs.plan.outputs.source_sha }}")
@@ -86,3 +96,15 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
                 plan.source_sha("", invalid)
             with self.subTest(title=invalid), self.assertRaises(plan.PlanError):
                 plan.source_sha("Source attestation " + invalid, "")
+
+    def test_schedule_gets_source_from_already_verified_manifest(self):
+        self.assertIn("promoted_source: ${{ steps.check.outputs.promoted_source }}", self.workflow)
+        health = plan.field(self.steps["Validate live update.json freshness"], "run") or ""
+        verify = 'if ! python3 scripts/verify-update-manifest.py "$tmp"; then'
+        extract = 'source_commit="$(jq -r \'.sourceCommit // empty\' "$tmp")"'
+        export = "printf 'promoted_source=%s\\n' \"$source_commit\" >> \"$GITHUB_OUTPUT\""
+        self.assertIn(verify, health)
+        self.assertLess(health.index(verify), health.index(extract))
+        self.assertIn(
+            extract + '\nif [[ "$source_commit" =~ ^[0-9a-f]{40}$ ]]; then\n' + export, health,
+        )

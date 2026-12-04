@@ -230,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("plan", help="source sha, platform matrix and toolchain pins")
     p.add_argument("--title", default="")
     p.add_argument("--source-sha", default="")
+    p.add_argument("--platform", help="select one platform from the canonical release matrix")
     sub.add_parser("identity-script", help="print build-matrix.yml's Go core identity script")
     recipe = sub.add_parser("step-script", help="print a canonical warm-up recipe")
     recipe.add_argument("name", choices=("Install Linux build dependencies",
@@ -241,9 +242,13 @@ def main(argv: list[str] | None = None) -> int:
     text = BUILD_MATRIX.read_text(encoding="utf-8")
     try:
         if args.command == "plan":
+            rows = platform_matrix(PLAN.read_text(encoding="utf-8"))
+            if args.platform is not None:
+                rows = [row for row in rows if row["platform"] == args.platform]
+                if len(rows) != 1:
+                    raise PlanError(f"expected one release runner for {args.platform!r}, found {len(rows)}")
             values = {"source_sha": source_sha(args.title, args.source_sha),
-                      "matrix": json.dumps(platform_matrix(PLAN.read_text(encoding="utf-8")),
-                                           separators=(",", ":"))}
+                      "matrix": json.dumps(rows, separators=(",", ":"))}
             values.update(toolchain(text))
             write_outputs(values)
             return 0

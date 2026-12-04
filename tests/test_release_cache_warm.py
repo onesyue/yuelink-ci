@@ -3,7 +3,8 @@
 GitHub scopes a cache to the ref that saved it. Every release runs on a new
 tag ref, so a cache a release build saves is unreachable from the next
 release. The build therefore only restores, and nightly.yml saves
-the same identities on master after green source attestation. The warm-up
+the same identities on master from a manual source or the verified stable
+manifest (Android Gradle dependencies only). The warm-up
 derives every key, path, pin and the identity script from the build workflow
 at the same commit, so the two cannot drift silently.
 """
@@ -197,9 +198,33 @@ class WarmUpDerivesTheBuildIdentity(unittest.TestCase):
             matrix = text.split("matrix<<", 1)[1].split("\n", 2)[1]
             self.assertEqual(json.loads(matrix), plan.platform_matrix(PLAN))
 
+    def test_scheduled_plan_uses_only_the_canonical_android_runner(self) -> None:
+        expected = [row for row in plan.platform_matrix(PLAN) if row["platform"] == "android"]
+        command = [sys.executable, str(ROOT / "scripts/release_cache_plan.py"), "plan"]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "out")
+            env = dict(os.environ, GITHUB_OUTPUT=str(out))
+            result = subprocess.run(
+                [*command, "--source-sha", SHA, "--platform", "android"],
+                env=env, check=True,
+            )
+            self.assertEqual(result.returncode, 0)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn(f"\n{SHA}\n", text)
+            matrix = text.split("matrix<<", 1)[1].split("\n", 2)[1]
+            self.assertEqual(len(expected), 1)
+            self.assertEqual(json.loads(matrix), expected)
+            out.unlink()
+            for extra in (["--source-sha", "", "--platform", "android"],
+                          ["--source-sha", SHA, "--platform", "missing"]):
+                with self.subTest(extra=extra):
+                    result = subprocess.run([*command, *extra], env=env, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(out.exists(), result.stdout)
+
 
 class WarmUpWorkflowBoundary(unittest.TestCase):
-    def test_runs_only_on_manual_master_dispatch_never_after_attestation(self) -> None:
+    def test_non_master_refs_and_attestation_do_not_trigger_warming(self) -> None:
         self.assertIn('workflows: ["Build YueLink"]', NIGHTLY)
         self.assertNotIn('"Source attestation"', NIGHTLY.split("\njobs:\n", 1)[0])
         self.assertNotIn("\n    branches:", NIGHTLY)
@@ -208,6 +233,22 @@ class WarmUpWorkflowBoundary(unittest.TestCase):
                       "inputs.source_commit != ''",
                       "github.ref == 'refs/heads/master'"):
             self.assertIn(guard, WARM)
+
+    def test_schedule_does_not_restore_build_or_save_compiled_core(self) -> None:
+        self.assertIn("WARM_CORE: ${{ github.event_name == 'workflow_dispatch' }}", WARM)
+        warm_steps = dict(plan.steps(WARM))
+        for name in ("Restore compiled core from master", "Set up Go",
+                     "Build exact native core and service inputs", "Save compiled core in master scope"):
+            with self.subTest(name=name):
+                condition = plan.field(warm_steps[name], "if") or ""
+                self.assertIn("env.WARM_CORE == 'true'", condition.split(" && "))
+        for name in ("Restore Gradle dependencies from master",
+                     "Resolve Android dependencies without signing or packaging",
+                     "Save Gradle dependencies in master scope"):
+            with self.subTest(name=name):
+                condition = plan.field(warm_steps[name], "if") or ""
+                self.assertIn("matrix.platform == 'android'", condition.split(" && "))
+                self.assertNotIn("WARM_CORE", condition)
 
     def test_cannot_publish_sign_or_reach_release_secrets(self) -> None:
         self.assertNotIn("environment:", WARM)
