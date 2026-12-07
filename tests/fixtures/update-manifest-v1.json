@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.220",
+  "version": "1.3.221",
   "channel": "stable",
-  "publishedAt": "2026-12-06T15:32:16Z",
-  "expiresAt": "2027-01-10T15:32:16Z",
+  "publishedAt": "2026-12-07T06:26:30Z",
+  "expiresAt": "2027-01-11T06:26:30Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "Windows 构建验证更稳定。\n\n- 混合端口测试遇到临时的端口绑定失败时会有限次重选端口。应用功能不变。\n",
-  "notesEn": "More reliable Windows build verification.\n\n- Tests can retry port selection a limited number of times when a temporary bind failure occurs. App behavior is unchanged.\n",
-  "sourceCommit": "95590a9fa94d93201676a592d394babce63cedbf",
-  "sha256SumsSha256": "c7b6859a05b2bb24fc2d918e07e967618d01e805fccdd9de7ef3df3d20014699",
+  "notes": "折叠屏双栏适配与连接更稳。\n\n- 全面适配大折叠、双屏、三折叠与 1:1 外屏：开合屏幕保留当前浏览状态，宽屏「设置」与「帮助中心」支持左右双栏，小外屏首屏即可一键连接并查看实时网速，悦视频支持半折悬停播放。\n- 修复 Android 移动网络流量计费识别、IPv6 NAT64 路由、分应用白名单与「始终开启的 VPN」后台重连，并优化隧道传输稳定性。\n- 强化代理内核与本地监听安全隔离，提升 Hysteria2 高速传输吞吐与网络切换恢复速度，完善桌面系统代理绕过与冲突检测。\n",
+  "notesEn": "Foldable split views and steadier connections.\n\n- Adapted layouts across foldables, dual-screen hinges, tri-folds, and 1:1 cover displays: folding preserves active tabs and scroll state, wide screens show side-by-side Settings and Help Center views, compact cover screens fit one-tap connect and live speeds on the first screen, and Yue Video supports tabletop hover playback.\n- Fixed Android cellular meteredness inheritance, IPv6 NAT64 routing, per-app whitelist tunneling, and Android 14+ Always-On VPN background startup, while tuning default tunnel MTU for smoother UDP and media traffic.\n- Hardened proxy core listener isolation, improved Hysteria2 throughput and blackhole recovery, and refined desktop system proxy IPv6 bypasses and PAC conflict detection.\n",
+  "sourceCommit": "a7a1168978dce15556f8624b6b1924f8ca036cfd",
+  "sha256SumsSha256": "376c5a467d8015eb08b561ebce8b297cb4fed75c2c960cb0bcb4da1f59d056cd",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-android-arm64-v8a.apk",
-      "sha256": "67ee323f0aaac8c837e7fa11293245859d4dea73f9a835798ab8cc0acbdab056"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-android-arm64-v8a.apk",
+      "sha256": "cbb3e1b37fde2aa9ef55ec064382379b12b3fecee26c86199366e4b20f7af0c0"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-android-armeabi-v7a.apk",
-      "sha256": "8fe81ae0d7f6a99dc32a2515629d2633dd7399d9218b62412a68058a73337e8b"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-android-armeabi-v7a.apk",
+      "sha256": "52a4cc79e5e4bd16477b6637ac5853b9633ab43509c9ebe49beb4368a9255428"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-android-x86_64.apk",
-      "sha256": "35abe2e0e8a489bd8e35a0a270cf39a2984c4eae4a0794f271586807d2c33483"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-android-x86_64.apk",
+      "sha256": "5875b57c9a8c126d595501a7871063ed457f7395e10ca635b34a29a2283f79b9"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-android-universal.apk",
-      "sha256": "edc06a44c778657cb4b9ed12de0125765ac8cd3988c44f82f2db401c8136a893"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-android-universal.apk",
+      "sha256": "6632c6de4a5e9890196dd4cc66025cdc9cce333797418c6ae7da0143b0ac7656"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-ios.ipa",
-      "sha256": "85cf75ef375f6ed082fc84ec1175bf984865276fa64bd7ad6dc5f8001e09471a"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-ios.ipa",
+      "sha256": "8e86eef7b7ea59a066a9a37a02ffbf9043235424495437b4f5c05cf9ffcb8718"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-macos-universal.dmg",
-      "sha256": "95afef64c8f83dc724a2109d7051309c1de366d20d7ff5b539026e728498511d",
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-macos-universal.dmg",
+      "sha256": "0260b077535e88e1796d00e962e6db88eaeecb7d9ac8f5afc8601deb12413bb7",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-windows-amd64-setup.exe",
-      "sha256": "f247a0397a452110aafc82fd25bb32c75ac975d432f2bf95bd316400a6353afe"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-windows-amd64-setup.exe",
+      "sha256": "9d7088828c39533a4eb8189e6c747ad5e39473ab1fe3e1b5b1254e13f83e2019"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-windows-amd64-portable.zip",
-      "sha256": "892f0956707f82429fb34d4ef1ec9b820e5a736bb149a2ac7a8c4b8e0feccf20"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-windows-amd64-portable.zip",
+      "sha256": "e4eb21d16dd81a4a8ccb4e04c1309542ad1c4c5f17ad57f64811c7197483e629"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.220/YueLink-1.3.220-linux-amd64.AppImage",
-      "sha256": "836eae025aa9048e40b7d9b4e11ef4719098a07ab5d8cc1cbdddbef8135c4fda"
+      "url": "https://yuetong.app/v1.3.221/YueLink-1.3.221-linux-amd64.AppImage",
+      "sha256": "83d41de499f68f99f534c39ca6369711eaab2570788e006f7eee86f64b355968"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "489c931e7da36c1f2e4e413e423d9a4d602e32a4312de56c3a7d3d666611a9dc",
-    "sha256SumsSha256": "c7b6859a05b2bb24fc2d918e07e967618d01e805fccdd9de7ef3df3d20014699",
-    "payloadBundleSha256": "f8795e7cc52f2e194865fa265792085577a3c5e2d8509705505e7f07eecaee93",
+    "candidateSha256": "254b695fe5471bfa2dcd4961e555f8beb512adaee8d8b1cdffaf911d71a47e95",
+    "sha256SumsSha256": "376c5a467d8015eb08b561ebce8b297cb4fed75c2c960cb0bcb4da1f59d056cd",
+    "payloadBundleSha256": "1d68c93e73c8182b3883f9dae8272188085131fc63ec161e7b5621e7ecc4a95d",
     "payloadCount": 19
   },
-  "sig": "ed25519:FBu640dXb6aAqyhrvZRIInNzRVj7GtQUqznMhwIeOmqDUltANqXGtkiieTA4kMkFsS9p+nIGF1+ZbK0KyPRwDw=="
+  "sig": "ed25519:0yfxMWjdHB9St/272Xyfa+96vV/S48lEV/wxhgfKrS8BY1roRFX+ndYtCuiFtuTEIEuCpT4NOYoscyjM8fFxBQ=="
 }
