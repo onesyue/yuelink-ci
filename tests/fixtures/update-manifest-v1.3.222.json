@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.222",
+  "channel": "stable",
+  "publishedAt": "2026-12-07T08:56:25Z",
+  "expiresAt": "2027-01-11T08:56:25Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "面板提速与智能选点深度优化。\n\n- 大幅提升面板响应速度：登录、订阅同步、流量与设备刷新、商店与工单请求持久复用加密长连接，超时仅精准中断单笔请求，并在代理切换或网络变更时自动轮换连接池。\n- 智能选点与批量测速更快更准：在延迟相近时优先挑选更畅通的优质节点、避开高负载拥塞线路；节点测速优先并发探测当前节点与常用推荐线路并即时回显首屏结果。\n- 默认启用首次启动场景化引导，清理历史冗余接口代码。\n",
+  "notesEn": "Faster panel requests and smarter node selection.\n\n- Significantly reduced panel request latency across sign-in, subscription sync, traffic and device refresh, store checkout, and support tickets via persistent route-keyed Keep-Alive connection pooling, per-request timeout cancellation, and automatic pool rotation on proxy or network changes.\n- Improved smart node selection and batch latency testing: comparable-latency ranking strongly favors uncongested servers and avoids heavily loaded nodes, while batch delay tests probe the active selection and top recommended/recent candidates first for 2–3x faster initial feedback.\n- Enabled the persona onboarding flow by default on fresh installs and removed retired internal helper methods.\n",
+  "sourceCommit": "7281d310bb01999401f152e7c4b269f0d4ef2b66",
+  "sha256SumsSha256": "a580d082c0741d1d3705837947e3572964f1e56758211c44a775fd28f96699d3",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-android-arm64-v8a.apk",
+      "sha256": "219d052652ab279104223dc3403814688b5429f1113ea897c31939673354d618"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-android-armeabi-v7a.apk",
+      "sha256": "41dee1d29f2fbf511286aa22559e8222ebe7f771c5d30f924a7a40896dd00c85"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-android-x86_64.apk",
+      "sha256": "d90cdafac89c27f50efe82a5d74e76fdd360a18bad06b039ecf053a348c7a618"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-android-universal.apk",
+      "sha256": "76d6c66e521f9768672f8fc8b5d8a9c08c214ca3c11f2c0038d03a1af8d0cd86"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-ios.ipa",
+      "sha256": "a384e71f05bb0d7f185dba2826ce17f561675e8eedb70b83358e13bbcaa13f54"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-macos-universal.dmg",
+      "sha256": "f78935f03f6a27fe680f34e75da88cf22c91f51c1f747f9332a16e3eca1325dd",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-windows-amd64-setup.exe",
+      "sha256": "10ace54b99a5f304ab7c1a03f46b0c709737bff0290f84f2bf9147833c62bb4d"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-windows-amd64-portable.zip",
+      "sha256": "8faa911505bb2610f977b73a2cd4d756c7654633694acb6b32758a0c321c364d"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.222/YueLink-1.3.222-linux-amd64.AppImage",
+      "sha256": "6709706cc0441f2fe5cc47042896a5fcaaf72b10e2f2ee73305e7874ee7d3705"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "5e991a79f8fd5f822afd8014d9bfd282fccec5596c1b149d2797da3b9cad4213",
+    "sha256SumsSha256": "a580d082c0741d1d3705837947e3572964f1e56758211c44a775fd28f96699d3",
+    "payloadBundleSha256": "c2d3a27bf9c307c312135c93661ff29d1352d35e839e77b966dbf92c2a8f7ae7",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:pvY9ByndEZtKJF1lTjpLgWy0FlTqZF4fARsKyOzL/0I2ff56Lr5Bx1yo6B12ivsMLnSVDbwldWF8UgStZRZoBA=="
+}
