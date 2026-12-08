@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.223",
+  "channel": "stable",
+  "publishedAt": "2026-12-08T02:05:09Z",
+  "expiresAt": "2027-01-12T02:05:09Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "弱网自愈升级与会员体验完善。\n\n- 强化弱网冷启动与断流自愈：未连接时的登录、服务发现与订阅更新全面支持加密解析与多源并行竞速，彻底告别握手卡顿；连接中途遇到节点黑洞或协议受阻时最快数秒内自动跨协议切换恢复。\n- 商店与流量重置更便捷：生效套餐支持应用内直接购买当期流量重置包，多月周期清晰展示优惠比例，确认订单页支持一键选用账户优惠券并展示续费积分抵扣与余额支付明细。\n- 邀请、钱包与福利闭环：邀请返利新增已确认/结算中佣金、短链别名与独立佣金明细；钱包支持自定义划转金额；礼品卡支持存储型流量重置卡一键使用；签到页可直接兑换断签保护卡，会员页上线新人 7 日礼。\n- 连接修复与设备管理升级：一键修复与重启内核后自动完成出口连通性三步验证；设备管理支持一键解除封禁设备。\n",
+  "notesEn": "Faster auto-recovery and complete member workflows.\n\n- Stronger cold-start reliability and mid-session failover: sign-in, mirror discovery, and direct subscription downloads now race encrypted DNS endpoints with strict handshake deadlines so blackholed connections abort quickly; automatic groups retry failed dials within 3 seconds, and manual lines confirm outages in 4 seconds with cross-group, cross-protocol failover.\n- In-app data reset and clearer checkout: active plans can purchase a current-cycle Data Reset directly in the app (with quota alerts muted while paused); multi-month periods display savings badges, checkout offers one-tap personal coupon chips plus separate renewal-credit and full-balance breakdowns.\n- Complete referral, wallet, and reward loops: referrals now show confirmed and pending commissions, short links, custom aliases, and a dedicated Commission Records view; wallet transfers accept custom amounts; gift cards support mystery rewards and one-tap stored reset cards; check-in supports in-app Streak Shield redemption, and Member Hub adds the 7-Day Newbie Gift card.\n- Connection repair and device management polish: repair actions now run a live 3-step tunnel and exit connectivity check with line quality feedback, and blocked devices can be unblocked in one tap.\n",
+  "sourceCommit": "a85a078853765b9bf8c075eab51c4bf66f2b6860",
+  "sha256SumsSha256": "6a18bffa31a2d946978aa9e10d7378149a9dddf268df532bb835115013ec1141",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-android-arm64-v8a.apk",
+      "sha256": "65ce33a30907479cfacf22da84344942676b996339471db39f47e9a658260141"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-android-armeabi-v7a.apk",
+      "sha256": "62869d64e40c5116a6284eedbf41c8610d5e23d52dc84214b08a2f1195ac9cde"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-android-x86_64.apk",
+      "sha256": "8ccec7adb9374b0cdde53489c282c23b53630106b72f39ececdb21a132ebe22c"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-android-universal.apk",
+      "sha256": "a05b44ee771e78c461802715244ce84d09390efb213afbcbcd4486bdf48bcf40"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-ios.ipa",
+      "sha256": "f7850eff18437fed64280beab5fb1cc74dd86faf725815e2509295e791b30f8f"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-macos-universal.dmg",
+      "sha256": "c93fd8f8a3af380d64a48e8b77c241b1be96657d8306d74457a86dd4c89b9c49",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-windows-amd64-setup.exe",
+      "sha256": "8a1d0491b6127b881c61ea1cd6f7eef5cf97083f5771208bc69688815f7621e7"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-windows-amd64-portable.zip",
+      "sha256": "bd3bb9162635936952d2073080e32e361088294baf355f4a33d3a87a11dd2625"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.223/YueLink-1.3.223-linux-amd64.AppImage",
+      "sha256": "a4a8b0e233f9115abe700bb37d922752a5de26bc6931895bcb0a074467b99b0e"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "31071c2c68f3294b8c46df4d0e4d0e3c343b11a499c7945e3e161804454c2ed5",
+    "sha256SumsSha256": "6a18bffa31a2d946978aa9e10d7378149a9dddf268df532bb835115013ec1141",
+    "payloadBundleSha256": "16410efa464e5ace524c2ed7b2f339147b26551d409d1a785774c040558bce96",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:s4pgggiqiTUnolB0VUeVMQ2wdwyDqg+4QN7eT5MM5hyy3Nwf/u3mMjQBvGaTc6Hir+OTE0NnNUFL+9i3WWQ2Cg=="
+}
