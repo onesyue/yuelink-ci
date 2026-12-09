@@ -3,6 +3,7 @@
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 # The Ubuntu jobs check out this script on its own.
@@ -13,6 +14,10 @@ HTTP_ARCHIVE = re.compile(
     r"/ubuntu(?=/|[ \t\r\n]|$)", re.MULTILINE,
 )
 ARCHIVES = ("azure.archive.ubuntu.com", "archive.ubuntu.com")
+HTTPS_ARCHIVE = re.compile(
+    r"^([ \t]*)https://(?:azure\.)?archive\.ubuntu\.com/ubuntu(?=/|[ \t\r\n]|$)",
+    re.MULTILINE,
+)
 
 
 def configure(path=MIRROR_LIST_PATH):
@@ -37,5 +42,41 @@ def configure(path=MIRROR_LIST_PATH):
         return
 
 
+def rotate(path=MIRROR_LIST_PATH):
+    """Switch the selected official HTTPS archive to the other one (bounded, once).
+
+    Used between two bounded apt attempts: a mirror that is reachable but slow
+    (a 1 MB package took 20 s) is not detected by the reachability probe, so the
+    retry moves to the other official archive. Only a probe-verified host is
+    written; if the other host does not answer the list stays untouched.
+    """
+    if path.is_symlink() or not path.is_file():
+        return False
+    original = path.read_bytes().decode("utf-8")
+    current = next((host for host in ARCHIVES if f"https://{host}/ubuntu" in original), None)
+    if current is None or not HTTPS_ARCHIVE.search(original):
+        return False
+    for host in ARCHIVES:
+        if host == current:
+            continue
+        base = f"https://{host}/ubuntu"
+        probe = subprocess.run(["curl", "--fail", "--silent", "--show-error",
+                                "--max-time", PROBE_TIMEOUT_SECONDS, "--output", "/dev/null",
+                                f"{base}/dists/noble/InRelease"])
+        if probe.returncode:
+            continue
+        updated = HTTPS_ARCHIVE.sub(lambda match: match[1] + base, original)
+        subprocess.run(["sudo", "tee", str(path)], input=updated.encode("utf-8"),
+                       stdout=subprocess.DEVNULL, check=True)
+        print(f"Rotated Ubuntu package downloads to {base}")
+        return True
+    return False
+
+
 if __name__ == "__main__":
-    configure()
+    if sys.argv[1:] == ["--rotate"]:
+        rotate()
+    elif sys.argv[1:]:
+        raise SystemExit("usage: select-ubuntu-https-mirror.py [--rotate]")
+    else:
+        configure()

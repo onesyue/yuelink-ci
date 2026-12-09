@@ -296,7 +296,9 @@ jobs:
             while [ "$attempt" -le 2 ]; do
               set +e
               # KILL bounds even an apt subprocess that ignores TERM at 180s.
-              sudo timeout --signal=KILL 180 apt-get "$@"
+              sudo timeout --signal=KILL 180 apt-get \
+                -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+                -o Acquire::https::Timeout=20 "$@"
               status=$?
               # GNU timeout reports 137 when its KILL deadline fires.
               if [ "$status" -eq 137 ]; then status=124; fi
@@ -307,6 +309,13 @@ jobs:
               # The helper returns 1 to retry and 2 for the final timeout.
               # A nonzero first result must not abort the retry loop.
               python3 scripts/ci/link_platform_cache.py apt-result --attempt "$attempt" --status "$status" || true
+              # A reachable-but-slow archive passes the probe and then hits the
+              # 180 s bound (v1.3.231, azure.archive.ubuntu.com at ~50 KB/s).
+              # Retry once on the other official HTTPS archive; debs already
+              # downloaded stay in the apt cache.
+              if [ "$attempt" -lt 2 ]; then
+                python3 .ubuntu-mirror-tools/scripts/select-ubuntu-https-mirror.py --rotate || true
+              fi
               if [ "$attempt" -eq 2 ]; then
                 return "$status"
               fi

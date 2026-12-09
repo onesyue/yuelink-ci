@@ -447,6 +447,12 @@ class LinkPlatformCacheTests(unittest.TestCase):
         assert "apt_bounded update -q" in linux
         assert "apt_bounded install -y --no-install-recommends" in linux
         assert "link_platform_cache.py apt-result" in linux
+        # v1.3.231: a slow mirror hit the 180 s bound twice. apt retries stalled
+        # fetches itself and the second bounded attempt moves to the other archive.
+        assert "-o Acquire::Retries=3 -o Acquire::http::Timeout=20" in linux
+        assert "-o Acquire::https::Timeout=20" in linux
+        assert linux.count("select-ubuntu-https-mirror.py --rotate || true") == 1
+        assert linux.index("apt-result") < linux.index("--rotate") < linux.index("apt_bounded update")
         assert workflow.count("apt_bounded()") == 1
 
         gradle = _step_body(workflow, "Restore Gradle dependency caches")
@@ -736,8 +742,9 @@ sudo() {
   eval "return \${status_$count}"
 }
 python3() {
-  echo "helper:$4:$6"
-  if [ "$4:$6" = "2:124" ]; then echo APT_TIMEOUT; return 2; fi
+  # The mirror rotation calls python3 with fewer arguments.
+  echo "helper:${4:-}:${6:-}"
+  if [ "${4:-}:${6:-}" = "2:124" ]; then echo APT_TIMEOUT; return 2; fi
   return 1
 }
 '''
@@ -745,6 +752,8 @@ python3() {
             result = subprocess.run(["bash", "-c", script + function + "\napt_bounded update -q\necho calls=$count\n"], check=False, capture_output=True, text=True)
             assert result.returncode == expected, result.stderr
             assert ("APT_TIMEOUT" in result.stdout) == (expected == 124)
+            # The archive rotates between attempts only, never after the last or on success.
+            assert result.stdout.count("helper::") == (0 if statuses == "0" else 1)
             if expected == 0:
                 assert f"calls={attempts}" in result.stdout
             else:

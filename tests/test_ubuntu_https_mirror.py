@@ -55,3 +55,40 @@ class UbuntuMirrorTest(unittest.TestCase):
             path.write_text("http://archive.ubuntu.com/ubuntu/\n")
             selector.configure(link)
             run.assert_not_called()
+
+    def test_rotate_moves_to_the_other_probed_archive_only(self):
+        for current, other in (("azure.archive.ubuntu.com", "archive.ubuntu.com"),
+                               ("archive.ubuntu.com", "azure.archive.ubuntu.com")):
+            original = (f"https://{current}/ubuntu/\n"
+                        "http://packages.example/ubuntu/\n")
+            for codes, rotated in (([0, 0], True), ([22, 0], False), ([22], False)):
+                with self.subTest(current=current, codes=codes), tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "apt-mirrors.txt"
+                    path.write_text(original)
+                    with patch.object(selector.subprocess, "run",
+                                      side_effect=[CompletedProcess([], c) for c in codes]) as run:
+                        self.assertEqual(selector.rotate(path), rotated)
+                    probes = [c.args[0][-1] for c in run.call_args_list if c.args[0][0] == "curl"]
+                    self.assertTrue(probes and all(f"https://{current}" not in u for u in probes))
+                    if rotated:
+                        final = run.call_args_list[-1]
+                        self.assertEqual(final.args[0], ["sudo", "tee", str(path)])
+                        self.assertEqual(final.kwargs["input"].decode(),
+                                         original.replace(current, other))
+                        self.assertEqual(probes, [f"https://{other}/ubuntu/dists/noble/InRelease"])
+                    else:
+                        self.assertTrue(all(c.args[0][0] == "curl" for c in run.call_args_list))
+
+    def test_rotate_leaves_missing_symlink_http_and_foreign_lists_alone(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(selector.subprocess, "run") as run:
+            path = Path(directory) / "apt-mirrors.txt"
+            self.assertFalse(selector.rotate(path))
+            for body in ("http://archive.ubuntu.com/ubuntu/\n", "https://mirror.example/ubuntu/\n"):
+                path.write_text(body)
+                self.assertFalse(selector.rotate(path))
+            link = Path(directory) / "link"
+            link.symlink_to(path)
+            path.write_text("https://archive.ubuntu.com/ubuntu/\n")
+            self.assertFalse(selector.rotate(link))
+            run.assert_not_called()
+
