@@ -283,7 +283,7 @@ class WarmUpWorkflowBoundary(unittest.TestCase):
                     for nonmaster in ("refs/pull/1/merge", "refs/tags/v1.3.178", "refs/heads/feature"):
                         mutated = guard.replace("refs/heads/master", nonmaster)
                         self.assertFalse(mutated.startswith("github.ref == 'refs/heads/master' && "))
-        self.assertEqual(count, 5)
+        self.assertEqual(count, 6)
         self.assertNotRegex(dial, r"uses: actions/cache@")
         self.assertIn("key: ${{ steps.dial_kernel_cache.outputs.cache-primary-key }}", dial)
 

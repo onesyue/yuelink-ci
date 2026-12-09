@@ -203,6 +203,38 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: false
 
+      # The harness sets HOME to an isolated runtime directory. Keep both Go
+      # builds on the same runner-native module and compiler caches.
+      - name: Locate Windows dial build caches
+        if: runner.os == 'Windows'
+        id: windows_go
+        shell: pwsh
+        run: |
+          $modules = go env GOMODCACHE
+          if ($LASTEXITCODE -ne 0 -or !$modules) { throw "Missing Go module cache" }
+          $objects = go env GOCACHE
+          if ($LASTEXITCODE -ne 0 -or !$objects) { throw "Missing Go build cache" }
+          "GOMODCACHE=$modules" >> $env:GITHUB_ENV
+          "GOCACHE=$objects" >> $env:GITHUB_ENV
+          $candidate = git -C candidate rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $candidate -notmatch '^[0-9a-f]{40}$') { throw "Missing candidate identity" }
+          "candidate=$candidate" >> $env:GITHUB_OUTPUT
+          "modules=$modules" >> $env:GITHUB_OUTPUT
+          "objects=$objects" >> $env:GITHUB_OUTPUT
+
+      - name: Restore Windows dial build caches
+        if: runner.os == 'Windows'
+        id: windows_dial_cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.windows_go.outputs.modules }}
+            ${{ steps.windows_go.outputs.objects }}
+          key: yue-dial-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-${{ steps.windows_go.outputs.candidate }}-${{ needs.baseline_binding.outputs.baseline_source }}
+          restore-keys: |
+            yue-dial-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-
+
       - name: Dial kernel cache key
         id: dial_kernel
         shell: bash
@@ -243,6 +275,16 @@ jobs:
         if: matrix.kind == 'host'
         shell: bash
         run: python .dial-tools/scripts/dial_thresholds.py bash candidate/core/dialgate/ci/run.sh host
+
+      - name: Save Windows dial build caches
+        if: github.ref == 'refs/heads/master' && runner.os == 'Windows' && steps.windows_dial_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.windows_go.outputs.modules }}
+            ${{ steps.windows_go.outputs.objects }}
+          key: ${{ steps.windows_dial_cache.outputs.cache-primary-key }}
 
       - name: Prepare Android dial binaries
         if: matrix.kind == 'android'

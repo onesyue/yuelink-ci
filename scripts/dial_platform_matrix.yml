@@ -5,7 +5,8 @@
   goos: windows
   goarch: amd64
   singbox: sing-box-1.14.4-windows-amd64.zip
-  timeout_minutes: 45
+  # Allow both cold native builds and the full paired dial measurement.
+  timeout_minutes: 90
   sample_timeout: 8s
 - name: macos
   os: macos-26

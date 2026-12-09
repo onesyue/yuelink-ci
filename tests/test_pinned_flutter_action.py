@@ -572,11 +572,25 @@ class LinkPlatformCacheTests(unittest.TestCase):
             assert "key: ${{ steps.dial_kernel_cache.outputs.cache-primary-key }}\n" in block
             assert "restore-keys" not in block
             assert "path: dial-out/kernel-cache\n" in block
+        windows_restore = [b for b in caches if b.startswith("name: Restore Windows dial build caches\n")]
+        windows_save = [b for b in caches if b.startswith("name: Save Windows dial build caches\n")]
+        assert len(windows_restore) == len(windows_save) == 1
+        for block in windows_restore + windows_save:
+            assert "runner.os == 'Windows'" in block
+            assert "continue-on-error: true" in block
+            assert re.search(r"path: \|\n            \$\{\{ steps.windows_go.outputs.modules \}\}\n"
+                             r"            \$\{\{ steps.windows_go.outputs.objects \}\}\n          key:", block)
+        prefix = "yue-dial-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.GO_VERSION }}-"
+        assert "key: " + prefix + "${{ steps.windows_go.outputs.candidate }}-${{ needs.baseline_binding.outputs.baseline_source }}\n" in windows_restore[0]
+        assert "restore-keys: |\n            " + prefix + "\n" in windows_restore[0]
+        assert "if: github.ref == 'refs/heads/master' && " in windows_save[0]
+        assert "key: ${{ steps.windows_dial_cache.outputs.cache-primary-key }}\n" in windows_save[0]
         dependency_caches = [
             block
             for block in caches
             if "yue-dialkernel-v1-" not in block and "yue-gocore-v1-" not in block
             and block not in media and block not in dial_saves
+            and block not in windows_restore and block not in windows_save
         ]
         assert dial and output_caches and dependency_caches
         assert len(dependency_caches) == 11
