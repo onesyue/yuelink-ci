@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.225",
+  "version": "1.3.226",
   "channel": "stable",
-  "publishedAt": "2026-12-08T08:41:47Z",
-  "expiresAt": "2027-01-12T08:41:47Z",
+  "publishedAt": "2026-12-08T23:18:00Z",
+  "expiresAt": "2027-01-12T23:18:00Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "全面强化复杂网络冷启动自愈、域名防污染、iOS 后台内存稳定性与全端交互体验。\n\n- 强化冷启动与域名防污染：新增加密解析双栈冗余与异常保留地址过滤，首跳握手遭遇证书劫持时自动切换备选地址；支持最长 60 天离线签名镜像保底，登录、会话恢复与应用内更新全面接入边缘节点自愈。\n- 提升连接稳定性与国内直连兼容：保留订阅规则模式下同步生效 iOS Hysteria2 内存窗口保护与连接保活；完善国内网银银联、企微/QQ 本地登录、家用路由/NAS、主机联机及 Apple 内容分发直连解析，优化 Android 推送通道连接与节点延迟测速地址。\n- 打磨全端视觉与购买引导细节：修复 Android 快捷开关图标兼容性与 macOS 菜单栏图标自适应反色，消除首次引导弹窗重叠；首页支持未连接态直接选线并明确提示直连未代理状态，商店卡片直观展示最高省钱比例、核心权益标签与已选优惠券抵扣。\n",
-  "notesEn": "Hardened cold-start bootstrap resilience, DNS anti-poisoning, iOS memory safety, and cross-platform UI polish.\n\n- Hardened cold-start connectivity and DNS anti-poisoning: added pure-IP DoH redundancy, bogon/non-public response filtering, multi-IP TLS handshake fallback against hijacked endpoints, and a 60-day offline grace window for signed mirror rosters across login, session restore, and in-app updates.\n- Improved tunnel stability and domestic network compatibility: enforced TCP keep-alive and iOS Hysteria2 receive-window memory bounds even when preserving subscription rules; expanded Fake-IP bypass and direct domestic DNS rules for banking, local SSO, home routers/NAS, console NAT, and Apple CDN domains, alongside Android FCM push TLS port sniffing.\n- Polished cross-platform visuals and store UX: fixed Android Quick Settings tile vector compatibility and macOS menu bar template icon contrast, eliminated overlapping first-run onboarding prompts, enabled pre-connect line selection and direct-mode warning on the home card, and added plan savings badges, capability highlights, and applied coupon feedback in the store.\n",
-  "sourceCommit": "754978a495f35ba0562416bade7565fdd4f78caf",
-  "sha256SumsSha256": "4d0d194fd27249acfa55c06fe3fcd2a2a138e9910969d37bc1189bd6bb89d9af",
+  "notes": "- 切换 Wi-Fi 与蜂窝网络时保留已分配的虚拟 DNS 地址，同时刷新上游解析缓存。iOS 从长时间休眠唤醒时会识别路径变化，同一次切网只触发一次恢复。\n- 自动线路组在连接降级时可重新探测成员。Android 在配置的空闲时间达到 60 秒时支持 TCP 保活。\n",
+  "notesEn": "- Network handoffs preserve existing virtual DNS address mappings while refreshing upstream DNS. On iOS, waking after a long sleep triggers one recovery when the network path changes.\n- Automatic proxy groups can probe members again when connectivity degrades. Android supports TCP keepalive when the configured idle time is at least 60 seconds.\n",
+  "sourceCommit": "43c20e5d194a989c4c97af2e971e86cb7f76af28",
+  "sha256SumsSha256": "434d92026d7ab35a2ac9d5ff8311abc17e3013eaf6ca8d13734c6718181e6892",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-android-arm64-v8a.apk",
-      "sha256": "736d417372484de088bb9ac3aa26f5cacda5ec0acfdc37d914a18cc93e3d923f"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-android-arm64-v8a.apk",
+      "sha256": "521c41a2dac2976fc170eb7c5410d33464340f9bc65ca98cfd2738da2e1dd0cb"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-android-armeabi-v7a.apk",
-      "sha256": "6ad523be59fa2fa8640f4ea6420576a50eed0494e47a52a48ecc3435ee709ccf"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-android-armeabi-v7a.apk",
+      "sha256": "687b726882e640b5e36dd69cf5e35a146017e6ef055504d7a91f83637334b904"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-android-x86_64.apk",
-      "sha256": "b29b6432a4606c0440ee2de26cd448ff96dd945881cf8a1c80fe15859981b958"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-android-x86_64.apk",
+      "sha256": "6b9620196617c300e919e3841aacd479ae190f14e1f3a10687a326c0190334da"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-android-universal.apk",
-      "sha256": "8a73e6c723da18b8edb7b0a61a4e1c843fa12a48187042bf25bcb161ac81c52a"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-android-universal.apk",
+      "sha256": "8e2b85c0d0997a44949b6f06c9aaa4c4d6c1dbbc43ecf826b5737a4cedf9dc23"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-ios.ipa",
-      "sha256": "68b872826457d34d4053cc00e6bde12fe9e4310b2bd4688816f4546b9061e19d"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-ios.ipa",
+      "sha256": "67268d34b87d953376cf47e8713ec4e51da351363eedefff140251d26f5cbdbe"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-macos-universal.dmg",
-      "sha256": "be8ef21f02c7beba3c30c151d2c33764407adab255aecf9821e7a0ba5d56ce1f",
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-macos-universal.dmg",
+      "sha256": "8f4fd1085db1b4c159466c610160d2617a20b487764090bdce43cc06634ebbc7",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-windows-amd64-setup.exe",
-      "sha256": "4a616fb45fe0d2cd067a6a75f13d54869f3e1abda72c8e4b97dc222d64dce305"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-windows-amd64-setup.exe",
+      "sha256": "579f84cfb26adb82e2a076a2bd95e651da96091f578b7af1aaa8c8e7befdd898"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-windows-amd64-portable.zip",
-      "sha256": "e1b6133d5c426ac507fe423a40398da7c7617c6d3e14fe23483aee7d7cfe6786"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-windows-amd64-portable.zip",
+      "sha256": "3daff24ad391fa6ebd649731fa77dadbc4f6e97b58e3e8054abde1426be550a9"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.225/YueLink-1.3.225-linux-amd64.AppImage",
-      "sha256": "b2e03b595f74c69bd7b712c4d01e31032915bca65323ffd4b14e8c97530c4ad8"
+      "url": "https://yuetong.app/v1.3.226/YueLink-1.3.226-linux-amd64.AppImage",
+      "sha256": "0ee33224ebc4abe2753c2cfd855d9538525d15253e56cfcf0573c5fcafce7e1d"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "7470582f12d33793ae3b6fc3e22c86153f852afa2d92f7832847e11117c700b3",
-    "sha256SumsSha256": "4d0d194fd27249acfa55c06fe3fcd2a2a138e9910969d37bc1189bd6bb89d9af",
-    "payloadBundleSha256": "b7d2e48723e6f1600ffd897e95e27ee72a654bfff05530bfe98327acafdfb25b",
+    "candidateSha256": "7be3dab6a3824bff4f5ab0dd916b8dda877d3aaedfed2c37e48e3a1e81a342ba",
+    "sha256SumsSha256": "434d92026d7ab35a2ac9d5ff8311abc17e3013eaf6ca8d13734c6718181e6892",
+    "payloadBundleSha256": "0275d303e9807f171a08d12f1e55a8c70cf84a6f2b5adfffa28ea3247a38f73f",
     "payloadCount": 19
   },
-  "sig": "ed25519:6YlVfTDX4BQIHUeag4CB5S0LHOHRX8246bzI2crmXD7kb3neuYCnUr3khMnuSRL//6+veJo4w8X1Ouz/iKhNAg=="
+  "sig": "ed25519:9YnaVZn+MnLSZafLG1vnD/GO9EIjXnxfC/Z4puPrkAB7ndfxhJmQzW0Irwe8QobyhTb1/jPvcJemIf+PSz4zDA=="
 }
