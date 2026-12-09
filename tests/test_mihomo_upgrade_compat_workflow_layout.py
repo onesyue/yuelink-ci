@@ -1,6 +1,7 @@
 """Simulate the workflow tools checkout layout, not just YAML string presence."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -131,9 +132,39 @@ def discover_yuelink() -> Path | None:
         seen.add(path)
         if (path / "docs/governance/mihomo-fork-ledger.json").is_file() and (
             path / "core/mihomo"
-        ).exists():
+        ).exists() and donor_can_run_offline_checker(path):
             return path
     return None
+
+
+def donor_can_run_offline_checker(path: Path) -> bool:
+    """A donor must be able to answer the offline checker, or the test is not about it.
+
+    A stale local checkout (a ledger from before assessed_meta_head existed, or a
+    mihomo clone without the upstream stable tag the fork does not publish) used to
+    surface as a false red "missing upstream.assessed_meta_head" / "tag not present".
+    Such a donor is skipped; point YUELINK_SOURCE at a current checkout to run it.
+    The CI runners fetch the tag themselves (--fetch-ci-history) and do not use this.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "mihomo_upgrade_compat_checker", ROOT / SCRIPT_RELATIVE
+    )
+    assert spec and spec.loader
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    try:
+        ledger = checker.load_ledger(path / "docs/governance/mihomo-fork-ledger.json")
+        upstream = ledger["upstream"]
+        if any(key not in upstream for key in checker.REQUIRED_UPSTREAM):
+            return False
+        tag = f"refs/tags/{upstream['stable_tag']}^{{commit}}"
+    except (checker.CompatError, KeyError, TypeError):
+        return False
+    probe = subprocess.run(
+        ["git", "-C", str(path / "core/mihomo"), "rev-parse", "--verify", "--quiet", tag],
+        capture_output=True, text=True, check=False,
+    )
+    return probe.returncode == 0
 
 
 def attach_mihomo_history(workspace: Path, donor: Path) -> None:
