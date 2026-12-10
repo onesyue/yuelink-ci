@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.233",
+  "channel": "stable",
+  "publishedAt": "2026-12-10T02:28:05Z",
+  "expiresAt": "2027-01-14T02:28:05Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "- 桌面版：窗口左上角不再显示重复的小图标和「YueLink」文字，最小化、最大化和关闭按钮保留；任务栏和程序切换里照常显示 YueLink 的名字和图标。\n- 自动化：新增 yuelink://connect、yuelink://disconnect、yuelink://toggle 链接，可配合快捷指令等工具使用；安卓长按应用图标可直接连接、断开或进行连接修复。\n- 测速：连接详情里新增测速，需要手动开始，最多使用 10 MB 流量、15 秒，只测当前线路，不会自动运行。\n- 日志：新增 DNS 查询记录，可在实时日志的 DNS 标签和「连接修复」里查看。\n- 桌面版：可选设置「显示窗口」和「规则/全局切换」全局快捷键，默认关闭。\n- 设置：移除 App 内的「服务状态」页面。\n- 电脑端（TUN 模式）断网保护默认开启：内核意外退出时最多阻断上网 60 秒，可在 设置 > 高级 关闭。\n- 智能选线：会参考各地区的服务状态；安卓设置新增「断网保护（系统设置）」入口，可直接打开系统 VPN 设置。\n- 连通性检测：使用端口跳跃的 HY2 节点改在跳跃端口上检测，结果更准确。\n- 安全：账号订阅更新时会附带本设备的签名凭证（服务端支持后才启用），用于识别订阅外泄；第三方订阅不受影响。\n",
+  "notesEn": "- Desktop: the window caption no longer repeats the small icon and the \"YueLink\" title; minimize, maximize and close stay, and the taskbar and app switcher still show the YueLink name and icon.\n- Automation: new yuelink://connect, yuelink://disconnect and yuelink://toggle links for Shortcuts and similar tools; on Android, a long press on the app icon offers Connect, Disconnect and Connection Repair.\n- Speed test: a manual speed test in Connection details, using at most 10 MB and 15 seconds on the current line; it never runs automatically.\n- Logs: a DNS query log, under the DNS tab of live logs and in Connection Repair.\n- Desktop: optional global shortcuts for Show window and Rule/Global switching, off by default.\n- Settings: the in-app Service Status page is removed.\n- Desktop kill switch (TUN mode) is on by default: if the core stops unexpectedly, internet traffic is blocked for at most 60 seconds; turn it off in Settings > Advanced.\n- Smart select now considers regional service status; Android settings add a shortcut to the system VPN settings for Block connections without VPN.\n- Reachability check: HY2 nodes that use port hopping are now checked on a hopping port, so the result is accurate.\n- Security: account subscription updates carry a signed proof from this device once the service supports it, which helps detect leaked subscriptions; third-party subscriptions are unaffected.\n",
+  "sourceCommit": "47109c959c6bd00af4b60a92697c7d812a29b4a4",
+  "sha256SumsSha256": "9112a46275ec53909e895d6715811ac25a9944ce07b8ccffdd6168847e45099c",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-arm64-v8a.apk",
+      "sha256": "172ed0fea9e974f2081930416f1e621c0f2368a88ae985ceffd9d14084da0274"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-armeabi-v7a.apk",
+      "sha256": "d51a653eb00dd1caf6de2fef4d4ef721a77eff1221290eb12d545bb2bebc10a0"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-x86_64.apk",
+      "sha256": "63d237fbafa12ccb195f742e6df5bae728cd3ad4fd9e89b6dc7e7918b142cf45"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-universal.apk",
+      "sha256": "894610e31db89ea9d2e8d4d4f97811d09e6fd3bdc6f11761b7d1e3ffccfe2bcb"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-ios.ipa",
+      "sha256": "4bdf7ee243ca9b93e06facb73ccfaac67a184a667189a8c251407dc377c17a6c"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-macos-universal.dmg",
+      "sha256": "dd7de34addd474eb65d5b277a66a5b41ddc5123a210e233193ec9eae92a2a7a7",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-windows-amd64-setup.exe",
+      "sha256": "cdea296dab7acc4457bad248a2f93423ae5c5f3735e85598f1306852efc60eba"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-windows-amd64-portable.zip",
+      "sha256": "81f2ce70ab3d326141601776acc87fc98b2c83ebc4681cc7809ae25943fc43fb"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-linux-amd64.AppImage",
+      "sha256": "3f0d2286c9fc78b1c075fe275506c19d85033571aa332d2d2512075316b5f26b"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "482cf035582791ba8283b614249f2202f006ab5c3cd64879841d4d86aa9ed750",
+    "sha256SumsSha256": "9112a46275ec53909e895d6715811ac25a9944ce07b8ccffdd6168847e45099c",
+    "payloadBundleSha256": "352614cca265ccaaf6ba5950d60068b15e07eac3dece1467984bd3a24173bc2c",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:kqBB5TF47mihSKzWuPmoYCBper+1IPTlZxDcme2Gk6RaAmq8b/L96OcG+zcUxJ6Xn7MBtB714bGqQ6xwPtXIBw=="
+}
