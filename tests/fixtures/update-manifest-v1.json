@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.232",
+  "version": "1.3.233",
   "channel": "stable",
-  "publishedAt": "2026-12-09T23:45:50Z",
-  "expiresAt": "2027-01-13T23:45:50Z",
+  "publishedAt": "2026-12-10T02:28:05Z",
+  "expiresAt": "2027-01-14T02:28:05Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "- 连接：在部分运营商网络下，应用会根据同运营商用户的匿名连通情况，优先尝试当前更容易连上的服务入口，被屏蔽的入口排到最后再试，减少在不通的入口上等待。所有入口都会保留，节点和协议选择不变。\n- 内部：应用与服务端增加了经过签名的功能协商，新功能在服务端未就绪时会自动沿用原有行为。\n",
-  "notesEn": "- Connection: on some carrier networks the app now tries first the service entry that other users on the same carrier currently reach, based on anonymous reachability results, and tries blocked entries last, which cuts time spent waiting on entries that do not connect. Every entry is kept, and node and protocol choice are unchanged.\n- Internal: the app and the service now negotiate features through a signed answer, and a new feature keeps the previous behaviour until the service supports it.\n",
-  "sourceCommit": "3ca9bd9bb2360d5823349fc95e0cb964234c0079",
-  "sha256SumsSha256": "57b1e65e4ee94fb4f39baf6bdfa76e8c166d6036ee3c8b67a4ceac0360ba33e5",
+  "notes": "- 桌面版：窗口左上角不再显示重复的小图标和「YueLink」文字，最小化、最大化和关闭按钮保留；任务栏和程序切换里照常显示 YueLink 的名字和图标。\n- 自动化：新增 yuelink://connect、yuelink://disconnect、yuelink://toggle 链接，可配合快捷指令等工具使用；安卓长按应用图标可直接连接、断开或进行连接修复。\n- 测速：连接详情里新增测速，需要手动开始，最多使用 10 MB 流量、15 秒，只测当前线路，不会自动运行。\n- 日志：新增 DNS 查询记录，可在实时日志的 DNS 标签和「连接修复」里查看。\n- 桌面版：可选设置「显示窗口」和「规则/全局切换」全局快捷键，默认关闭。\n- 设置：移除 App 内的「服务状态」页面。\n- 电脑端（TUN 模式）断网保护默认开启：内核意外退出时最多阻断上网 60 秒，可在 设置 > 高级 关闭。\n- 智能选线：会参考各地区的服务状态；安卓设置新增「断网保护（系统设置）」入口，可直接打开系统 VPN 设置。\n- 连通性检测：使用端口跳跃的 HY2 节点改在跳跃端口上检测，结果更准确。\n- 安全：账号订阅更新时会附带本设备的签名凭证（服务端支持后才启用），用于识别订阅外泄；第三方订阅不受影响。\n",
+  "notesEn": "- Desktop: the window caption no longer repeats the small icon and the \"YueLink\" title; minimize, maximize and close stay, and the taskbar and app switcher still show the YueLink name and icon.\n- Automation: new yuelink://connect, yuelink://disconnect and yuelink://toggle links for Shortcuts and similar tools; on Android, a long press on the app icon offers Connect, Disconnect and Connection Repair.\n- Speed test: a manual speed test in Connection details, using at most 10 MB and 15 seconds on the current line; it never runs automatically.\n- Logs: a DNS query log, under the DNS tab of live logs and in Connection Repair.\n- Desktop: optional global shortcuts for Show window and Rule/Global switching, off by default.\n- Settings: the in-app Service Status page is removed.\n- Desktop kill switch (TUN mode) is on by default: if the core stops unexpectedly, internet traffic is blocked for at most 60 seconds; turn it off in Settings > Advanced.\n- Smart select now considers regional service status; Android settings add a shortcut to the system VPN settings for Block connections without VPN.\n- Reachability check: HY2 nodes that use port hopping are now checked on a hopping port, so the result is accurate.\n- Security: account subscription updates carry a signed proof from this device once the service supports it, which helps detect leaked subscriptions; third-party subscriptions are unaffected.\n",
+  "sourceCommit": "47109c959c6bd00af4b60a92697c7d812a29b4a4",
+  "sha256SumsSha256": "9112a46275ec53909e895d6715811ac25a9944ce07b8ccffdd6168847e45099c",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-arm64-v8a.apk",
-      "sha256": "9b69f0f3e6cb60aee6038b9b4410d65dea437dd1bf462b75ce3c19ae4dc08723"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-arm64-v8a.apk",
+      "sha256": "172ed0fea9e974f2081930416f1e621c0f2368a88ae985ceffd9d14084da0274"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-armeabi-v7a.apk",
-      "sha256": "51173cdf8b76085f46ab79f506d6c60f32caca0713e45186e169f9d0c01d82e6"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-armeabi-v7a.apk",
+      "sha256": "d51a653eb00dd1caf6de2fef4d4ef721a77eff1221290eb12d545bb2bebc10a0"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-x86_64.apk",
-      "sha256": "53f05185582d5fff2f5c7104e946f587243ba9f59e3fabeee831ecee22217f4d"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-x86_64.apk",
+      "sha256": "63d237fbafa12ccb195f742e6df5bae728cd3ad4fd9e89b6dc7e7918b142cf45"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-universal.apk",
-      "sha256": "a1a90625ecfda0e1b95f6539b6a23393f4b76d3887fe19fef530c43a64837cc1"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-android-universal.apk",
+      "sha256": "894610e31db89ea9d2e8d4d4f97811d09e6fd3bdc6f11761b7d1e3ffccfe2bcb"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-ios.ipa",
-      "sha256": "e947ce6b04aec48b4d9e39e112f861989a4af985bbb9660583595d04ee552e7e"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-ios.ipa",
+      "sha256": "4bdf7ee243ca9b93e06facb73ccfaac67a184a667189a8c251407dc377c17a6c"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-macos-universal.dmg",
-      "sha256": "2a0a8dec14b33391312a1a8cc6c5410aceae0775c0f47e2e34e1d193f45fd5b3",
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-macos-universal.dmg",
+      "sha256": "dd7de34addd474eb65d5b277a66a5b41ddc5123a210e233193ec9eae92a2a7a7",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-windows-amd64-setup.exe",
-      "sha256": "9a2c6c43fcd0f54cb0c27c4512f752af7835ec750095e9a56c38705fd90bd956"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-windows-amd64-setup.exe",
+      "sha256": "cdea296dab7acc4457bad248a2f93423ae5c5f3735e85598f1306852efc60eba"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-windows-amd64-portable.zip",
-      "sha256": "952ce89b9578d462183b08f6ea1c98cb3a23668e9ad109a4a9522f3d8be9cf07"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-windows-amd64-portable.zip",
+      "sha256": "81f2ce70ab3d326141601776acc87fc98b2c83ebc4681cc7809ae25943fc43fb"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-linux-amd64.AppImage",
-      "sha256": "e7279e04364255394ffc10f5b0487891515db52b1e8994d884aede9d0bae8696"
+      "url": "https://yuetong.app/v1.3.233/YueLink-1.3.233-linux-amd64.AppImage",
+      "sha256": "3f0d2286c9fc78b1c075fe275506c19d85033571aa332d2d2512075316b5f26b"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "a3eadc7208f165b63ff4d6fdd88bc725d3d160d9225bdab0db425fd8096e4609",
-    "sha256SumsSha256": "57b1e65e4ee94fb4f39baf6bdfa76e8c166d6036ee3c8b67a4ceac0360ba33e5",
-    "payloadBundleSha256": "bd336176e151c9ffc886c10673cdc6d577e4ffdbe4366c17a557f316b371caff",
+    "candidateSha256": "482cf035582791ba8283b614249f2202f006ab5c3cd64879841d4d86aa9ed750",
+    "sha256SumsSha256": "9112a46275ec53909e895d6715811ac25a9944ce07b8ccffdd6168847e45099c",
+    "payloadBundleSha256": "352614cca265ccaaf6ba5950d60068b15e07eac3dece1467984bd3a24173bc2c",
     "payloadCount": 19
   },
-  "sig": "ed25519:6DmF320Ir/He8p1GgVFQE4HcbeySbMC/YDE9pl02d9nRe7AyoMrbyNDDZxqe9nE9UPx+LCvBKz5lTI7JAwl+BA=="
+  "sig": "ed25519:kqBB5TF47mihSKzWuPmoYCBper+1IPTlZxDcme2Gk6RaAmq8b/L96OcG+zcUxJ6Xn7MBtB714bGqQ6xwPtXIBw=="
 }
