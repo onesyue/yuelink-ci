@@ -880,7 +880,7 @@ os.execv({real_git!r},[{real_git!r},*sys.argv[1:]])
 
     def test_real_cgroup_root_absence_does_not_hide_missing_child_or_namespace_limits(self):
         root = "/sys/fs/cgroup"
-        values = {"/proc/self/cgroup": "0::/job",
+        values: dict[str, str | None] = {"/proc/self/cgroup": "0::/job",
                   "/proc/meminfo": "MemAvailable: 16777216 kB",
                   f"{root}/cgroup.controllers": "cpu memory",
                   f"{root}/job/cgroup.controllers": "",
@@ -897,6 +897,29 @@ os.execv({real_git!r},[{real_git!r},*sys.argv[1:]])
             self.assertEqual(result["capacity_status"], "VISIBLE_BOUNDS")
             self.assertTrue(result["cgroup"][-1]["root_limits_not_applicable"])
             self.assertEqual(RUNNER.worker_count(result), 4)
+            # A fully measured leaf does not prove headroom at its finite parent.
+            values[f"{root}/cpu.max"] = "max 100000"
+            values[f"{root}/memory.max"] = str(8 * RUNNER.GIB)
+            for unreadable in (None, "", "unavailable"):
+                with self.subTest(memory_current=unreadable):
+                    values[f"{root}/memory.current"] = unreadable
+                    result = RUNNER.resource_snapshot()
+                    self.assertEqual(result["capacity_status"], "UNKNOWN")
+                    self.assertEqual(RUNNER.worker_count(result), 1)
+            values[f"{root}/memory.max"] = str(2 * RUNNER.GIB)
+            with self.assertRaisesRegex(ValueError, "insufficient visible memory"):
+                RUNNER.worker_count(RUNNER.resource_snapshot())
+            values[f"{root}/memory.max"] = "unreadable"
+            self.assertEqual(RUNNER.resource_snapshot()["capacity_status"], "UNKNOWN")
+            values[f"{root}/memory.max"] = "max"
+            self.assertEqual(RUNNER.resource_snapshot()["capacity_status"], "VISIBLE_BOUNDS")
+            del values[f"{root}/cpu.max"], values[f"{root}/memory.max"], values[f"{root}/memory.current"]
+            for quota in ("", "invalid", "0 100000", "200000 0", "max malformed"):
+                with self.subTest(cpu_max=quota):
+                    values[f"{root}/job/cpu.max"] = quota
+                    result = RUNNER.resource_snapshot()
+                    self.assertEqual(result["capacity_status"], "UNKNOWN")
+                    self.assertEqual(RUNNER.worker_count(result), 1)
             # The same root absence cannot excuse a missing child limit.
             del values[f"{root}/job/cpu.max"]
             result = RUNNER.resource_snapshot()

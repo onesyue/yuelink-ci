@@ -422,11 +422,15 @@ def resource_snapshot() -> dict:
         except (OSError, subprocess.SubprocessError, TypeError, ValueError):
             pass
     limits = []
+    missing = []
     for base in bases:
         quota = read_text(base / "cpu.max")
-        if quota and quota.split()[0] != "max":
-            amount, period = map(int, quota.split())
-            cpu = min(cpu or 1, max(1, amount // period))
+        if quota is not None:
+            quota_match = re.fullmatch(r"(max|[1-9][0-9]*)\s+([1-9][0-9]*)", quota)
+            if quota_match is None:
+                missing.append(f"valid CPU quota and period at {base}")
+            elif quota_match[1] != "max":
+                cpu = min(cpu or 1, max(1, int(quota_match[1]) // int(quota_match[2])))
         memory_max = read_text(base / "memory.max")
         root_uncontrolled = False
         # Only the real v2 root omits cgroup.events. Namespace roots still
@@ -443,14 +447,16 @@ def resource_snapshot() -> dict:
         current = read_text(base / "memory.current")
         limit = int(memory_max) if memory_max and memory_max.isdecimal() else None
         current_bytes = int(current) if current and current.isdecimal() else None
-        if limit is not None and current_bytes is not None:
-            headroom = max(0, limit - current_bytes)
+        if memory_max is not None and memory_max != "max" and (limit is None or current_bytes is None):
+            missing.append(f"finite memory limit and current usage at {base}")
+        if limit is not None:
+            # The limit alone is an upper bound even when current usage is unknown.
+            headroom = max(0, limit - (current_bytes or 0))
             available = min(available, headroom) if available is not None else headroom
         limits.append({"path": str(base), "cpu_max": quota, "memory_max": memory_max,
                        "root_limits_not_applicable": root_uncontrolled,
                        "current_bytes": current_bytes, "peak_bytes": read_text(base / "memory.peak"),
                        "events": read_text(base / "memory.events")})
-    missing = []
     if cpu is None:
         missing.append("effective CPU count")
     if available is None:
