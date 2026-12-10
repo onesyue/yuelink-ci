@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.235",
+  "channel": "stable",
+  "publishedAt": "2026-12-10T09:21:34Z",
+  "expiresAt": "2027-01-14T09:21:34Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "- Linux 用户开启 TUN 服务模式后，若内核意外退出，断网保护会暂时阻断公网流量，保留局域网访问。此功能需要系统支持 nftables，可在设置中关闭。\n",
+  "notesEn": "- In Linux TUN service mode, the kill switch temporarily blocks internet traffic if the proxy process crashes. Local network access stays available. The feature requires nftables and can be turned off in Settings.\n",
+  "sourceCommit": "4d5a56d3d79ef1fae9f7eeabb7cd41cebccca4f1",
+  "sha256SumsSha256": "049f98eb1e6d575d17774b27257f7e1f2b4dbd759ec9ff3f9fb3947db223851d",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-android-arm64-v8a.apk",
+      "sha256": "338731f048c7c1967c8b89649393b079358b898e784f2db9b185106ba33f34e4"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-android-armeabi-v7a.apk",
+      "sha256": "45d8b35a20121c0d8926b0f9f254aa798ff497ccf91722f8caa7e2ab1d1aeb86"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-android-x86_64.apk",
+      "sha256": "32cdbdafad61e22787986a37252235533622988894cda74ab364a88560a11c8d"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-android-universal.apk",
+      "sha256": "5ef4ee3d1100fe7ade2cff6e0818eb05cfe3c6e2e83435388ca3051bcc4c4858"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-ios.ipa",
+      "sha256": "18b4d45f3f44aaf09bcb3d270a6e07d6ff821edb20ffe2e3ef064c665648ed9f"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-macos-universal.dmg",
+      "sha256": "f2e3fe7aef3b3d01238e95f0c18710187351513eb500368a2560050a42b7d9ca",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-windows-amd64-setup.exe",
+      "sha256": "1a90be46e595255f0606cf87ce1ed4553e03df6c991b47d7398ae052339a9cbb"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-windows-amd64-portable.zip",
+      "sha256": "a0316deeeae3defbd768d8b20967b2c12a1897c6adf86b350290d61bebff9e54"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.235/YueLink-1.3.235-linux-amd64.AppImage",
+      "sha256": "f88379d0c059c9c6b2293260265ab23393ae21d571442659e81581e98581f43c"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "8255f8e22ae0bc5148c1e2915903177b6e400ee2d142aa86e5852f184dc45226",
+    "sha256SumsSha256": "049f98eb1e6d575d17774b27257f7e1f2b4dbd759ec9ff3f9fb3947db223851d",
+    "payloadBundleSha256": "95ce083e9d6e7e99ae73d6d09f25bb0eb1f713b9471614054e2a34935f62aa15",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:PqWhSI7qYpVUeLfiZEcXsHrktYyboWRLcR6DL+sLIsNsA2ZWyZc+QtJlghxch1mLHb0q5bFDM6wM7AIeatixAA=="
+}
