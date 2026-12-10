@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.231",
+  "version": "1.3.232",
   "channel": "stable",
-  "publishedAt": "2026-12-09T16:12:25Z",
-  "expiresAt": "2027-01-13T16:12:25Z",
+  "publishedAt": "2026-12-09T23:45:50Z",
+  "expiresAt": "2027-01-13T23:45:50Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "- 新增「积分」：会员页的积分商城可以用积分兑换流量、赠送余额、续费券和悦88会员，积分明细可以查看每一笔收支，悦88会员卡显示有效期、签到加倍、会员日和补签次数。积分、价格和限额与 Telegram 小程序完全一致（仅官网版）。\n- 诊断：没有设置加密 DNS 服务器不再被当作 DNS 异常；DNS 部分失败时会写明是哪个域名失败。\n- 内核：本机解析不了节点域名时，诊断会明确停在「域名解析失败」这一步。\n",
-  "notesEn": "- New Points: the Points shop in the member tab redeems points for traffic, gift balance, renewal coupons and Yue88 membership. Points history lists every credit and debit, and the Yue88 card shows expiry, check-in multiplier, member day and make-up check-ins. Points, prices and limits match the Telegram mini app exactly (official-site build only).\n- Diagnostics: having no secure DNS server configured is no longer reported as a DNS problem, and a partial DNS failure names the host that failed.\n- Core: when the device cannot resolve a node host, diagnostics now stop at the DNS lookup step.\n",
-  "sourceCommit": "a96a848009a5a394b4a55e2f91bbb9347140d1b1",
-  "sha256SumsSha256": "ceaeb769c70806ed75aa991a5b0b6ed5a4cb4839f392c103f1cb56b59e7d7afb",
+  "notes": "- 连接：在部分运营商网络下，应用会根据同运营商用户的匿名连通情况，优先尝试当前更容易连上的服务入口，被屏蔽的入口排到最后再试，减少在不通的入口上等待。所有入口都会保留，节点和协议选择不变。\n- 内部：应用与服务端增加了经过签名的功能协商，新功能在服务端未就绪时会自动沿用原有行为。\n",
+  "notesEn": "- Connection: on some carrier networks the app now tries first the service entry that other users on the same carrier currently reach, based on anonymous reachability results, and tries blocked entries last, which cuts time spent waiting on entries that do not connect. Every entry is kept, and node and protocol choice are unchanged.\n- Internal: the app and the service now negotiate features through a signed answer, and a new feature keeps the previous behaviour until the service supports it.\n",
+  "sourceCommit": "3ca9bd9bb2360d5823349fc95e0cb964234c0079",
+  "sha256SumsSha256": "57b1e65e4ee94fb4f39baf6bdfa76e8c166d6036ee3c8b67a4ceac0360ba33e5",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-android-arm64-v8a.apk",
-      "sha256": "ef68a5d7ef87ba4f7c23f93fea480ee9a07ad1f0964e8e4e475933ba8efc0075"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-arm64-v8a.apk",
+      "sha256": "9b69f0f3e6cb60aee6038b9b4410d65dea437dd1bf462b75ce3c19ae4dc08723"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-android-armeabi-v7a.apk",
-      "sha256": "33090c717d666ce4f350a57125380f7bb11988314b93a5c9f187c4405e2fe261"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-armeabi-v7a.apk",
+      "sha256": "51173cdf8b76085f46ab79f506d6c60f32caca0713e45186e169f9d0c01d82e6"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-android-x86_64.apk",
-      "sha256": "893abc2502d3bc6cc380bd260a1ef478121d6b80421dc7941093342157e201dc"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-x86_64.apk",
+      "sha256": "53f05185582d5fff2f5c7104e946f587243ba9f59e3fabeee831ecee22217f4d"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-android-universal.apk",
-      "sha256": "7b1fcffa11f95df8b8f4b88d53bbaf4823cca7c128a9a44c3a3a79b006335b2c"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-android-universal.apk",
+      "sha256": "a1a90625ecfda0e1b95f6539b6a23393f4b76d3887fe19fef530c43a64837cc1"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-ios.ipa",
-      "sha256": "97404972e88e62abd53932166e7849b231924b558f3272b2568067c2c8d77260"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-ios.ipa",
+      "sha256": "e947ce6b04aec48b4d9e39e112f861989a4af985bbb9660583595d04ee552e7e"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-macos-universal.dmg",
-      "sha256": "c5a06fa86dfcbbaefc927d75e645788b4de6cea2e3b2d80c56b40089320be509",
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-macos-universal.dmg",
+      "sha256": "2a0a8dec14b33391312a1a8cc6c5410aceae0775c0f47e2e34e1d193f45fd5b3",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-windows-amd64-setup.exe",
-      "sha256": "46fd6b7761af416654d3db803992c0d07b4ab06f822788eb4d5ec442276384c7"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-windows-amd64-setup.exe",
+      "sha256": "9a2c6c43fcd0f54cb0c27c4512f752af7835ec750095e9a56c38705fd90bd956"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-windows-amd64-portable.zip",
-      "sha256": "500d02857da8e4f59f9c46545d0105d2624620d55e2af95cdfc3df2bd79e251c"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-windows-amd64-portable.zip",
+      "sha256": "952ce89b9578d462183b08f6ea1c98cb3a23668e9ad109a4a9522f3d8be9cf07"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.231/YueLink-1.3.231-linux-amd64.AppImage",
-      "sha256": "573cbbf75737045fff6dc335cb8a884d1ab5854f547d8bc07c986a8a258747d4"
+      "url": "https://yuetong.app/v1.3.232/YueLink-1.3.232-linux-amd64.AppImage",
+      "sha256": "e7279e04364255394ffc10f5b0487891515db52b1e8994d884aede9d0bae8696"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "6706ee09700f231f0b577202658e5c4366655fd3163f3e6d8a162e96dc558f54",
-    "sha256SumsSha256": "ceaeb769c70806ed75aa991a5b0b6ed5a4cb4839f392c103f1cb56b59e7d7afb",
-    "payloadBundleSha256": "1e236ac24fba92dcc90dbebd1683019ee14400865e257dee22c96d9c397e742b",
+    "candidateSha256": "a3eadc7208f165b63ff4d6fdd88bc725d3d160d9225bdab0db425fd8096e4609",
+    "sha256SumsSha256": "57b1e65e4ee94fb4f39baf6bdfa76e8c166d6036ee3c8b67a4ceac0360ba33e5",
+    "payloadBundleSha256": "bd336176e151c9ffc886c10673cdc6d577e4ffdbe4366c17a557f316b371caff",
     "payloadCount": 19
   },
-  "sig": "ed25519:3zNNaX0SvWknT3L4EmzR/hQhx54ZfOR4J3pzuV9/FaoStRvcfmuFb48RYgKHZmdEKCrSxDHoCG1A/8UYcFcFAg=="
+  "sig": "ed25519:6DmF320Ir/He8p1GgVFQE4HcbeySbMC/YDE9pl02d9nRe7AyoMrbyNDDZxqe9nE9UPx+LCvBKz5lTI7JAwl+BA=="
 }
