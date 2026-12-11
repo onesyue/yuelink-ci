@@ -117,8 +117,9 @@ class CandidateTests(unittest.TestCase):
 
 
 class AbandonedTagTests(unittest.TestCase):
-    def test_registry_records_the_burned_windows_crlf_tag(self):
-        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212"}))
+    def test_registry_records_the_two_unpublishable_windows_releases(self):
+        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212", "v1.3.241"}))
+        self.assertEqual(candidate.allocate_tag("1.3.240"), "v1.3.242")
 
     def test_allocation_passes_only_over_recorded_abandoned_tags(self):
         burned = frozenset({"v1.3.212"})

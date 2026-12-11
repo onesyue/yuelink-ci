@@ -6,6 +6,12 @@
       "reason": "The Windows build failed brand parity after tag publication because the runner checked out text assets with CRLF line endings; the tag and its attestation can never publish.",
       "evidence": "onesyue/yuelink-ci Build YueLink run 46885771003; fixed in onesyue/yuelink 14058434",
       "decision": "owner t1595u 2026-12-02"
+    },
+    {
+      "tag": "v1.3.241",
+      "reason": "The immutable Windows dial script requires unzip. The current hosted Windows release image lacks that executable, so the required dial job fails before it runs the reference. The stable updater remains on 1.3.240.",
+      "evidence": "onesyue/yuelink-ci run 48814471645, attempts 4 and 5, jobs 150130204089 and 150157537520. Signed source 1a5d58aa859d5cb03f9016ec275bff7b68c8076f, builder 56e8fec25d9c4ccafca8128749ca6753f52dcc13. Fixed by onesyue/yuelink 39888feb4d4c47aaa9491873abe65baa4f43c05b and verified by Windows job 150152631504.",
+      "decision": "Authorized Yue.to project takeover, 2026-12-12. Preserve both signed tags, record the reviewed failed release, and allocate 1.3.242 from the verified 1.3.240 stable channel."
     }
   ]
 }
