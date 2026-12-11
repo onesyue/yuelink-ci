@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.240",
+  "channel": "stable",
+  "publishedAt": "2026-12-11T09:03:13Z",
+  "expiresAt": "2027-01-15T09:03:13Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "悦视频的媒体库、播放和文本字幕现在共用已绑定的 Emby 会话。文本字幕按对应的媒体源加载。\n\n手动导入的第三方订阅返回流量上限为零时，订阅卡片会显示「未报告流量上限」。悦通账号的流量额度和订阅到期日继续按原有规则显示。\n\n新建工单或回复时，可选择附上脱敏诊断信息。每条消息均由你单独选择。\n",
+  "notesEn": "Yue Video now uses your linked Emby session for browsing, playback and text subtitles. Text subtitles are requested for their corresponding media source.\n\nImported third-party subscriptions that send zero as their traffic limit now show “No traffic limit reported”. YueBoard account quotas and subscription expiry keep their existing meaning.\n\nWhen creating or replying to a support ticket, you can choose to attach redacted diagnostics for that message.\n",
+  "sourceCommit": "ab902e0147db51bde682c061f906ac987fce40f1",
+  "sha256SumsSha256": "eeee767d30bdd72e819c44cb90323657c3f0e73dc87fc90f9581216784be5877",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-arm64-v8a.apk",
+      "sha256": "b8a344ec8d01259eff5a256c4917489ff8b4542ffa0825753b9944a974a957ed"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-armeabi-v7a.apk",
+      "sha256": "f9acc380cbb00bfd9f1e5c8cee3fb930c43753923bdd2883710e54b34e050d81"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-x86_64.apk",
+      "sha256": "66cb91bfd9024096e1cbca288da0f0185113baa1be168b7401c60b498dfa36a3"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-universal.apk",
+      "sha256": "ef2537b6a21048696e240fe37c9c9300a227fbc0c9fe80eff77a62cee1f39ad2"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-ios.ipa",
+      "sha256": "8eece726a1ad414e7429153c72d5713232aacacdb207056749bd50e3371a6324"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-macos-universal.dmg",
+      "sha256": "b7f7b3f4919c576898c2f3a361d1139bdd64d695fe7319f4cfb3af7a7562dad0",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-windows-amd64-setup.exe",
+      "sha256": "41d904866371f9b6f55a2aef540667376aaca786b20c95647eb4f548fef02b20"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-windows-amd64-portable.zip",
+      "sha256": "ce26ab46b63f87ceede5c3a9cddc5ed3af7de2795ffde7d4e23b9e7963b64d6c"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-linux-amd64.AppImage",
+      "sha256": "bffd047a96049f848c3069d70f2ad900114039a93e59c50b58fd0fb868fedfe2"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "f8b01a5a7f4601d4a5d74fb8838f50b3f14633c0931bf9059d91ab3b45a3f56e",
+    "sha256SumsSha256": "eeee767d30bdd72e819c44cb90323657c3f0e73dc87fc90f9581216784be5877",
+    "payloadBundleSha256": "75e53ffee28731e1e7dbc75924401d2c84670efdd5fab8285c42be89ddbcb2a3",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:Bh4fVfzO1EOH2ePM8x8l9L251VmiHTOf25cIQRYdH+euwULR/qe6el8rGrl3ByqWBvg6JMW03DVHUlck8cqKDg=="
+}

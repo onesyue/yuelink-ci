@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.240",
+  "version": "1.3.242",
   "channel": "stable",
-  "publishedAt": "2026-12-11T09:03:13Z",
-  "expiresAt": "2027-01-15T09:03:13Z",
+  "publishedAt": "2026-12-11T17:52:38Z",
+  "expiresAt": "2027-01-15T17:52:38Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "悦视频的媒体库、播放和文本字幕现在共用已绑定的 Emby 会话。文本字幕按对应的媒体源加载。\n\n手动导入的第三方订阅返回流量上限为零时，订阅卡片会显示「未报告流量上限」。悦通账号的流量额度和订阅到期日继续按原有规则显示。\n\n新建工单或回复时，可选择附上脱敏诊断信息。每条消息均由你单独选择。\n",
-  "notesEn": "Yue Video now uses your linked Emby session for browsing, playback and text subtitles. Text subtitles are requested for their corresponding media source.\n\nImported third-party subscriptions that send zero as their traffic limit now show “No traffic limit reported”. YueBoard account quotas and subscription expiry keep their existing meaning.\n\nWhen creating or replying to a support ticket, you can choose to attach redacted diagnostics for that message.\n",
-  "sourceCommit": "ab902e0147db51bde682c061f906ac987fce40f1",
-  "sha256SumsSha256": "eeee767d30bdd72e819c44cb90323657c3f0e73dc87fc90f9581216784be5877",
+  "notes": "打开应用后立即切换节点，最近使用的节点仍会保留，并按选择顺序显示。添加未提供名称的订阅时，同一弹窗只查询一次名称。帮助文章中超出范围的列表编号会显示为原文。重置诊断后，之前运行的检查结果不会再出现。\n\n本次维护更新清理了礼赠记录、媒体启动和回忆回顾中已经停用的内部代码。\n",
+  "notesEn": "Recent nodes retain earlier selections when the app opens, even if you switch nodes quickly. Adding a subscription that supplies no name now performs one name lookup per dialog. Help articles display an oversized list number as text. Resetting diagnostics now discards results from earlier checks.\n\nThis maintenance update removes unused internal code from gift history, media handoff and memory recaps.\n",
+  "sourceCommit": "3cbbcd6533f7076982a06d5b98a5479434c4eb34",
+  "sha256SumsSha256": "b661a9a52c6db697974d498af7ee1db90e39fa12928c41b77ab7e40c7d5613e3",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-arm64-v8a.apk",
-      "sha256": "b8a344ec8d01259eff5a256c4917489ff8b4542ffa0825753b9944a974a957ed"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-arm64-v8a.apk",
+      "sha256": "4d345b171c9ada6a52b8e2ba31a8a577d80b4f89c54d41964a25c1ec15fb98b4"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-armeabi-v7a.apk",
-      "sha256": "f9acc380cbb00bfd9f1e5c8cee3fb930c43753923bdd2883710e54b34e050d81"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-armeabi-v7a.apk",
+      "sha256": "ff666ab671f52a75367b6ab19eb5b7cbd25447f879bea70b0054366e142271da"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-x86_64.apk",
-      "sha256": "66cb91bfd9024096e1cbca288da0f0185113baa1be168b7401c60b498dfa36a3"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-x86_64.apk",
+      "sha256": "3cc63eab0d539c94c7f3be4bd5510e95a1ddb2918e717474b48e288d87b31ed5"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-android-universal.apk",
-      "sha256": "ef2537b6a21048696e240fe37c9c9300a227fbc0c9fe80eff77a62cee1f39ad2"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-universal.apk",
+      "sha256": "0e50cffb1a7b9087c326d7c082b04a2df6af0162cdf7d1d0f10a5915e3249600"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-ios.ipa",
-      "sha256": "8eece726a1ad414e7429153c72d5713232aacacdb207056749bd50e3371a6324"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-ios.ipa",
+      "sha256": "7ef73016c8e80cf9a92ab7d46a384a38f2bd9720079f0eb8dc0b2e0c7ac3426f"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-macos-universal.dmg",
-      "sha256": "b7f7b3f4919c576898c2f3a361d1139bdd64d695fe7319f4cfb3af7a7562dad0",
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-macos-universal.dmg",
+      "sha256": "180ec34cfb707e7e4382c030dadfd6a44657ee34ff5f3eccbdc1dd198c2c4805",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-windows-amd64-setup.exe",
-      "sha256": "41d904866371f9b6f55a2aef540667376aaca786b20c95647eb4f548fef02b20"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-windows-amd64-setup.exe",
+      "sha256": "851c996cadd8fd26e0dd7535b1c7dea3021add6a266317a308806ee7e70013a8"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-windows-amd64-portable.zip",
-      "sha256": "ce26ab46b63f87ceede5c3a9cddc5ed3af7de2795ffde7d4e23b9e7963b64d6c"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-windows-amd64-portable.zip",
+      "sha256": "f3a20dcc8116a9d18ffe31348a27b525afa346eec8af92bff8ab36918dbdb9f6"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.240/YueLink-1.3.240-linux-amd64.AppImage",
-      "sha256": "bffd047a96049f848c3069d70f2ad900114039a93e59c50b58fd0fb868fedfe2"
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-linux-amd64.AppImage",
+      "sha256": "11cda9bd1c2eb8c396b146e73c1e89f4f33d0e51735e1d100e693e9be719c5c1"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "f8b01a5a7f4601d4a5d74fb8838f50b3f14633c0931bf9059d91ab3b45a3f56e",
-    "sha256SumsSha256": "eeee767d30bdd72e819c44cb90323657c3f0e73dc87fc90f9581216784be5877",
-    "payloadBundleSha256": "75e53ffee28731e1e7dbc75924401d2c84670efdd5fab8285c42be89ddbcb2a3",
+    "candidateSha256": "c74755626a2ec16dd25bbbc2a2c7982738e3b119f25de5b8a058c489558f930d",
+    "sha256SumsSha256": "b661a9a52c6db697974d498af7ee1db90e39fa12928c41b77ab7e40c7d5613e3",
+    "payloadBundleSha256": "e44c9fe82a82f5a7fb16e3a207682941c9e91e8a03c39cff91e21dfd05329c41",
     "payloadCount": 19
   },
-  "sig": "ed25519:Bh4fVfzO1EOH2ePM8x8l9L251VmiHTOf25cIQRYdH+euwULR/qe6el8rGrl3ByqWBvg6JMW03DVHUlck8cqKDg=="
+  "sig": "ed25519:Zd1QHBuiliJuWqcFRW8ogjhhi90fYWCxPMD02pePQcqrl6sGYCbyKRl/kSt9fXwYo8m5013soCzyQRy8WC34CQ=="
 }
