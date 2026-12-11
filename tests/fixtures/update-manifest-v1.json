@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.238",
+  "version": "1.3.239",
   "channel": "stable",
-  "publishedAt": "2026-12-11T04:09:05Z",
-  "expiresAt": "2027-01-15T04:09:05Z",
+  "publishedAt": "2026-12-11T04:54:49Z",
+  "expiresAt": "2027-01-15T04:54:49Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "更新清单的签名有效期一到，悦通就会拒绝该清单。如果无法验证更新，请检查网络连接以及设备的日期和时间，然后重试。\n",
-  "notesEn": "YueLink now rejects update information as soon as its signed validity period ends. If an update check fails, check your internet connection and your device’s date and time, then try again.\n",
-  "sourceCommit": "5a525a9504c8962bc18899e992d1792a6f1730ba",
-  "sha256SumsSha256": "65065d3d3dd1f2ac6dbd97712126ffd3a8fdb1c9546b987187ca56b5e8984996",
+  "notes": "Linux 桌面端开启断网保护后，如果内核意外退出，恢复期间会持续阻断互联网流量和 DNS 查询。即使内核反复重启，保护仍然生效。主动断开连接或退出即可立即恢复网络。\n",
+  "notesEn": "On Linux, the desktop kill switch keeps internet traffic and DNS blocked while the core recovers, even after repeated restarts. Disconnect or quit to restore access immediately.\n",
+  "sourceCommit": "bdce93d27c1bb131547613c84357a6c978438415",
+  "sha256SumsSha256": "97d89152f4bf66aae579a82d46fabfb3e9099f92a5f36f1a13e034f3dc09fcab",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-android-arm64-v8a.apk",
-      "sha256": "5af0da25962bc3cb88dccc44b880c442b100c5d2bd72f45d0411f0db694e8b33"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-android-arm64-v8a.apk",
+      "sha256": "26b9b4c15eba58dd8cff24c7a9df3f75dbecb9b0934b83574219262f1e9a6e22"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-android-armeabi-v7a.apk",
-      "sha256": "20dd342ad74c351069f75f94a4222bf7eaaf7f5016b0f9993775b306253f731e"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-android-armeabi-v7a.apk",
+      "sha256": "bb1b2f4c619a33ac7f2a5b4a8a8e569beb895cc107f447080fd70088d4b1ae07"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-android-x86_64.apk",
-      "sha256": "da7f6ff9152f15dd79124ea30d35b04d37ba1f55307168f8b612cb7d74277c24"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-android-x86_64.apk",
+      "sha256": "87465df80d47214b3e032a8f5dad9291322a5e5599654a9ee9c791e2498a044f"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-android-universal.apk",
-      "sha256": "bdaefd69ee2e77182fb04bd6e93c2ea9f8632048ada2a2bc83661edafc53c958"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-android-universal.apk",
+      "sha256": "63e2acf53854203f4930c4d55e6234053c84f6d2319405435583b0c2b8672d8c"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-ios.ipa",
-      "sha256": "d90ff1c79cda3c0437f5a755d3f872e78de69431d45af3bb43b4d7589a3546a7"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-ios.ipa",
+      "sha256": "e438c3595cbc26773764819e53ea50f9205d2571a14a5a6ef108a223ca2f1500"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-macos-universal.dmg",
-      "sha256": "b9a28f8d093fd302d9076ee85d30cd69ecf7939d7f7ff13edc7c2a20d03cca1c",
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-macos-universal.dmg",
+      "sha256": "07df7a31e006a6f7ef4a563f014ade012f0e8ed404f28a905991ad69d7ce3f66",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-windows-amd64-setup.exe",
-      "sha256": "769622e022061578b9c53d4ce7faa4846cac2e486835f9087081b2419cdacab1"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-windows-amd64-setup.exe",
+      "sha256": "337ae94db60ae0d4196cca715be4ad6827b36563e6eb662772675f1de9549466"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-windows-amd64-portable.zip",
-      "sha256": "f461654176806042c444fa57bbad4fce831e7fb198193d7aa30e6674eecd53c7"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-windows-amd64-portable.zip",
+      "sha256": "79f57f814d1021631ef0d03fe0fa2856b6cd027e87c74109ec3088982ec08a5a"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.238/YueLink-1.3.238-linux-amd64.AppImage",
-      "sha256": "27cb08defe1ebe3e5bd89dc48db8929dc9014b467ec01eea916199100811157a"
+      "url": "https://yuetong.app/v1.3.239/YueLink-1.3.239-linux-amd64.AppImage",
+      "sha256": "e797c05ef75ef70350876c3fdb999d1a8362fc94b324bfaa1d65c97f5dd397a1"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "2c5d63e25a3931dfbe0a063f18dc5922031ff4f9d305efb2104ea8a435bc67af",
-    "sha256SumsSha256": "65065d3d3dd1f2ac6dbd97712126ffd3a8fdb1c9546b987187ca56b5e8984996",
-    "payloadBundleSha256": "b53728af503ff76007041a6890a268468cc578542b5873a4450cc5300e4542b7",
+    "candidateSha256": "422e5cd7b9caccc0b8c51a46b839358bba3daee87dfc102b270d149408c51252",
+    "sha256SumsSha256": "97d89152f4bf66aae579a82d46fabfb3e9099f92a5f36f1a13e034f3dc09fcab",
+    "payloadBundleSha256": "78e0fafe175e0853c156b45aa2beda7a67f8c15d186610f6885e1efa339b60a8",
     "payloadCount": 19
   },
-  "sig": "ed25519:Bsq1phavCrMkAeRz+gfwHCcHawss9X6BKdqUxA6URnPEE/7hPiw94kqlwHq4zmgJ1nkK+aQG//gkhpmbqCJ5Bg=="
+  "sig": "ed25519:ygoJ4s0wXKl2W+ohz9Y+tnPNywzt2sTELuq6KhTbMJt33xtuhx1kKg8Z4rcnZHguYiWhXoCBLRc8Nvf+XEtbCg=="
 }
