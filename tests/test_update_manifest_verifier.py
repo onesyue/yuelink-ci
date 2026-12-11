@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import io
 import json
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -72,6 +74,27 @@ class UpdateManifestVerifierTests(unittest.TestCase):
         """A production manifest signed by the YueLink release plane is the contract."""
         verified = verifier.verify(self.raw)
         self.assertEqual(verified["version"], self.manifest["version"])
+
+    def test_cli_enforces_live_expiry_and_preserves_historical_verification(self) -> None:
+        expiry = datetime.fromisoformat(self.manifest["expiresAt"].replace("Z", "+00:00"))
+        cases = (
+            (expiry - timedelta(microseconds=1), [], 0),
+            (expiry, [], 2),
+            (expiry + timedelta(hours=5), [], 2),
+            (expiry + timedelta(days=1), ["--historical-archive"], 0),
+        )
+        for instant, flags, expected in cases:
+            with self.subTest(instant=instant, flags=flags):
+                errors = io.StringIO()
+                with (
+                    mock.patch.object(verifier, "datetime", wraps=datetime) as clock,
+                    mock.patch.object(verifier.sys, "argv", ["verify", *flags, str(FIXTURE)]),
+                    redirect_stdout(io.StringIO()), redirect_stderr(errors),
+                ):
+                    clock.now.return_value = instant
+                    self.assertEqual(verifier.main(), expected)
+                if expected:
+                    self.assertIn("expired", errors.getvalue())
 
     def test_payload_tamper_is_rejected(self) -> None:
         tampered = dict(self.manifest)

@@ -505,17 +505,24 @@ def _enforce_minimum(manifest: dict[str, Any], floor: dict[str, Any]) -> None:
         raise ManifestError("manifest publishedAt is below the reviewed minimum")
 
 
-def verify(raw: bytes, *, minimum_raw: bytes | None = None) -> dict[str, Any]:
+def verify(
+    raw: bytes, *, minimum_raw: bytes | None = None, valid_at: datetime | None = None
+) -> dict[str, Any]:
     """Verify signature/schema and reject roots older than the reviewed floor.
 
     The shared release promoter already forbids a decreasing root version. This
     repository-local, signed floor gives the independent public watchdog the
     same fail-closed property against replay of a still-unexpired old root.
     Updating the floor is an explicit reviewed release change; it is never
-    learned from the CDN being authenticated.
+    learned from the CDN being authenticated. Live channel checks pass their
+    UTC start time. Offline callers can still establish a signed release's
+    version and floor when preparing its successor.
     """
 
-    manifest = verify_historical_archive(raw)
+    manifest = _verify_signed_manifest(raw)
+    _validate_manifest_policy(manifest, now=valid_at)
+    if valid_at is not None and _utc_timestamp(manifest["expiresAt"], "expiresAt") <= valid_at:
+        raise ManifestError("live update manifest has expired")
     try:
         floor_raw = minimum_raw if minimum_raw is not None else MINIMUM_MANIFEST.read_bytes()
     except OSError as exc:
@@ -554,7 +561,9 @@ def main() -> int:
     try:
         raw = Path(args[0]).read_bytes()
         manifest = (
-            verify_historical_archive(raw) if historical_archive else verify(raw)
+            verify_historical_archive(raw)
+            if historical_archive
+            else verify(raw, valid_at=datetime.now(timezone.utc))
         )
     except (OSError, ManifestError) as exc:
         print(f"FATAL: untrusted YueLink update manifest: {exc}", file=sys.stderr)
