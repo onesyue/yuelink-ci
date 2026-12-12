@@ -77,6 +77,7 @@ function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredenti
         Assert-ProgramIsolation
     }
     $observer.WaitForExit()
+    if ($time.Elapsed.TotalSeconds -gt $deadline + 30) { throw 'Desktop observer timed out' }
     $lines = @(Get-Content -LiteralPath $output)
     if ($observer.ExitCode -ne 0) {
         $reason = @($lines | Where-Object { $_ -cmatch '^Rejected phase=[a-z]{1,20}$' }) -join ','
@@ -89,7 +90,14 @@ function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredenti
         if ($lines.Count -ne 1) { throw 'Unexpected probe output' }
         return
     }
-    $duration = Confirm-DesktopFrames -Records $lines -ApplicationId $observed -MaximumClose $closeMs -MinimumInterval ($interval * 1000)
+    $limits = @{
+        MaximumClose = $closeMs
+        MinimumInterval = $interval * 1000
+        MaximumElapsed = $deadline * 1000
+        RequiredColors = $minimumColors
+        RequiredPercent = $minimumPercent
+    }
+    $duration = Confirm-DesktopFrames -Records $lines -ApplicationId $observed @limits
     Write-Host $lines[1]
     Write-Host $lines[2]
     Assert-NoApplication
@@ -97,8 +105,15 @@ function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredenti
     Write-Host "WM_CLOSE exit=0 remaining=0 close_ms=$duration program_blocks=$($rules.Count)"
 }
 
-function Confirm-DesktopFrames($Records, [int] $ApplicationId, [int] $MaximumClose, [int] $MinimumInterval) {
+function Confirm-DesktopFrames(
+    $Records, [int] $ApplicationId, [int] $MaximumClose, [int] $MinimumInterval,
+    [int] $MaximumElapsed, [int] $RequiredColors, [int] $RequiredPercent
+) {
     if ($ApplicationId -le 0 -or $Records.Count -ne 4) { throw 'Incomplete desktop observations' }
+    if ($MaximumClose -le 0 -or $MinimumInterval -le 0 -or $MaximumElapsed -lt $MinimumInterval -or
+        $RequiredColors -lt 2 -or $RequiredPercent -lt 1 -or $RequiredPercent -ge 100) {
+        throw 'Invalid desktop limits'
+    }
     $window = $null
     foreach ($line in $Records[1..2]) {
         if ($line.Length -gt 512 -or
@@ -107,8 +122,21 @@ function Confirm-DesktopFrames($Records, [int] $ApplicationId, [int] $MaximumClo
         }
         $current = $Matches[1]
         $elapsed = [int]$Matches[2]
-        $sample = ConvertFrom-Json -InputObject $Matches[3]
-        if ($sample.sha256 -cnotmatch '^[0-9a-f]{64}$' -or $sample.samples -lt 1000) { throw 'Missing screen proof' }
+        $raw = $Matches[3]
+        if ($elapsed -gt $MaximumElapsed) { throw 'Late desktop frame' }
+        # ConvertFrom-Json silently replaces duplicate keys. The restricted
+        # frame format has six scalar fields and no colons in its values.
+        if ([regex]::Matches($raw, ':').Count -ne 6) { throw 'Unexpected screen proof fields' }
+        $sample = ConvertFrom-Json -InputObject $raw
+        foreach ($field in 'widthDip','heightDip','colors','samples','nonModal') {
+            if ($sample.$field -isnot [int] -and $sample.$field -isnot [long]) { throw 'Expected integer frame data' }
+            if ($sample.$field -lt 0 -or $sample.$field -gt [int]::MaxValue) { throw 'Invalid frame data' }
+        }
+        if ($sample.sha256 -isnot [string] -or $sample.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            $sample.widthDip -lt 800 -or $sample.heightDip -lt 560 -or $sample.samples -lt 1000 -or
+            $sample.colors -lt $RequiredColors -or $sample.colors -gt $sample.nonModal + 1 -or
+            $sample.nonModal -ge $sample.samples -or
+            $sample.nonModal * 100 -lt $sample.samples * $RequiredPercent) { throw 'Invalid screen proof' }
         if ($null -eq $window) {
             $window = $current
             $first = $elapsed
