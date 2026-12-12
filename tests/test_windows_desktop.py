@@ -123,6 +123,23 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("RequireStandard($app)", controller)
         self.assertIn("$status -ne 'NotSigned'", controller)
 
+    def test_basic_user_requires_verified_context_before_any_app_launch(self):
+        script = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        guard = "RequireStandard([Diagnostics.Process]::GetCurrentProcess())"
+        self.assertEqual(script.count("Start-Process -FilePath $exe"), 1)
+        self.assertLess(
+            script.index(guard), script.index("Start-Process -FilePath $exe")
+        )
+        self.assertLess(
+            script.index("RequireStandard($child)"), script.index("launched.pid")
+        )
+        self.assertIn("foreach ($path in $shell, $PSCommandPath)", script)
+        self.assertIn("$shell = Join-Path $PSHOME 'powershell.exe'", script)
+        self.assertIn("-File $PSCommandPath -Variant $Variant -StandardLaunch", script)
+        self.assertIn("& $runAs /trustlevel:0x20000 /machine:amd64 $command", script)
+        self.assertIn("Basic User harness rejected phase=$phase", script)
+        self.assertNotIn("-Verb RunAs", script)
+
     def test_active_firewall_has_one_fully_enforced_block_for_each_path(self):
         controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
         policy = (ROOT / "scripts/windows-desktop-firewall.ps1").read_text()

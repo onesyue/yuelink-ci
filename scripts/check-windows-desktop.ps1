@@ -23,11 +23,20 @@ Add-Type -Path "$PSScriptRoot\WindowsDesktop.cs" -ReferencedAssemblies 'System.D
 # Windows hosted jobs start elevated. Restrict only this disposable launch to
 # the built-in Basic User level. A missing standard desktop is a failed check.
 if ($StandardLaunch) {
-    if ($admin) { throw 'Only an ordinary user may launch the application' }
-    [WindowsDesktop]::RequireStandard([Diagnostics.Process]::GetCurrentProcess())
-    $child = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
-    [WindowsDesktop]::RequireStandard($child)
-    Set-Content -LiteralPath "$work\launched.pid" -Value $child.Id -Encoding Ascii
+    $phase = 'harness-role'
+    try {
+        if ($admin) { throw 'Only an ordinary user may launch the application' }
+        $phase = 'harness-integrity'
+        [WindowsDesktop]::RequireStandard([Diagnostics.Process]::GetCurrentProcess())
+        $phase = 'start'
+        $child = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
+        $phase = 'application-integrity'
+        [WindowsDesktop]::RequireStandard($child)
+        Set-Content -LiteralPath "$work\launched.pid" -Value $child.Id -Encoding Ascii
+    } catch {
+        [IO.File]::WriteAllText("$work\launch.failed", $phase)
+        throw
+    }
     return
 }
 if (-not $admin) { throw 'Cannot enforce program isolation. No elevation will be requested' }
@@ -143,15 +152,27 @@ try {
 } finally { $settings.Dispose() }
 
 $runAs = Join-Path $env:SystemRoot 'System32\runas.exe'
-if ($PSCommandPath -notmatch '^[a-zA-Z]:[a-zA-Z0-9_\\.\-]+$' -or
-    -not (& $runAs /showtrustlevels | Select-String '0x0*20000\b')) {
-    throw 'Basic User launch unavailable'
+$shell = Join-Path $PSHOME 'powershell.exe'
+foreach ($path in $shell, $PSCommandPath) {
+    if ($path -notmatch '^[a-zA-Z]:\\[a-zA-Z0-9_\\.\-]+$' -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw 'Unexpected Windows harness path'
+    }
 }
+# Redirected console help varies with the host. Only the trusted harness may
+# test Basic User. Both its own context and the application must pass inspection.
+$levels = (& $runAs /showtrustlevels | Out-String).Replace([string][char]0, '')
+$listed = $levels -match '0x0*20000\b'
+Write-Host "Basic User listing exit=$LASTEXITCODE chars=$($levels.Length) listed=$listed"
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$command = "powershell.exe -NoProfile -NonInteractive -File $PSCommandPath -Variant $Variant -StandardLaunch"
-& $runAs /trustlevel:0x20000 $command
-if ($LASTEXITCODE -ne 0) { throw 'Basic User launch failed' }
+$command = "$shell -NoProfile -NonInteractive -File $PSCommandPath -Variant $Variant -StandardLaunch"
+& $runAs /trustlevel:0x20000 /machine:amd64 $command
+if ($LASTEXITCODE -ne 0) { throw "Basic User harness launch failed ($LASTEXITCODE)" }
 while (-not (Test-Path -LiteralPath "$work\launched.pid")) {
+    if (Test-Path -LiteralPath "$work\launch.failed") {
+        $phase = [IO.File]::ReadAllText("$work\launch.failed")
+        if ($phase -notin 'harness-role','harness-integrity','start','application-integrity') { throw 'Invalid failure record' }
+        throw "Basic User harness rejected phase=$phase"
+    }
     if ($clock.Elapsed.TotalSeconds -ge $deadline) { throw 'Standard user application did not start' }
     Start-Sleep -Milliseconds (1000 * $poll)
 }
