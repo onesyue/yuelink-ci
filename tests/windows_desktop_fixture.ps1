@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\scripts\windows-desktop-fixture.ps1"
 . "$PSScriptRoot\..\scripts\windows-desktop-profile.ps1"
+. "$PSScriptRoot\..\scripts\windows-desktop-cache.ps1"
 
 $profileInput = @{
     Login = 'HOST\YLTest0123456789ab'
@@ -234,6 +235,17 @@ function Test-DesktopResidue([string] $Case, [string] $Expected, [int] $Lookups)
         $item = [pscustomobject]@{ FullName=$LiteralPath; Attributes=$flags }
         $item | Add-Member ScriptMethod EnumerateFileSystemInfos {
             $trace.items++
+            if ($Case -in 'cache-pair','cache-links') {
+                if ($this.FullName -eq $root) { return @{ Name='AppData'; Attributes=16 } }
+                if ($this.FullName -eq "$root\AppData") { return @{ Name='Local'; Attributes=16 } }
+                if ($this.FullName -eq "$root\AppData\Local") { return @{ Name='Microsoft'; Attributes=16 } }
+                if ($this.FullName -eq "$root\AppData\Local\Microsoft") { return @{ Name='Windows'; Attributes=16 } }
+                if ($this.FullName -ne "$root\AppData\Local\Microsoft\Windows") { throw 'Unexpected path' }
+                $marker = if ($Case -eq 'cache-links') { 1024 } else { 0 }
+                @{ Name='WebCache'; Attributes=(16 -bor $marker) }
+                @{ Name='WebCacheLock.dat'; Attributes=(128 -bor $marker) }
+                return
+            }
             if ($this.FullName -eq $root) {
                 if ($Case -eq 'empty') { return }
                 if ($Case -eq 'many') {
@@ -267,6 +279,80 @@ Test-DesktopResidue 'empty' 'root f=0 d=0 l=0 capped=0' 2
 Test-DesktopResidue 'many' 'root f=64 d=0 l=0 capped=1' 2
 Test-DesktopResidue 'nested' 'root f=1 d=2 l=0 capped=0|data f=1 d=0 l=0 capped=0' 3
 Write-Host 'Residue controls passed (10 bounded, no private output)'
+$branch = ('root','data','local','system' | ForEach-Object { "$_ f=0 d=1 l=0 capped=0" }) -join '|'
+Test-DesktopResidue 'cache-pair' "$branch|windows f=1 d=1 l=0 capped=0|cache lock=1 dir=1" 6
+Test-DesktopResidue 'cache-links' "$branch|windows f=0 d=0 l=2 capped=0|cache lock=0 dir=0" 6
+Write-Host 'Cache categories passed (pair and links)'
+
+# No scheduler or WMI invocation in these controls.
+function Test-DesktopCache([string] $Case, [string] $Expected) {
+    $created = [DateTime]::UtcNow.AddSeconds(-5)
+    $sid = 'S-1-5-21-1-2-3-1500'
+    $account = @{ SID=@{ Value=$sid } }
+    $before = @()
+    $instance = @{ Path='\Microsoft\Windows\Wininet\CacheTask'; Engine=126; Key=[guid]::NewGuid() }
+    $current = @($instance)
+    $worker = @{ ProcessId=126; CreationDate=$created.AddSeconds(1); SessionId=2; ExecutablePath='C:\Windows\System32\taskhostw.exe' }
+    $identity = @{ ReturnValue=0; Sid=$sid }
+    switch ($Case) {
+        'no-task' { $current = @() }
+        'foreign' { $identity.Sid += '1' }
+        'shared' { $current += @{ Path='\Other'; Engine=126; Key=[guid]::NewGuid() } }
+        'hidden' { $identity.ReturnValue = 2 }
+        'session' { $worker.SessionId++ }
+        'started' { $worker.CreationDate = $created.AddSeconds(-1) }
+        'same-id' { $before = @($instance.Clone()); $before[0].Engine = 125 }
+        'same-engine' { $before = @($instance.Clone()); $before[0].Key = [guid]::NewGuid() }
+        'multiple' { $current += $instance.Clone() }
+        'wrong' { $worker.ExecutablePath = 'C:\Other\taskhostw.exe' }
+        'zero' { $instance.Key = [guid]::Empty }
+        'denied' { }
+        'url' { $instance.Path += '-copy' }
+        'nil' { $worker = $null }
+    }
+    function Get-DesktopTaskSnapshot {
+        if ($Case -eq 'denied') { throw 'private data' }
+        return $current
+    }
+    function Get-CimInstance($ClassName,$Filter,$ErrorAction,$OperationTimeoutSec) {
+        if ($ClassName -cne 'Win32_Process' -or $Filter -cne 'ProcessId=126' -or
+            $ErrorAction -cne 'Stop' -or $OperationTimeoutSec -ne 3) { throw 'Invalid process query' }
+        return $worker
+    }
+    function Invoke-CimMethod($InputObject,$MethodName,$ErrorAction,$OperationTimeoutSec) {
+        if ($InputObject.ProcessId -ne 126 -or $MethodName -cne 'GetOwnerSid' -or
+            $ErrorAction -cne 'Stop' -or $OperationTimeoutSec -ne 3) { throw 'Invalid owner query' }
+        return $identity
+    }
+    $result = @(Get-DesktopCacheState $account 2 $created $before)
+    if ($result.Count -ne 1 -or $result[0] -cne $Expected) { throw "Unexpected task observation for $Case" }
+}
+Test-DesktopCache 'fresh' 'dedicated'
+Test-DesktopCache 'shared' 'shared'
+Test-DesktopCache 'hidden' 'unknown'
+Test-DesktopCache 'denied' 'unknown'
+Test-DesktopCache 'nil' 'unknown'
+Test-DesktopCache 'multiple' 'ambiguous'
+Test-DesktopCache 'zero' 'unknown'
+Test-DesktopCache 'wrong' 'unexpected'
+foreach ($kind in 'no-task','url','foreign','session','started','same-id','same-engine') {
+    Test-DesktopCache $kind 'absent'
+}
+function Test-DesktopDrain([string[]] $Readings, [int] $Expected) {
+    $record = @{ reads=0; ticks=0 }
+    function Get-DesktopCacheState {
+        $index = $record.reads++
+        return $Readings[[math]::Min($index, $Readings.Length - 1)]
+    }
+    function Start-Sleep([int] $Seconds) { $record.ticks += $Seconds }
+    Wait-DesktopCache @{} 2 ([DateTime]::UtcNow) @() 6>$null
+    if ($record.reads -ne $Expected -or $record.ticks -gt 120) { throw 'Unexpected drain budget' }
+}
+Test-DesktopDrain @('absent') 1
+Test-DesktopDrain @('unknown') 1
+Test-DesktopDrain @('dedicated','absent') 2
+Test-DesktopDrain @('shared') 5
+Write-Host 'Cache controls passed (read only)'
 
 $value = New-DesktopSecret
 try {

@@ -30,6 +30,7 @@ $programs = @('yuelink.exe','yuelink-service-helper.exe','yuelink-mihomo.exe')
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 
 . "$PSScriptRoot\windows-desktop-fixture.ps1"
+. "$PSScriptRoot\windows-desktop-cache.ps1"
 . "$PSScriptRoot\windows-desktop-firewall.ps1"
 
 function Read-DesktopBudget([string] $Name) {
@@ -145,9 +146,11 @@ foreach ($program in $paths) {
     }
 }
 Assert-ProgramIsolation
+try { $baseline = @(Get-DesktopTaskSnapshot) } catch { $baseline = $null }
 $secret = New-DesktopSecret
 $account = $null
 try {
+    $since = [datetime]::UtcNow
     $account = New-LocalUser -Name $name -Password $secret -AccountExpires (Get-Date).AddMinutes(15) -UserMayNotChangePassword
     $users = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')
     if (-not @(Get-LocalGroupMember -SID $users | Where-Object { $_.SID -eq $account.SID }).Count) {
@@ -156,6 +159,8 @@ try {
     $credential = [PSCredential]::new("$env:COMPUTERNAME\$name", $secret)
     Invoke-DesktopUser probe $credential $account
     Confirm-DesktopRegistration $account
+    $cache = Get-DesktopCacheState $account $session $since $baseline
+    Write-Host "Disposable cache after_probe=$cache"
     Write-Host 'Disposable profile registration verified'
     Assert-NoApplication
     Assert-ProgramIsolation
@@ -173,6 +178,7 @@ try {
     Assert-ProgramIsolation
     Assert-Payload
     Invoke-DesktopUser observe $credential $account
+    Wait-DesktopCache $account $session $since $baseline
 } finally {
     $secret.Dispose()
     if ($null -ne $account) { Remove-DesktopFixture $account }

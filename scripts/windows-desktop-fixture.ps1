@@ -121,9 +121,14 @@ function Get-DesktopResidue([string] $Name) {
             }
             $area = $next.Area
             $files = $dirs = $links = $capped = 0
+            $lockFile = $cacheDir = 0
             foreach ($item in $folder.EnumerateFileSystemInfos()) {
                 if ($files + $dirs + $links -ge 64) { $capped = 1; break }
                 if ($item.Attributes -band $reparse) { $links++; continue }
+                if ($area -eq 'windows') {
+                    if ($item.Name -eq 'WebCacheLock.dat' -and -not ($item.Attributes -band $directory)) { $lockFile = 1 }
+                    if ($item.Name -eq 'WebCache' -and ($item.Attributes -band $directory)) { $cacheDir = 1 }
+                }
                 if (-not ($item.Attributes -band $directory)) { $files++; continue }
                 $dirs++
                 if ($children.ContainsKey($area)) {
@@ -138,6 +143,7 @@ function Get-DesktopResidue([string] $Name) {
                 }
             }
             "$area f=$files d=$dirs l=$links capped=$capped"
+            if ($area -eq 'windows') { "cache lock=$lockFile dir=$cacheDir" }
         }
     } catch { return 'unavailable' }
 }

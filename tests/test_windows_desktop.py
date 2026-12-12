@@ -180,6 +180,36 @@ class WindowsPackageTests(unittest.TestCase):
             (ROOT / "tests/windows_desktop_fixture.ps1").read_text(),
         )
 
+    def test_cache_observation_is_read_only_and_cannot_replace_profile_cleanup(self):
+        main = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        view = (ROOT / "scripts/windows-desktop-cache.ps1").read_text()
+        self.assertLess(
+            main.index("Get-DesktopTaskSnapshot"), main.index("New-LocalUser")
+        )
+        self.assertLess(
+            main.index("Invoke-DesktopUser observe"), main.index("Wait-DesktopCache")
+        )
+        self.assertLess(
+            main.index("Wait-DesktopCache"), main.index("Remove-DesktopFixture")
+        )
+        self.assertIn("GetRunningTasks(1)", view)
+        self.assertIn("GetOwnerSid", view)
+        self.assertIn("$worker.SessionId", view)
+        self.assertIn("$worker.CreationDate", view)
+        self.assertIn("CacheTask", view)
+        self.assertIn("WebCacheLock.dat", fixture)
+        self.assertIn("WebCache", fixture)
+        self.assertNotRegex(
+            view,
+            r"(?i)Stop-|Remove-|\.Stop\(|\.Delete\(|\.Terminate\(|Set-Item|Set-Scheduled|"
+            r"Add-Type|Get-Content|File\]::|Start-Process|schtasks|taskkill",
+        )
+        self.assertIn(
+            "Cache controls passed (read only)",
+            (ROOT / "tests/windows_desktop_fixture.ps1").read_text(),
+        )
+
     def test_standard_observer_gets_the_local_profile_without_a_runner_environment(
         self,
     ):
