@@ -12,6 +12,11 @@ function Set-IntegrityFailure([Exception] $Exception, [ref] $Failure) {
     if ($inner -isnot [InvalidOperationException]) { return }
     switch -CaseSensitive -Exact ($inner.Message) {
         'Cannot read the test process privilege level' { $Failure.Value = 'token-read' }
+        'Token elevation query failed' { $Failure.Value = 'token-query' }
+        'Token elevation read denied' { $Failure.Value = 'token-denied' }
+        'Token elevation length mismatch' { $Failure.Value = 'token-size' }
+        'A default, unsplit application token is required' { $Failure.Value = 'token-type' }
+        'Nonzero elevation on a default medium token' { $Failure.Value = 'token-default-elevation' }
         'Elevated application context' { $Failure.Value = 'token-elevation' }
         'A medium-integrity application context is required' { $Failure.Value = 'token-level' }
     }

@@ -270,7 +270,7 @@ foreach ($code in 'profile-source','known-folders','environment','marker','domai
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=profile-private'
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=profile private'
 Write-Host 'Profile status controls passed (18 fixed, 2 unattributed)'
-foreach ($code in 'observer-digest','observer-load','observer-path','token-read','token-elevation','token-level') {
+foreach ($code in 'observer-digest','observer-load','observer-path','token-read','token-query','token-denied','token-size','token-type','token-elevation','token-default-elevation','token-level') {
     Test-DesktopProbe $valid 1 "Standard desktop probe failed code=1 $code" "Rejected phase=$code"
 }
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=token-read-private'
@@ -286,6 +286,11 @@ foreach ($bad in ('0' * 64),$expected.Substring(1),($expected + '0')) {
 }
 $errors = @{
     'Cannot read the test process privilege level' = 'token-read'
+    'Token elevation query failed' = 'token-query'
+    'Token elevation read denied' = 'token-denied'
+    'Token elevation length mismatch' = 'token-size'
+    'A default, unsplit application token is required' = 'token-type'
+    'Nonzero elevation on a default medium token' = 'token-default-elevation'
     'Elevated application context' = 'token-elevation'
     'A medium-integrity application context is required' = 'token-level'
     'private' = 'integrity'
@@ -296,4 +301,20 @@ foreach ($message in $errors.Keys) {
     Set-IntegrityFailure ([Exception]::new('outer', $inner)) ([ref]$reason)
     if ($reason -cne $errors[$message]) { throw 'Unexpected token diagnostic' }
 }
-Write-Host 'Observer assembly controls passed (1 accepted, 3 rejected, 4 mapped)'
+Write-Host 'Observer assembly controls passed (1 accepted, 3 rejected, 9 mapped)'
+
+$notes = @(
+    'open=ok elevation=nonzero type=default integrity=medium owner=match groups=admin',
+    'open=ok elevation=zero type=error5 integrity=unknown owner=unknown groups=unknown',
+    'open=ok elevation=error122 type=unknown integrity=unknown owner=unknown groups=unknown',
+    'open=ok elevation=length3 type=unknown integrity=unknown owner=unknown groups=unknown',
+    'open=ok elevation=error317 type=unknown integrity=unknown owner=unknown groups=unknown'
+)
+foreach ($note in $notes) {
+    Test-DesktopProbe $valid 1 "Standard desktop probe failed code=1 token-query $note" "Token $note`nRejected phase=token-query"
+}
+foreach ($bad in ($notes[0] + ' extra'),($notes[0] + "`nprivate"),($notes[1] -replace 'zero','evil'),
+    ($notes[1] -replace 'error5','error12345678901'),($notes[0] -replace 'groups=admin','groups=S-1-5-32-544')) {
+    Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 token-query' "Token $bad`nRejected phase=token-query"
+}
+Write-Host 'Closed token observations passed (5 retained, 5 redacted)'

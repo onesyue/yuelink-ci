@@ -138,7 +138,7 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("LoadUserProfile = $true", fixture)
         self.assertIn("GetOwnerSid", fixture)
         self.assertIn("$identity.Sid -ne $sid", fixture)
-        self.assertIn("RequireStandard($app)", fixture)
+        self.assertIn("RequireStandard($app, $sid)", fixture)
         self.assertNotIn("Start-Process -FilePath $exe", controller + fixture)
         self.assertIn("$status -ne 'NotSigned'", controller)
 
@@ -252,7 +252,7 @@ class WindowsPackageTests(unittest.TestCase):
             "Assert-ObserverDigest $observerPath $ExpectedObserverHash",
             "Add-Type -LiteralPath $observerPath",
             "[WindowsDesktop].Assembly.Location",
-            "[WindowsDesktop]::RequireStandard($self)",
+            "[WindowsDesktop]::RequireStandard($self, $ExpectedSid)",
             "[WindowsDesktop]::ProveDesktop()",
             "Start-Process -FilePath $exe",
         ]
@@ -266,6 +266,69 @@ class WindowsPackageTests(unittest.TestCase):
             controller.index("-OutputAssembly"), controller.index("New-LocalUser")
         )
 
+    def test_token_query_requires_exact_success_and_a_zero_dword(self):
+        code = (ROOT / "scripts/WindowsDesktop.cs").read_text()
+        for check in (
+            'EntryPoint = "GetTokenInformation"',
+            "out uint value",
+            "GetTokenDword(handle, 20, out elevation, sizeof(uint), out length)",
+            "GetTokenDword(handle, 18, out kind, sizeof(uint), out length)",
+            "if (length != sizeof(uint))",
+            "if (elevation != 0)",
+            "if (kind != 1)",
+            'integrity != "S-1-16-8192"',
+        ):
+            self.assertIn(check, code)
+        elevation = code.split("uint elevation, kind;", 1)[1].split(
+            "GetTokenDword(handle, 18", 1
+        )[0]
+        self.assertNotIn("Marshal.ReadInt32", elevation)
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        self.assertIn("WindowsBuiltInRole]::User", worker)
+        self.assertIn("WindowsBuiltInRole]::Administrator", worker)
+
+    def test_identity_only_mode_cannot_reach_installer_or_application(self):
+        controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        workflow = (ROOT / ".github/workflows/policy-ci.yml").read_text()
+        self.assertIn("windows_identity_only:", workflow)
+        self.assertIn("inputs.windows_identity_only", workflow)
+        self.assertIn("-IdentityOnly:", workflow)
+        self.assertIn("Windows identity only", workflow)
+        stop = controller.index("if ($IdentityOnly)")
+        self.assertLess(controller.index("Confirm-DesktopRegistration $account"), stop)
+        self.assertLess(stop, controller.index("Start-Process -FilePath $setup"))
+        self.assertLess(stop, controller.index("Invoke-DesktopUser observe"))
+        self.assertIn("return", controller[stop:].split("}", 1)[0])
+        self.assertIn("} finally {", controller[stop:])
+
+    def test_rejection_preserves_separate_token_observations_without_identifiers(self):
+        code = (ROOT / "scripts/WindowsDesktop.cs").read_text()
+        probe = code.split("public static void RequireStandard(", 1)[1].split(
+            "private static void ValidateStandard(", 1
+        )[0]
+        self.assertEqual(probe.count("OpenProcessToken("), 1)
+        for item in (
+            "GetTokenDword(handle, 20",
+            "GetTokenDword(handle, 18",
+            "ReadInformation(handle, 25",
+            "ReadInformation(handle, 1,",
+            "ReadInformation(handle, 2,",
+            "ReadSid(data, length, 0) == expectedSid",
+            'failure.Data["TokenObservation"]',
+        ):
+            self.assertIn(item, probe)
+        self.assertLess(
+            probe.index('elevation == 0 ? "zero"'),
+            probe.index("GetTokenDword(handle, 18"),
+        )
+        self.assertIn('"S-1-5-32-544"', code)
+        self.assertIn('"S-1-5-32-545"', code)
+        self.assertIn("attributes & 0x14", code)
+        self.assertIn("Marshal.GetLastWin32Error()", code)
+        self.assertIn("CultureInfo.InvariantCulture", code)
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        self.assertIn("GetBaseException().Data['TokenObservation']", worker)
+
     def test_profile_diagnostics_are_closed_and_hide_environment_values(self):
         fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
         worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
@@ -274,7 +337,8 @@ class WindowsPackageTests(unittest.TestCase):
             "identity|profile-source|known-folders|environment|marker|domain|computer|"
             "user|login|drive|stage|root|profile|roaming|appdata|local|localdata|"
             "existing-settings|temporary|observer-digest|observer-load|observer-path|"
-            "integrity|token-read|token-elevation|token-level|desktop|settings|launch|frames|close"
+            "integrity|token-read|token-query|token-denied|token-size|token-type|"
+            "token-elevation|token-default-elevation|token-level|desktop|settings|launch|frames|close"
         )
         self.assertIn(rf"'\ARejected phase=({phases})\z'", fixture)
         self.assertIn(
@@ -299,13 +363,13 @@ class WindowsPackageTests(unittest.TestCase):
             "GetFolderPath('ApplicationData')",
             "Existing app settings",
             "Assert-DesktopProfile",
-            "RequireStandard($self)",
+            "RequireStandard($self, $ExpectedSid)",
             "ProveDesktop()",
             "if ($Phase -eq 'probe')",
             "[IO.FileMode]::CreateNew",
         ):
             self.assertLess(worker.index(check), launch, check)
-        self.assertIn("RequireStandard($app)", worker)
+        self.assertIn("RequireStandard($app, $ExpectedSid)", worker)
         self.assertIn("Sample($app, $window)", worker)
         self.assertIn("$app.CloseMainWindow()", worker)
         self.assertNotIn("-Verb RunAs", worker)

@@ -31,28 +31,134 @@ public static class WindowsDesktop
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out int value, int size);
     [DllImport("wtsapi32.dll")] static extern bool WTSQuerySessionInformation(IntPtr server, int session, int field, out IntPtr buffer, out int length);
     [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr buffer);
-    [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr handle);
-    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr handle, int field, IntPtr buffer, int size, out int written);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr handle, int field, IntPtr buffer, int size, out int written);
+    [DllImport("advapi32.dll", EntryPoint = "GetTokenInformation", ExactSpelling = true, SetLastError = true)]
+    static extern bool GetTokenDword(IntPtr handle, int field, out uint value, int size, out int written);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
 
-    // Query only the test process. Never accept an elevated or high-integrity UI.
-    public static void RequireStandard(Process process)
+    private const int TokenCapacity = 65536;
+
+    private static string Number(string prefix, int value)
     {
-        IntPtr handle;
-        if (!OpenProcessToken(process.Handle, 8, out handle))
+        return prefix + unchecked((uint)value).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string ReadSid(IntPtr data, int length, int offset)
+    {
+        IntPtr sid = Marshal.ReadIntPtr(data, offset);
+        long start = sid.ToInt64() - data.ToInt64();
+        if (start < 0 || start > length - 8 || Marshal.ReadByte(sid) != 1 ||
+            Marshal.ReadByte(sid, 1) > 15 || start + 8 + 4 * Marshal.ReadByte(sid, 1) > length)
             throw new InvalidOperationException("Cannot read the test process privilege level");
-        IntPtr data = Marshal.AllocHGlobal(256);
-        try {
-            int length;
-            if (!GetTokenInformation(handle, 20, data, 256, out length) || Marshal.ReadInt32(data) != 0)
-                throw new InvalidOperationException("Elevated application context");
-            if (!GetTokenInformation(handle, 25, data, 256, out length) ||
-                new System.Security.Principal.SecurityIdentifier(Marshal.ReadIntPtr(data)).Value != "S-1-16-8192")
-                throw new InvalidOperationException("A medium-integrity application context is required");
-        } finally {
-            Marshal.FreeHGlobal(data);
-            CloseHandle(handle);
+        return new System.Security.Principal.SecurityIdentifier(sid).Value;
+    }
+
+    private static string GroupStatus(IntPtr data, int length)
+    {
+        // TOKEN_GROUPS aligns its first SID_AND_ATTRIBUTES to a pointer.
+        int count = Marshal.ReadInt32(data);
+        int stride = 2 * IntPtr.Size;
+        if (count < 1 || count > (length - IntPtr.Size) / stride)
+            return "unknown";
+        bool users = false;
+        for (int i = 0; i < count; ++i) {
+            int offset = IntPtr.Size + i * stride;
+            string sid = ReadSid(data, length, offset);
+            if (sid == "S-1-5-32-544") return "admin"; // Includes disabled and deny-only membership.
+            if (sid != "S-1-5-32-545") continue;
+            int attributes = Marshal.ReadInt32(data, offset + IntPtr.Size);
+            // Require SE_GROUP_ENABLED and exclude SE_GROUP_USE_FOR_DENY_ONLY.
+            if (users || (attributes & 0x14) != 0x04) return "disabled";
+            users = true;
         }
+        return users ? "standard" : "missing";
+    }
+
+    private static int ReadInformation(IntPtr handle, int field, IntPtr data, ref string observation)
+    {
+        int length;
+        if (!GetTokenInformation(handle, field, data, TokenCapacity, out length)) {
+            observation = Number("error", Marshal.GetLastWin32Error());
+            throw new InvalidOperationException("Cannot read the test process privilege level");
+        }
+        if (length < IntPtr.Size + sizeof(uint) || length > TokenCapacity) {
+            observation = Number("length", length);
+            throw new InvalidOperationException("Cannot read the test process privilege level");
+        }
+        return length;
+    }
+
+    // Read all evidence from one primary token with TOKEN_QUERY only.
+    public static void RequireStandard(Process process, string expectedSid)
+    {
+        IntPtr handle = IntPtr.Zero, data = IntPtr.Zero;
+        string opened = "unknown", value = "unknown", type = "unknown";
+        string level = "unknown", owner = "unknown", groups = "unknown";
+        try {
+            IntPtr token;
+            if (!OpenProcessToken(process.Handle, 8, out token)) {
+                opened = Number("error", Marshal.GetLastWin32Error());
+                throw new InvalidOperationException("Cannot read the test process privilege level");
+            }
+            handle = token;
+            opened = "ok";
+            int length;
+            uint elevation, kind;
+            // TOKEN_ELEVATION contains one DWORD. Never interpret data from
+            // a failed or short read as a successful privilege determination.
+            if (!GetTokenDword(handle, 20, out elevation, sizeof(uint), out length)) {
+                int error = Marshal.GetLastWin32Error();
+                value = Number("error", error);
+                throw new InvalidOperationException(error == 5 ? "Token elevation read denied" : "Token elevation query failed");
+            }
+            if (length != sizeof(uint)) {
+                value = Number("length", length);
+                throw new InvalidOperationException("Token elevation length mismatch");
+            }
+            value = elevation == 0 ? "zero" : "nonzero";
+            if (!GetTokenDword(handle, 18, out kind, sizeof(uint), out length)) {
+                type = Number("error", Marshal.GetLastWin32Error());
+                throw new InvalidOperationException("A default, unsplit application token is required");
+            }
+            if (length != sizeof(uint)) {
+                type = Number("length", length);
+                throw new InvalidOperationException("A default, unsplit application token is required");
+            }
+            type = kind == 1 ? "default" : "other";
+            data = Marshal.AllocHGlobal(TokenCapacity);
+            length = ReadInformation(handle, 25, data, ref level);
+            string integrity = ReadSid(data, length, 0);
+            level = integrity == "S-1-16-8192" ? "medium" : "other";
+            length = ReadInformation(handle, 1, data, ref owner);
+            owner = ReadSid(data, length, 0) == expectedSid ? "match" : "other";
+            length = ReadInformation(handle, 2, data, ref groups);
+            groups = GroupStatus(data, length);
+            if (owner != "match" || groups != "standard")
+                throw new InvalidOperationException("Cannot read the test process privilege level");
+            ValidateStandard(elevation, kind, integrity);
+        } catch (InvalidOperationException failure) {
+            failure.Data["TokenObservation"] = "open=" + opened + " elevation=" + value + " type=" + type +
+                " integrity=" + level + " owner=" + owner + " groups=" + groups;
+            throw;
+        } finally {
+            if (data != IntPtr.Zero) Marshal.FreeHGlobal(data);
+            if (handle != IntPtr.Zero) CloseHandle(handle);
+        }
+    }
+
+    private static void ValidateStandard(uint elevation, uint kind, string integrity)
+    {
+        // A default token alone cannot establish a standard-user context.
+        if (elevation != 0) {
+            if (kind == 1 && integrity == "S-1-16-8192")
+                throw new InvalidOperationException("Nonzero elevation on a default medium token");
+            throw new InvalidOperationException("Elevated application context");
+        }
+        if (kind != 1)
+            throw new InvalidOperationException("A default, unsplit application token is required");
+        if (integrity != "S-1-16-8192")
+            throw new InvalidOperationException("A medium-integrity application context is required");
     }
 
     private static void RequireInput()

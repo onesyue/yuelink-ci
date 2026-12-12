@@ -15,7 +15,8 @@ try {
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
     $self = [Diagnostics.Process]::GetCurrentProcess()
     if ($identity.User.Value -ne $ExpectedSid -or $self.SessionId -ne $ExpectedSession -or
-        $ExpectedSession -le 0 -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $ExpectedSession -le 0 -or -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::User) -or
+        $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Standard fixture identity required'
     }
     $stage = 'profile-source'
@@ -58,7 +59,9 @@ try {
     $stage = 'observer-path'
     if ([WindowsDesktop].Assembly.Location -ne $observerPath) { throw 'Unexpected observer location' }
     $stage = 'integrity'
-    try { [WindowsDesktop]::RequireStandard($self) } catch {
+    try { [WindowsDesktop]::RequireStandard($self, $ExpectedSid) } catch {
+        $note = $_.Exception.GetBaseException().Data['TokenObservation']
+        if ($note -is [string]) { Write-Output "Token $note" }
         Set-IntegrityFailure $_.Exception ([ref]$stage)
         throw
     }
@@ -89,7 +92,7 @@ try {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $app = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
     if ($app.Path -ne $exe -or $app.SessionId -ne $ExpectedSession) { throw 'Unexpected application' }
-    [WindowsDesktop]::RequireStandard($app)
+    [WindowsDesktop]::RequireStandard($app, $ExpectedSid)
     $stage = 'frames'
     $started = $app.StartTime
     $window = [IntPtr]::Zero

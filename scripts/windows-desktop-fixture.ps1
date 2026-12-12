@@ -179,7 +179,7 @@ function Read-DesktopObservation($observer, $Phase, $sid, $time) {
         $instance = Get-CimInstance Win32_Process -Filter "ProcessId=$($app.Id)"
         $identity = Invoke-CimMethod -InputObject $instance -MethodName GetOwnerSid
         if ($identity.ReturnValue -ne 0 -or $identity.Sid -ne $sid) { throw 'Unexpected application user' }
-        [WindowsDesktop]::RequireStandard($app)
+        [WindowsDesktop]::RequireStandard($app, $sid)
         $observed = $app.Id
         Write-Host "Application medium integrity and non-elevated pid=$observed"
         Assert-ProgramIsolation
@@ -190,8 +190,17 @@ function Read-DesktopObservation($observer, $Phase, $sid, $time) {
     if ($code -isnot [int]) { throw 'Desktop observer exit code unavailable' }
     if ($code -ne 0) {
         $reason = 'unattributed'
-        if ($lines[-1] -cmatch '\ARejected phase=(identity|profile-source|known-folders|environment|marker|domain|computer|user|login|drive|stage|root|profile|roaming|appdata|local|localdata|existing-settings|temporary|observer-digest|observer-load|observer-path|integrity|token-read|token-elevation|token-level|desktop|settings|launch|frames|close)\z') {
+        if ($lines[-1] -cmatch '\ARejected phase=(identity|profile-source|known-folders|environment|marker|domain|computer|user|login|drive|stage|root|profile|roaming|appdata|local|localdata|existing-settings|temporary|observer-digest|observer-load|observer-path|integrity|token-read|token-query|token-denied|token-size|token-type|token-elevation|token-default-elevation|token-level|desktop|settings|launch|frames|close)\z') {
             $reason = $Matches[1]
+        }
+        # Only the diagnostic probe can relay a closed set of comparisons.
+        $unknown = 'unknown|(?:error|length)[0-9]{1,10}'
+        $pattern = "\AToken (open=(?:ok|$unknown) elevation=(?:zero|nonzero|$unknown) " +
+            "type=(?:default|other|$unknown) integrity=(?:medium|other|$unknown) " +
+            "owner=(?:match|other|$unknown) groups=(?:standard|admin|missing|disabled|$unknown))\z"
+        if ($Phase -ceq 'probe' -and $reason.StartsWith('token-') -and
+            $lines.Count -eq 2 -and $lines[0] -cmatch $pattern) {
+            $reason += ' ' + $Matches[1]
         }
         throw "Standard desktop $Phase failed code=$code $reason"
     }

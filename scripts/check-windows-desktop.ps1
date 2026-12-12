@@ -1,5 +1,8 @@
 # Dedicated GitHub-hosted VMs only. Setup changes machine-wide Windows state.
-param([Parameter(Mandatory)][ValidateSet('portable','setup')][string] $Variant)
+param(
+    [Parameter(Mandatory)][ValidateSet('portable','setup')][string] $Variant,
+    [switch] $IdentityOnly
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -156,6 +159,10 @@ try {
     Write-Host 'Disposable profile registration verified'
     Assert-NoApplication
     Assert-ProgramIsolation
+    if ($IdentityOnly) {
+        Write-Host 'Windows identity only passed. No installer or application was started.'
+        return
+    }
     if ($Variant -eq 'setup') {
         Read-Signature $setup
         $installer = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/NORESTART','/SP-',('/DIR="' + $target + '"')) -PassThru
