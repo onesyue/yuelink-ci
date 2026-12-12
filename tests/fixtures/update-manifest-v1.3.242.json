@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.242",
+  "channel": "stable",
+  "publishedAt": "2026-12-11T17:52:38Z",
+  "expiresAt": "2027-01-15T17:52:38Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "打开应用后立即切换节点，最近使用的节点仍会保留，并按选择顺序显示。添加未提供名称的订阅时，同一弹窗只查询一次名称。帮助文章中超出范围的列表编号会显示为原文。重置诊断后，之前运行的检查结果不会再出现。\n\n本次维护更新清理了礼赠记录、媒体启动和回忆回顾中已经停用的内部代码。\n",
+  "notesEn": "Recent nodes retain earlier selections when the app opens, even if you switch nodes quickly. Adding a subscription that supplies no name now performs one name lookup per dialog. Help articles display an oversized list number as text. Resetting diagnostics now discards results from earlier checks.\n\nThis maintenance update removes unused internal code from gift history, media handoff and memory recaps.\n",
+  "sourceCommit": "3cbbcd6533f7076982a06d5b98a5479434c4eb34",
+  "sha256SumsSha256": "b661a9a52c6db697974d498af7ee1db90e39fa12928c41b77ab7e40c7d5613e3",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-arm64-v8a.apk",
+      "sha256": "4d345b171c9ada6a52b8e2ba31a8a577d80b4f89c54d41964a25c1ec15fb98b4"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-armeabi-v7a.apk",
+      "sha256": "ff666ab671f52a75367b6ab19eb5b7cbd25447f879bea70b0054366e142271da"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-x86_64.apk",
+      "sha256": "3cc63eab0d539c94c7f3be4bd5510e95a1ddb2918e717474b48e288d87b31ed5"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-android-universal.apk",
+      "sha256": "0e50cffb1a7b9087c326d7c082b04a2df6af0162cdf7d1d0f10a5915e3249600"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-ios.ipa",
+      "sha256": "7ef73016c8e80cf9a92ab7d46a384a38f2bd9720079f0eb8dc0b2e0c7ac3426f"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-macos-universal.dmg",
+      "sha256": "180ec34cfb707e7e4382c030dadfd6a44657ee34ff5f3eccbdc1dd198c2c4805",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-windows-amd64-setup.exe",
+      "sha256": "851c996cadd8fd26e0dd7535b1c7dea3021add6a266317a308806ee7e70013a8"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-windows-amd64-portable.zip",
+      "sha256": "f3a20dcc8116a9d18ffe31348a27b525afa346eec8af92bff8ab36918dbdb9f6"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.242/YueLink-1.3.242-linux-amd64.AppImage",
+      "sha256": "11cda9bd1c2eb8c396b146e73c1e89f4f33d0e51735e1d100e693e9be719c5c1"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "c74755626a2ec16dd25bbbc2a2c7982738e3b119f25de5b8a058c489558f930d",
+    "sha256SumsSha256": "b661a9a52c6db697974d498af7ee1db90e39fa12928c41b77ab7e40c7d5613e3",
+    "payloadBundleSha256": "e44c9fe82a82f5a7fb16e3a207682941c9e91e8a03c39cff91e21dfd05329c41",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:Zd1QHBuiliJuWqcFRW8ogjhhi90fYWCxPMD02pePQcqrl6sGYCbyKRl/kSt9fXwYo8m5013soCzyQRy8WC34CQ=="
+}
