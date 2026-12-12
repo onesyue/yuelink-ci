@@ -22,28 +22,39 @@ $variables = @{
     Roaming = $profileInput.Roaming
     Local = $profileInput.Local
 }
-Assert-DesktopProfile @profileInput -Variables $variables
-function Test-ProfileRejection($InputData, $Values, [string] $Expected) {
-    try { Assert-DesktopProfile @InputData -Variables $Values } catch {
-        if ($_.Exception.Message -ceq $Expected) { return }
+$reason = 'environment'
+Assert-DesktopProfile @profileInput -Variables $variables -Failure ([ref]$reason)
+if ($reason -cne 'environment') { throw 'Unexpected successful profile diagnosis' }
+function Test-ProfileRejection($InputData, $Values, [string] $Expected, [string] $Code) {
+    $reason = 'environment'
+    try { Assert-DesktopProfile @InputData -Variables $Values -Failure ([ref]$reason) } catch {
+        if ($_.Exception.Message -ceq $Expected -and $reason -ceq $Code) { return }
         throw
     }
     throw 'Accepted a profile outside the desktop fixture'
 }
+$fieldCodes = @{
+    User = 'user'; Domain = 'domain'; Computer = 'computer'; Drive = 'drive'
+    Profile = 'profile'; Roaming = 'appdata'; Local = 'localdata'
+}
 foreach ($key in $variables.Keys) {
     $invalid = $variables.Clone()
     $invalid[$key] = 'other'
-    Test-ProfileRejection $profileInput $invalid 'Unexpected desktop profile'
+    Test-ProfileRejection $profileInput $invalid 'Unexpected desktop profile' $fieldCodes[$key]
 }
-foreach ($key in 'Login','Machine','Stage','Root','Roaming','Local') {
+$pathCodes = @{
+    Login = 'login'; Machine = 'domain'; Stage = 'stage'
+    Root = 'root'; Roaming = 'roaming'; Local = 'local'
+}
+foreach ($key in $pathCodes.Keys) {
     $invalid = $profileInput.Clone()
     $invalid[$key] = 'other'
-    Test-ProfileRejection $invalid $variables 'Unexpected desktop profile'
+    Test-ProfileRejection $invalid $variables 'Unexpected desktop profile' $pathCodes[$key]
 }
 foreach ($variable in 'CI','DESKTOP_VARIANT','Github_run_id','ACTIONS_CACHE_URL','RUNNER_TEMP','GH_TOKEN','SYSTEM_ACCESSTOKEN') {
     $invalid = $profileInput.Clone()
     $invalid.Names += $variable
-    Test-ProfileRejection $invalid $variables 'Unexpected CI environment'
+    Test-ProfileRejection $invalid $variables 'Unexpected CI environment' 'marker'
 }
 Write-Host 'Profile controls passed (1 accepted, 20 rejected)'
 
@@ -169,3 +180,9 @@ Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 desktop' 'Rejec
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=private'
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' "Rejected phase=desktop`n::error::private"
 Write-Host 'Observer stream controls passed (1 accepted, 10 rejected)'
+foreach ($code in 'profile-source','known-folders','environment','marker','domain','computer','user','login','drive','stage','root','profile','roaming','appdata','local','localdata','existing-settings','temporary') {
+    Test-DesktopProbe $valid 1 "Standard desktop probe failed code=1 $code" "Rejected phase=$code"
+}
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=profile-private'
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=profile private'
+Write-Host 'Profile status controls passed (18 fixed, 2 unattributed)'

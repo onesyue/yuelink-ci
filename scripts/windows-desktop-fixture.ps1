@@ -128,7 +128,7 @@ function Read-DesktopObservation($observer, $Phase, $sid, $time) {
     if ($code -isnot [int]) { throw 'Desktop observer exit code unavailable' }
     if ($code -ne 0) {
         $reason = 'unattributed'
-        if ($lines[-1] -cmatch '\ARejected phase=(identity|environment|integrity|desktop|settings|launch|frames|close)\z') {
+        if ($lines[-1] -cmatch '\ARejected phase=(identity|profile-source|known-folders|environment|marker|domain|computer|user|login|drive|stage|root|profile|roaming|appdata|local|localdata|existing-settings|temporary|integrity|desktop|settings|launch|frames|close)\z') {
             $reason = $Matches[1]
         }
         throw "Standard desktop $Phase failed code=$code $reason"

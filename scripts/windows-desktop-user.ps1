@@ -17,11 +17,13 @@ try {
         $ExpectedSession -le 0 -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Standard fixture identity required'
     }
-    $stage = 'environment'
+    $stage = 'profile-source'
     . "$PSScriptRoot\windows-desktop-profile.ps1"
+    $stage = 'known-folders'
     $profileRoot = [Environment]::GetFolderPath('UserProfile')
     $data = [Environment]::GetFolderPath('ApplicationData')
     $localData = [Environment]::GetFolderPath('LocalApplicationData')
+    $stage = 'environment'
     $profileCheck = @{
         Login = $identity.Name
         Machine = [Environment]::MachineName
@@ -40,9 +42,11 @@ try {
             Local = $env:LOCALAPPDATA
         }
     }
-    Assert-DesktopProfile @profileCheck
+    Assert-DesktopProfile @profileCheck -Failure ([ref]$stage)
+    $stage = 'existing-settings'
     $profileDir = Join-Path $data 'com.yueto\YueLink'
     if (Test-Path -LiteralPath $profileDir) { throw 'Existing app settings' }
+    $stage = 'temporary'
     $env:TEMP = $env:TMP = Join-Path $localData 'Temp'
     $null = [IO.Directory]::CreateDirectory($env:TEMP)
     $stage = 'integrity'

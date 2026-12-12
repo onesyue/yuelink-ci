@@ -195,6 +195,28 @@ class WindowsPackageTests(unittest.TestCase):
                 worker.index(key), worker.index("[WindowsDesktop]::ProveDesktop()")
             )
 
+    def test_profile_diagnostics_are_closed_and_hide_environment_values(self):
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        profile = (ROOT / "scripts/windows-desktop-profile.ps1").read_text()
+        phases = (
+            "identity|profile-source|known-folders|environment|marker|domain|computer|"
+            "user|login|drive|stage|root|profile|roaming|appdata|local|localdata|"
+            "existing-settings|temporary|integrity|desktop|settings|launch|frames|close"
+        )
+        self.assertIn(rf"'\ARejected phase=({phases})\z'", fixture)
+        self.assertIn(
+            "Assert-DesktopProfile @profileCheck -Failure ([ref]$stage)", worker
+        )
+        self.assertNotRegex(profile, r"(?i)write-|out-file|throw\s+[^\x27]")
+        self.assertEqual(worker.count('Write-Output "Rejected phase=$stage"'), 1)
+        for line in (profile + "\n" + worker).splitlines():
+            code = line.strip()
+            if code.startswith(("$stage =", "$Failure.Value =")):
+                self.assertIn(
+                    code.split("=", 1)[1].strip(), {f"'{x}'" for x in phases.split("|")}
+                )
+
     def test_standard_observer_owns_the_real_profile_and_both_frames(self):
         worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
         launch = worker.index("Start-Process -FilePath $exe")
