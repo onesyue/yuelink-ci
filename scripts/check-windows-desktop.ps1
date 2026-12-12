@@ -109,7 +109,7 @@ $minimumPercent = Read-DesktopBudget DESKTOP_MIN_NONMODAL_PERCENT
 # Only the controller writes the test programs under Program Files. The
 # operator, installer and observer have separate roles on this disposable VM.
 $null = New-Item -ItemType Directory -Path $stageDir
-foreach ($file in 'WindowsDesktop.cs','windows-desktop-user.ps1') {
+foreach ($file in 'WindowsDesktop.cs','windows-desktop-user.ps1','windows-desktop-profile.ps1') {
     Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination $stageDir
 }
 Copy-Item -LiteralPath "$work\portable" -Destination $portable -Recurse

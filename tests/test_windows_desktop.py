@@ -135,13 +135,65 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("Remove-LocalUser -SID $sid", fixture)
         self.assertIn("$rows[0].SID -ne $sid.Value", fixture)
         self.assertIn("Remove-CimInstance -InputObject $rows[0]", fixture)
-        self.assertIn("UseNewEnvironment = $true", fixture)
         self.assertIn("LoadUserProfile = $true", fixture)
         self.assertIn("GetOwnerSid", fixture)
         self.assertIn("$identity.Sid -ne $sid", fixture)
         self.assertIn("RequireStandard($app)", fixture)
         self.assertNotIn("Start-Process -FilePath $exe", controller + fixture)
         self.assertIn("$status -ne 'NotSigned'", controller)
+
+    def test_standard_observer_gets_the_local_profile_without_a_runner_environment(
+        self,
+    ):
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        profile = (ROOT / "scripts/windows-desktop-profile.ps1").read_text()
+        controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        self.assertIn("'windows-desktop-profile.ps1'", controller)
+        self.assertIn("DESKTOP_VARIANT", profile)
+        self.assertIn("CI$", profile)
+        self.assertIn("Unexpected CI environment", profile)
+        for guard in (
+            "$PSVersionTable.PSEdition -cne 'Desktop'",
+            "$PSVersionTable.PSVersion.Major -ne 5",
+            "$PSVersionTable.PSVersion.Minor -ne 1",
+            "$Credential.UserName -cne",
+            "[Diagnostics.ProcessStartInfo]::new()",
+            "$info.UserName = $Account.Name",
+            "$info.Domain = $env:COMPUTERNAME",
+            "$info.Password = $Credential.Password",
+            "$info.UseShellExecute = $false",
+            "$info.LoadUserProfile = $true",
+            "$info.RedirectStandardInput = $true",
+            "$info.RedirectStandardOutput = $true",
+            "$info.RedirectStandardError = $true",
+            "$observer.StandardInput.Close()",
+            "$observer.StandardOutput.Dispose()",
+            "$observer.StandardError.Dispose()",
+            "$observer.Dispose()",
+        ):
+            self.assertIn(guard, fixture)
+        self.assertNotRegex(
+            fixture,
+            r"(?i)\.Environment(?:Variables)?\b|UseNewEnvironment|"
+            r"PasswordInClearText|GetNetworkCredential|ExecutionPolicy|ReadToEnd|"
+            r"\.WaitForExit\(\)|Get-Content",
+        )
+        self.assertEqual(fixture.count(".ReadBlockAsync("), 2)
+        self.assertLess(
+            fixture.rindex(".ReadBlockAsync("), fixture.index(".WaitForExit(")
+        )
+        for key in (
+            "$env:USERNAME",
+            "$env:USERDOMAIN",
+            "$env:USERPROFILE",
+            "$env:APPDATA",
+            "$env:LOCALAPPDATA",
+            "Assert-DesktopProfile",
+        ):
+            self.assertLess(
+                worker.index(key), worker.index("[WindowsDesktop]::ProveDesktop()")
+            )
 
     def test_standard_observer_owns_the_real_profile_and_both_frames(self):
         worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
@@ -152,7 +204,7 @@ class WindowsPackageTests(unittest.TestCase):
             "WindowsBuiltInRole]::Administrator",
             "GetFolderPath('ApplicationData')",
             "Existing app settings",
-            "Unexpected CI environment",
+            "Assert-DesktopProfile",
             "RequireStandard($self)",
             "ProveDesktop()",
             "if ($Phase -eq 'probe')",

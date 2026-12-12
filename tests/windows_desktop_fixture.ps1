@@ -2,6 +2,50 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\scripts\windows-desktop-fixture.ps1"
+. "$PSScriptRoot\..\scripts\windows-desktop-profile.ps1"
+
+$profileInput = @{
+    Login = 'HOST\YLTest0123456789ab'
+    Machine = 'HOST'
+    Stage = 'C:\Program Files\YLTest0123456789ab'
+    Root = 'C:\Users\YLTest0123456789ab'
+    Roaming = 'C:\Users\YLTest0123456789ab\AppData\Roaming'
+    Local = 'C:\Users\YLTest0123456789ab\AppData\Local'
+    Names = @('USERPROFILE', 'USERNAME', 'CI_DISABLED')
+}
+$variables = @{
+    Computer = 'HOST'
+    Domain = 'HOST'
+    Drive = 'C:'
+    User = 'YLTest0123456789ab'
+    Profile = $profileInput.Root
+    Roaming = $profileInput.Roaming
+    Local = $profileInput.Local
+}
+Assert-DesktopProfile @profileInput -Variables $variables
+function Test-ProfileRejection($InputData, $Values, [string] $Expected) {
+    try { Assert-DesktopProfile @InputData -Variables $Values } catch {
+        if ($_.Exception.Message -ceq $Expected) { return }
+        throw
+    }
+    throw 'Accepted a profile outside the desktop fixture'
+}
+foreach ($key in $variables.Keys) {
+    $invalid = $variables.Clone()
+    $invalid[$key] = 'other'
+    Test-ProfileRejection $profileInput $invalid 'Unexpected desktop profile'
+}
+foreach ($key in 'Login','Machine','Stage','Root','Roaming','Local') {
+    $invalid = $profileInput.Clone()
+    $invalid[$key] = 'other'
+    Test-ProfileRejection $invalid $variables 'Unexpected desktop profile'
+}
+foreach ($variable in 'CI','DESKTOP_VARIANT','Github_run_id','ACTIONS_CACHE_URL','RUNNER_TEMP','GH_TOKEN','SYSTEM_ACCESSTOKEN') {
+    $invalid = $profileInput.Clone()
+    $invalid.Names += $variable
+    Test-ProfileRejection $invalid $variables 'Unexpected CI environment'
+}
+Write-Host 'Profile controls passed (1 accepted, 20 rejected)'
 
 $value = New-DesktopSecret
 try {
@@ -48,7 +92,11 @@ Write-Host 'User fixture controls passed (2 accepted, 22 rejected)'
 
 # Windows PowerShell can return a process attached by ID. Its exit status
 # becomes unavailable if the first handle is requested after the process exits.
-function Test-DesktopProbe($HandleValue, $Result, [string] $Failure) {
+function Test-DesktopProbe(
+    $HandleValue, $Result, [string] $Failure,
+    [string] $Transcript = "Standard desktop session=21 phase=probe`r`n",
+    [string] $Diagnostic = '', [switch] $HoldOpen
+) {
     $stageDir = $PSScriptRoot
     $Variant = 'portable'
     $session = 21
@@ -59,28 +107,46 @@ function Test-DesktopProbe($HandleValue, $Result, [string] $Failure) {
         Result = $Result
         Pinned = $false
         Finished = $false
+        Disposed = $false
+        StandardInput = [IO.StringWriter]::new()
+        StandardOutput = [IO.StringReader]::new($Transcript)
+        StandardError = [IO.StringReader]::new($Diagnostic)
+    }
+    if ($HoldOpen) {
+        $child.StandardOutput = [PSCustomObject]@{}
+        $child.StandardOutput | Add-Member ScriptMethod Dispose {}
+        $child.StandardOutput | Add-Member ScriptMethod ReadBlockAsync {
+            return [Threading.Tasks.TaskCompletionSource[int]]::new().Task
+        }
+        $deadline = -29.8
     }
     $child | Add-Member ScriptProperty Handle {
         if (-not $this.Finished) { $this.Pinned = $true }
         $this.Value
     }
     $child | Add-Member ScriptMethod WaitForExit {
+        if ($args.Count -ne 1 -or $args[0] -le 0) { throw 'Unbounded observer wait' }
         $this.Finished = $true
-        if ($args.Count -eq 1) { return $true }
+        return $true
     }
     $child | Add-Member ScriptProperty ExitCode {
         if ($this.Finished -and $this.Pinned) { return $this.Result }
         return $null
     }
-    function Start-Process { return $child }
-    function Get-Content { return 'Standard desktop session=21 phase=probe' }
+    $child | Add-Member ScriptMethod Dispose { $this.Disposed = $true }
+    function Start-Process { throw 'Unexpected launch in a fixture test' }
+    function Start-DesktopObserver { return $child }
     try {
         Invoke-DesktopUser probe ([PSCredential]::Empty) $account 6>$null
     } catch {
-        if ($Failure -and $_.Exception.Message.StartsWith($Failure)) { return }
+        if ($Failure -and $_.Exception.Message -ceq $Failure) { return }
         throw
+    } finally {
+        if (-not $child.Disposed) { throw 'Observer was not disposed' }
     }
     if ($Failure -or -not $child.Pinned -or -not $child.Finished) { throw 'Unexpected observer acceptance' }
+    try { $child.StandardInput.Write('x') } catch { return }
+    throw 'Observer stdin remained open'
 }
 $valid = [IntPtr]::new(42)
 Test-DesktopProbe $valid 0 ''
@@ -89,5 +155,17 @@ Test-DesktopProbe ([IntPtr]::Zero) 0 'Desktop observer handle unavailable'
 Test-DesktopProbe ([IntPtr]::new(-1)) 0 'Desktop observer handle unavailable'
 Test-DesktopProbe $valid $null 'Desktop observer exit code unavailable'
 Test-DesktopProbe $valid '0' 'Desktop observer exit code unavailable'
-Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 '
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed'
 Write-Host 'Observer lifetime controls passed (1 accepted, 6 rejected)'
+Test-DesktopProbe $valid 0 '' "Standard desktop session=21 phase=probe`n"
+Test-DesktopProbe $valid 0 'Desktop observer timed out' -HoldOpen
+Test-DesktopProbe $valid 0 'Desktop observer output exceeded limit' ('X' * 4097)
+Test-DesktopProbe $valid 0 'Desktop observer output exceeded limit' -Diagnostic ('X' * 1025)
+Test-DesktopProbe $valid 0 'Unexpected desktop observer diagnostics' -Diagnostic 'private'
+Test-DesktopProbe $valid 0 'Missing standard desktop control' 'Standard desktop session=22 phase=probe'
+Test-DesktopProbe $valid 0 'Unexpected probe output' "Standard desktop session=21 phase=probe`r`n`r`n"
+Test-DesktopProbe $valid (-65536) 'Standard desktop probe failed code=-65536 unattributed' '' 'private'
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 desktop' 'Rejected phase=desktop'
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=private'
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' "Rejected phase=desktop`n::error::private"
+Write-Host 'Observer stream controls passed (1 accepted, 10 rejected)'

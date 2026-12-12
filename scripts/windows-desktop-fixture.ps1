@@ -42,33 +42,73 @@ function Remove-DesktopFixture($Account) {
     Write-Host 'Disposable user and profile removed'
 }
 
-function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredential] $Credential, $Account) {
-    $sid = $Account.SID.Value
-    $output = Join-Path $stageDir "$Phase.log"
-    $shell = Join-Path $PSHOME 'powershell.exe'
-    $argsLine = '-NoProfile -NonInteractive -File "{0}\windows-desktop-user.ps1" -Phase {1} -Variant {2} -ExpectedSid {3} -ExpectedSession {4}' -f $stageDir, $Phase, $Variant, $sid, $session
-    $options = @{
-        FilePath = $shell
-        ArgumentList = $argsLine
-        WorkingDirectory = $stageDir
-        RedirectStandardOutput = $output
-        RedirectStandardError = "$stageDir\$Phase.err"
-        Credential = $Credential
-        LoadUserProfile = $true
-        UseNewEnvironment = $true
-        PassThru = $true
+function Start-DesktopObserver($Phase, [PSCredential] $Credential, $Account) {
+    if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or
+        $PSVersionTable.PSVersion.Minor -ne 1 -or -not [Environment]::Is64BitProcess -or
+        $Account.Name -cnotmatch '^YLTest[0-9a-f]{12}$' -or $stageDir -ne "$env:SystemDrive\Program Files\$($Account.Name)" -or
+        [Environment]::MachineName -ne $env:COMPUTERNAME -or
+        $Account.SID.Value -notmatch '^S-1-5-21-[0-9-]+$' -or
+        $Credential.UserName -cne "$env:COMPUTERNAME\$($Account.Name)") {
+        throw 'Local Windows PowerShell profile required'
     }
-    $observer = Start-Process @options
-    # Windows PowerShell attaches by PID when alternate credentials are used.
-    # Retain the process handle before waiting so ExitCode remains available.
+    # With alternate credentials .NET Framework passes a null environment to
+    # CreateProcessWithLogonW until the environment dictionary is accessed.
+    # Leave it untouched so Windows builds the disposable user's environment.
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = Join-Path $PSHOME 'powershell.exe'
+    $info.Arguments = '-NoProfile -NonInteractive -File "{0}\windows-desktop-user.ps1" -Phase {1} -Variant {2} -ExpectedSid {3} -ExpectedSession {4}' -f $stageDir, $Phase, $Variant, $Account.SID.Value, $session
+    $info.WorkingDirectory = $stageDir
+    $info.UseShellExecute = $false
+    $info.UserName = $Account.Name
+    $info.Domain = $env:COMPUTERNAME
+    $info.Password = $Credential.Password
+    $info.LoadUserProfile = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    return [Diagnostics.Process]::Start($info)
+}
+
+function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredential] $Credential, $Account) {
+    $time = [Diagnostics.Stopwatch]::StartNew()
+    $observer = Start-DesktopObserver $Phase $Credential $Account
+    try {
+        Read-DesktopObservation $observer $Phase $Account.SID.Value $time
+    } finally {
+        try { $observer.StandardOutput.Dispose() } finally {
+            try { $observer.StandardError.Dispose() } finally {
+                try { $observer.StandardInput.Dispose() } finally { $observer.Dispose() }
+            }
+        }
+    }
+}
+
+function Read-DesktopObservation($observer, $Phase, $sid, $time) {
     $handle = $observer.Handle
     if ($handle -isnot [IntPtr] -or $handle -eq [IntPtr]::Zero -or $handle -eq [IntPtr]::new(-1)) {
         throw 'Desktop observer handle unavailable'
     }
-    $time = [Diagnostics.Stopwatch]::StartNew()
+    $observer.StandardInput.Close()
+    $output = [char[]]::new(4097)
+    $errors = [char[]]::new(1025)
+    $stdout = $observer.StandardOutput.ReadBlockAsync($output, 0, $output.Length)
+    $stderr = $observer.StandardError.ReadBlockAsync($errors, 0, $errors.Length)
     $observed = $null
-    while (-not $observer.WaitForExit(200)) {
+    while ($true) {
+        $exited = $observer.WaitForExit(200)
         if ($time.Elapsed.TotalSeconds -gt $deadline + 30) { throw 'Desktop observer timed out' }
+        foreach ($read in $stdout, $stderr) {
+            if ($read.IsFaulted -or $read.IsCanceled) { throw 'Desktop observer stream failed' }
+        }
+        if (($stdout.IsCompleted -and $stdout.Result -ge $output.Length) -or
+            ($stderr.IsCompleted -and $stderr.Result -ge $errors.Length)) {
+            throw 'Desktop observer output exceeded limit'
+        }
+        if ($exited) {
+            if ($stdout.IsCompleted -and $stderr.IsCompleted) { break }
+            Start-Sleep -Milliseconds 25
+            continue
+        }
         if ($Phase -ne 'observe' -or $null -ne $observed) { continue }
         $active = @(Get-Process -Name yuelink -ErrorAction SilentlyContinue)
         if (-not $active.Count) { continue }
@@ -82,15 +122,18 @@ function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredenti
         Write-Host "Application medium integrity and non-elevated pid=$observed"
         Assert-ProgramIsolation
     }
-    $observer.WaitForExit()
-    if ($time.Elapsed.TotalSeconds -gt $deadline + 30) { throw 'Desktop observer timed out' }
-    $lines = @(Get-Content -LiteralPath $output)
+    $text = [string]::new($output, 0, $stdout.Result) -creplace '\r?\n\z', ''
+    $lines = @($text -split '\r?\n')
     $code = $observer.ExitCode
     if ($code -isnot [int]) { throw 'Desktop observer exit code unavailable' }
     if ($code -ne 0) {
-        $reason = @($lines | Where-Object { $_ -cmatch '^Rejected phase=[a-z]{1,20}$' }) -join ','
+        $reason = 'unattributed'
+        if ($lines[-1] -cmatch '\ARejected phase=(identity|environment|integrity|desktop|settings|launch|frames|close)\z') {
+            $reason = $Matches[1]
+        }
         throw "Standard desktop $Phase failed code=$code $reason"
     }
+    if ($stderr.Result -gt 0) { throw 'Unexpected desktop observer diagnostics' }
     $expected = "Standard desktop session=$session phase=$Phase"
     if (-not $lines.Count -or $lines[0] -cne $expected) { throw 'Missing standard desktop control' }
     Write-Host $expected

@@ -18,18 +18,32 @@ try {
         throw 'Standard fixture identity required'
     }
     $stage = 'environment'
-    if (@(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ACTIONS_|GITHUB_|RUNNER_|GH_TOKEN|SYSTEM_ACCESSTOKEN)' }).Count) {
-        throw 'Unexpected CI environment'
-    }
-    $name = $identity.Name.Split('\')[-1]
+    . "$PSScriptRoot\windows-desktop-profile.ps1"
     $profileRoot = [Environment]::GetFolderPath('UserProfile')
     $data = [Environment]::GetFolderPath('ApplicationData')
-    if ($PSScriptRoot -ne "$env:SystemDrive\Program Files\$name" -or
-        $name -notmatch '^YLTest[0-9a-f]{12}$' -or $profileRoot -ne "$env:SystemDrive\Users\$name" -or
-        $data -ne "$profileRoot\AppData\Roaming") { throw 'A fresh local Windows profile is required' }
+    $localData = [Environment]::GetFolderPath('LocalApplicationData')
+    $profileCheck = @{
+        Login = $identity.Name
+        Machine = [Environment]::MachineName
+        Stage = $PSScriptRoot
+        Root = $profileRoot
+        Roaming = $data
+        Local = $localData
+        Names = @(Get-ChildItem Env: -Name)
+        Variables = @{
+            Computer = $env:COMPUTERNAME
+            Domain = $env:USERDOMAIN
+            Drive = $env:SystemDrive
+            User = $env:USERNAME
+            Profile = $env:USERPROFILE
+            Roaming = $env:APPDATA
+            Local = $env:LOCALAPPDATA
+        }
+    }
+    Assert-DesktopProfile @profileCheck
     $profileDir = Join-Path $data 'com.yueto\YueLink'
     if (Test-Path -LiteralPath $profileDir) { throw 'Existing app settings' }
-    $env:TEMP = $env:TMP = Join-Path $profileRoot 'AppData\Local\Temp'
+    $env:TEMP = $env:TMP = Join-Path $localData 'Temp'
     $null = [IO.Directory]::CreateDirectory($env:TEMP)
     $stage = 'integrity'
     Add-Type -Path "$PSScriptRoot\WindowsDesktop.cs" -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
