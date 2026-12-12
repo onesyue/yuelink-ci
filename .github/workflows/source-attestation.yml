@@ -562,6 +562,8 @@ jobs:
       - run: flutter pub get --enforce-lockfile
       - run: dart run slang
       - run: dart run tool/windows_durability_probe.dart
+      - name: Exercise the Windows privilege fallback
+        run: flutter test --no-pub --run-skipped --reporter expanded --plain-name "falls back to net session on Windows when helper not installed" test/services/desktop_tun_diagnostics_test.dart
 
       - name: Verify real Windows port reclamation checks
         shell: bash

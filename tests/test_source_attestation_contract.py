@@ -314,6 +314,13 @@ def windows_runtime_issues(workflow: str) -> list[str]:
         issues.append("Windows native runtime must be unconditional and fatal")
     steps = re.split(r"(?m)^      - ", body)
     required = {
+        "Exercise the Windows privilege fallback": [
+            (
+                "        run: flutter test --no-pub --run-skipped --reporter expanded "
+                '--plain-name "falls back to net session on Windows when helper not installed" '
+                "test/services/desktop_tun_diagnostics_test.dart"
+            ),
+        ],
         "Verify real Windows port reclamation checks": [
             "        run: python3 scripts/ci/test_core_package_runtime.py -v",
         ],
@@ -639,6 +646,7 @@ class SourceAttestationContractTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 self.assertTrue(windows_runtime_issues(self.workflow.replace(step, replacement)))
         for command in (
+            "flutter test --no-pub --run-skipped --reporter expanded",
             "python3 scripts/ci/test_core_package_runtime.py -v",
             "dart setup.dart build -p windows -a amd64",
             "python3 scripts/performance/core_package_probe.py",
@@ -646,6 +654,9 @@ class SourceAttestationContractTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertTrue(windows_runtime_issues(self.workflow.replace(command, "# " + command)))
         self.assertTrue(windows_runtime_issues(self.workflow.replace("--require-leases", "")))
+        for option in ("--run-skipped", "--plain-name", "test/services/desktop_tun_diagnostics_test.dart"):
+            with self.subTest(option=option):
+                self.assertTrue(windows_runtime_issues(self.workflow.replace(option, "")))
 
     def test_each_release_enforcement_is_mutation_sensitive(self) -> None:
         for marker in RELEASE_MARKERS:
