@@ -142,6 +142,25 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertNotIn("Start-Process -FilePath $exe", controller + fixture)
         self.assertIn("$status -ne 'NotSigned'", controller)
 
+    def test_disposable_profile_cleanup_needs_two_absent_reads(self):
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        cleanup = fixture.split("function Remove-DesktopFixture", 1)[1].split(
+            "function Set-DesktopEnvironment", 1
+        )[0]
+        self.assertIn("Wait-DesktopProfileRemoval $Account", cleanup)
+        self.assertIn("$absent -ge 2", cleanup)
+        self.assertIn("$poll -lt 90", cleanup)
+        self.assertIn("$rows[0].Loaded -isnot [bool]", cleanup)
+        self.assertIn("[IO.FileAttributes]::ReparsePoint", cleanup)
+        self.assertEqual(cleanup.count("Remove-CimInstance -InputObject"), 1)
+        self.assertNotRegex(
+            cleanup, r"(?i)Remove-Item|Directory\]::Delete|takeown|icacls"
+        )
+        controls = (ROOT / "tests/windows_desktop_fixture.ps1").read_text()
+        self.assertIn(
+            "Profile cleanup controls passed (3 accepted, 14 rejected)", controls
+        )
+
     def test_standard_observer_gets_the_local_profile_without_a_runner_environment(
         self,
     ):

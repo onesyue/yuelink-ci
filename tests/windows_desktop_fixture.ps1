@@ -142,6 +142,74 @@ function Test-RegistrationLookup([string] $Case) {
 foreach ($caseName in 'ok','registration','path','link','file') { Test-RegistrationLookup $caseName }
 Write-Host 'Lookup controls passed (1 accepted, 4 rejected)'
 
+# Mock the profile provider, its filesystem view and the wait. No account
+# or real profile is created, changed or removed in these controls.
+function Test-ProfileCleanup([string] $Case, [string] $Expected, [int] $Requests) {
+    $account = @{ Name=$variables.User; SID=@{ Value=$sid } }
+    $fixtureSid = $entry.SID
+    $trace = @{ query=0; removed=0; pauses=0 }
+    function Get-CimInstance($ClassName, $Filter, $ErrorAction) {
+        if ($Filter -ne "SID='$fixtureSid'" -or $ClassName -ne 'Win32_UserProfile' -or
+            $ErrorAction -ne 'Stop') { throw 'Invalid cleanup lookup' }
+        $trace.query++
+        if ($Case -eq 'query') { throw 'Provider failed' }
+        if ($Case -eq 'absent' -or ($trace.removed -and $Case -ne 'record')) { return }
+        $row = $entry.Clone()
+        $row.Loaded = $Case -eq 'loaded' -or ($Case -eq 'delayed' -and $trace.query -le 3)
+        if ($Case -eq 'special') { $row.Special = $true }
+        if ($Case -eq 'foreign') { $row.SID = 'S-1-5-18' }
+        if ($Case -eq 'moved') { $row.LocalPath = 'C:\Users\other' }
+        if ($Case -eq 'invalid') { $row.Loaded = $null }
+        if ($Case -eq 'duplicate') { return $row,$row }
+        return $row
+    }
+    function Test-Path($LiteralPath, $ErrorAction) {
+        if ($LiteralPath -ne $entry.LocalPath -or $ErrorAction -ne 'Stop') { throw 'Invalid path check' }
+        if ($Case -eq 'denied') { throw 'Path unavailable' }
+        if ($Case -eq 'absent') { return $false }
+        if ($Case -eq 'directory') { return $true }
+        if ($Case -eq 'delayed') { return $trace.query -le 17 }
+        if ($Case -eq 'reappeared' -and $trace.removed) { return $trace.query -gt $trace.removed + 1 }
+        return -not $trace.removed
+    }
+    function Get-Item($LiteralPath, [switch] $Force, $ErrorAction) {
+        if ($LiteralPath -ne $entry.LocalPath -or -not $Force -or
+            $ErrorAction -ne 'Stop') { throw 'Invalid root lookup' }
+        $flags = if ($Case -eq 'link') { [IO.FileAttributes]::ReparsePoint } else { 0 }
+        return @{ PSIsContainer=($Case -ne 'file'); Attributes=$flags }
+    }
+    function Remove-CimInstance($InputObject, $ErrorAction) {
+        if ($InputObject.Loaded -or $InputObject.Special -or $InputObject.SID -ne $fixtureSid -or
+            $InputObject.LocalPath -ne $entry.LocalPath -or $ErrorAction -ne 'Stop' -or
+            $trace.removed -or $trace.query -lt 4) { throw 'Unverified removal' }
+        $trace.removed = $trace.query
+        if ($Case -eq 'removal') { throw 'Removal failed' }
+    }
+    function Start-Sleep($Milliseconds) {
+        $trace.pauses++
+        if ($Milliseconds -ne 500 -or $trace.pauses -gt 90) { throw 'Invalid cleanup wait' }
+    }
+    $outcome = 'pass'
+    try { Wait-DesktopProfileRemoval $account } catch { $outcome = $_.Exception.Message }
+    if ($outcome -cne $Expected -or [int][bool]$trace.removed -ne $Requests -or
+        ($Expected -eq 'pass' -and $trace.query -lt 2)) { throw "Unexpected cleanup result for $Case" }
+}
+Test-ProfileCleanup 'absent' 'pass' 0
+Test-ProfileCleanup 'direct' 'pass' 1
+Test-ProfileCleanup 'delayed' 'pass' 1
+foreach ($item in 'foreign','moved','special','duplicate','invalid') {
+    Test-ProfileCleanup $item 'Unexpected profile identity' 0
+}
+foreach ($item in 'file','link') { Test-ProfileCleanup $item 'Unexpected profile root' 0 }
+Test-ProfileCleanup 'loaded' 'Desktop profile cleanup timed out state=loaded' 0
+Test-ProfileCleanup 'record' 'Desktop profile cleanup timed out state=registered' 1
+Test-ProfileCleanup 'directory' 'Desktop profile cleanup timed out state=directory' 1
+Test-ProfileCleanup 'reappeared' 'Desktop profile cleanup timed out state=directory' 1
+Test-ProfileCleanup 'query' 'Provider failed' 0
+Test-ProfileCleanup 'denied' 'Path unavailable' 0
+Test-ProfileCleanup 'removal' 'Removal failed' 1
+Write-Host 'Profile cleanup controls passed (3 accepted, 14 rejected)'
+
 $value = New-DesktopSecret
 try {
     if ($value -isnot [Security.SecureString] -or $value.Length -ne 48 -or -not $value.IsReadOnly()) {

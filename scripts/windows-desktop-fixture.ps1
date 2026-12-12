@@ -24,22 +24,65 @@ function Remove-DesktopFixture($Account) {
         (Get-LocalUser -SID $sid).Name -ne $Account.Name) { throw 'Test user identity changed' }
     Remove-LocalUser -SID $sid
     if (@(Get-LocalUser | Where-Object { $_.SID -eq $sid }).Count) { throw 'Test user still exists' }
+    Wait-DesktopProfileRemoval $Account
+    if (@(Get-LocalUser | Where-Object { $_.SID -eq $sid -or $_.Name -eq $Account.Name }).Count) {
+        throw 'Test user reappeared'
+    }
+    Write-Host 'Disposable user and profile removed'
+}
+
+function Wait-DesktopProfileRemoval($Account) {
+    $sid = $Account.SID
     $query = "SID='$($sid.Value)'"
+    $path = "C:\Users\$($Account.Name)"
     $expiry = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $rows = @(Get-CimInstance Win32_UserProfile -Filter $query)
-        if ($rows.Count -eq 0) { break }
-        if ($rows.Count -ne 1 -or $rows[0].SID -ne $sid.Value -or $rows[0].Special -or
-            $rows[0].LocalPath -ne "$env:SystemDrive\Users\$($Account.Name)") { throw 'Unexpected profile identity' }
-        if (-not $rows[0].Loaded) {
-            Remove-CimInstance -InputObject $rows[0]
-            break
+    $requested = $false
+    $quiet = 0
+    $absent = 0
+    $state = 'pending'
+    # Windows may release the profile registration and the directory at
+    # different times. Submit at most one deletion to the profile provider.
+    for ($poll = 0; $poll -lt 90 -and $expiry.Elapsed.TotalSeconds -lt 45; $poll++) {
+        $rows = @(Get-CimInstance Win32_UserProfile -Filter $query -ErrorAction Stop)
+        $exists = Test-Path -LiteralPath $path -ErrorAction Stop
+        if ($rows.Count -eq 0) {
+            $quiet = 0
+            if ($exists) {
+                $absent = 0
+                $state = 'directory'
+            } else {
+                $state = 'confirming'
+                $absent++
+                if ($absent -ge 2) { return }
+            }
+        } else {
+            $absent = 0
+            if ($rows.Count -ne 1 -or $rows[0].SID -ne $sid.Value -or
+                $rows[0].Special -ne $false -or $rows[0].LocalPath -ne $path -or
+                $rows[0].Loaded -isnot [bool]) { throw 'Unexpected profile identity' }
+            $state = 'registered'
+            if ($rows[0].Loaded) {
+                $quiet = 0
+                $state = 'loaded'
+            } elseif (-not $requested -and $exists) {
+                # Let handles drain after the observer exits. Check the root
+                # again just before asking Windows to remove this exact SID.
+                $quiet++
+                if ($quiet -ge 8) {
+                    $folder = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+                    if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw 'Unexpected profile root'
+                    }
+                    Remove-CimInstance -InputObject $rows[0] -ErrorAction Stop
+                    $requested = $true
+                }
+            } else {
+                $quiet = 0
+            }
         }
         Start-Sleep -Milliseconds 500
-    } while ($expiry.Elapsed.TotalSeconds -lt 15)
-    if (@(Get-CimInstance Win32_UserProfile -Filter $query).Count -or
-        (Test-Path -LiteralPath "$env:SystemDrive\Users\$($Account.Name)")) { throw 'Test profile still exists' }
-    Write-Host 'Disposable user and profile removed'
+    }
+    throw "Desktop profile cleanup timed out state=$state"
 }
 
 # A machine-generated logon environment can still include runner markers.
