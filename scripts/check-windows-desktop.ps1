@@ -146,6 +146,8 @@ try {
     }
     $credential = [PSCredential]::new("$env:COMPUTERNAME\$name", $secret)
     Invoke-DesktopUser probe $credential $account
+    Confirm-DesktopRegistration $account
+    Write-Host 'Disposable profile registration verified'
     Assert-NoApplication
     Assert-ProgramIsolation
     if ($Variant -eq 'setup') {

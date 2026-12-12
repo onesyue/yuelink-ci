@@ -42,6 +42,69 @@ function Remove-DesktopFixture($Account) {
     Write-Host 'Disposable user and profile removed'
 }
 
+# A machine-generated logon environment can still include runner markers.
+# Build an explicit block on a fresh start object for each disposable logon.
+function Set-DesktopEnvironment(
+    [Diagnostics.ProcessStartInfo] $Info, [string] $Name, [string] $Machine, [string] $System
+) {
+    $block = $Info.EnvironmentVariables
+    $block.Clear()
+    if ($Name -cnotmatch '\AYLTest[0-9a-f]{12}\z' -or $Machine -notmatch '\A[a-z0-9-]{1,15}\z' -or
+        $System -ne 'C:\Windows\System32') { throw 'Invalid desktop environment source' }
+    $userRoot = "C:\Users\$Name"
+    $local = "$userRoot\AppData\Local"
+    $shell = 'C:\Windows\System32\WindowsPowerShell\v1.0'
+    $fields = @{
+        SystemRoot = 'C:\Windows'
+        windir = 'C:\Windows'
+        SystemDrive = 'C:'
+        ComSpec = 'C:\Windows\System32\cmd.exe'
+        OS = 'Windows_NT'
+        PROCESSOR_ARCHITECTURE = 'AMD64'
+        USERDOMAIN = $Machine
+        COMPUTERNAME = $Machine
+        USERNAME = $Name
+        USERPROFILE = $userRoot
+        HOMEDRIVE = 'C:'
+        HOMEPATH = "\Users\$Name"
+        APPDATA = "$userRoot\AppData\Roaming"
+        LOCALAPPDATA = $local
+        TEMP = "$local\Temp"
+        TMP = "$local\Temp"
+        Path = "C:\Windows\System32;C:\Windows;$shell"
+        ProgramData = 'C:\ProgramData'
+        ProgramFiles = 'C:\Program Files'
+        PSModulePath = "$shell\Modules"
+    }
+    foreach ($key in $fields.Keys) { $block.Add($key, $fields[$key]) }
+    if ($block.Count -ne $fields.Count) { throw 'Unexpected desktop environment size' }
+    foreach ($key in $fields.Keys) {
+        if ($block[$key] -cne $fields[$key]) { throw 'Unexpected desktop environment value' }
+    }
+}
+
+# Check Windows' registration independently of the supplied environment.
+function Assert-DesktopRegistration([object[]] $Rows, [string] $Sid, [string] $Name) {
+    if ($Rows.Count -ne 1 -or $Rows[0].SID -ne $Sid -or $Rows[0].Special -ne $false -or
+        $Rows[0].Status -ne 0 -or $Rows[0].LocalPath -ne "C:\Users\$Name") {
+        throw 'Unexpected registered desktop profile'
+    }
+}
+
+# Raw provider errors may contain a SID or profile path.
+function Confirm-DesktopRegistration($Account) {
+    try {
+        $profiles = @(Get-CimInstance Win32_UserProfile -Filter "SID='$($Account.SID.Value)'" -ErrorAction Stop)
+        Assert-DesktopRegistration $profiles $Account.SID.Value $Account.Name
+        $folder = Get-Item -LiteralPath $profiles[0].LocalPath -Force -ErrorAction Stop
+        if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected desktop profile directory'
+        }
+    } catch {
+        throw 'Desktop profile validation failed'
+    }
+}
+
 function Start-DesktopObserver($Phase, [PSCredential] $Credential, $Account) {
     if ($PSVersionTable.PSEdition -cne 'Desktop' -or $PSVersionTable.PSVersion.Major -ne 5 -or
         $PSVersionTable.PSVersion.Minor -ne 1 -or -not [Environment]::Is64BitProcess -or
@@ -51,9 +114,6 @@ function Start-DesktopObserver($Phase, [PSCredential] $Credential, $Account) {
         $Credential.UserName -cne "$env:COMPUTERNAME\$($Account.Name)") {
         throw 'Local Windows PowerShell profile required'
     }
-    # With alternate credentials .NET Framework passes a null environment to
-    # CreateProcessWithLogonW until the environment dictionary is accessed.
-    # Leave it untouched so Windows builds the disposable user's environment.
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = Join-Path $PSHOME 'powershell.exe'
     $info.Arguments = '-NoProfile -NonInteractive -File "{0}\windows-desktop-user.ps1" -Phase {1} -Variant {2} -ExpectedSid {3} -ExpectedSession {4}' -f $stageDir, $Phase, $Variant, $Account.SID.Value, $session
@@ -66,6 +126,7 @@ function Start-DesktopObserver($Phase, [PSCredential] $Credential, $Account) {
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    Set-DesktopEnvironment $info $Account.Name ([Environment]::MachineName) ([Environment]::SystemDirectory)
     return [Diagnostics.Process]::Start($info)
 }
 

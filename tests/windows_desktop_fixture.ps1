@@ -58,6 +58,90 @@ foreach ($variable in 'CI','DESKTOP_VARIANT','Github_run_id','ACTIONS_CACHE_URL'
 }
 Write-Host 'Profile controls passed (1 accepted, 20 rejected)'
 
+# Use the real dictionary and seed unrelated values as well as known markers.
+# Never copy it to output, even on rejection.
+$startInfo = [Diagnostics.ProcessStartInfo]::new()
+foreach ($key in 'CI','GITHUB_ACTIONS','RUNNER_TEMP','GH_TOKEN','SYSTEM_ACCESSTOKEN','unknown','PATH','USERPROFILE') {
+    $startInfo.EnvironmentVariables[$key] = 'inherited'
+}
+Set-DesktopEnvironment $startInfo $variables.User 'HOST' 'C:\Windows\System32'
+$block = $startInfo.EnvironmentVariables
+$keys = @(
+    'SystemRoot','windir','SystemDrive','ComSpec','OS','PROCESSOR_ARCHITECTURE',
+    'USERDOMAIN','COMPUTERNAME','USERNAME','USERPROFILE','HOMEDRIVE','HOMEPATH',
+    'APPDATA','LOCALAPPDATA','TEMP','TMP','Path','ProgramData','ProgramFiles','PSModulePath'
+)
+if ($block.Count -ne $keys.Count -or $block['USERNAME'] -cne $variables.User -or
+    $block['USERPROFILE'] -cne $profileInput.Root -or $block['APPDATA'] -cne $profileInput.Roaming -or
+    $block['LOCALAPPDATA'] -cne $profileInput.Local -or $block['TEMP'] -cne "$($profileInput.Local)\Temp" -or
+    $block['TMP'] -cne $block['TEMP'] -or $block['ComSpec'] -cne 'C:\Windows\System32\cmd.exe' -or
+    $block['Path'] -cne 'C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0' -or
+    $block['PSModulePath'] -cne 'C:\Windows\System32\WindowsPowerShell\v1.0\Modules') {
+    throw 'Unexpected environment block'
+}
+foreach ($key in $keys) {
+    if (-not $block[$key] -or $block[$key] -eq 'inherited') { throw 'Incorrect environment field' }
+}
+function Test-EnvironmentRejection($Name, $Machine, $Directory) {
+    try { Set-DesktopEnvironment $startInfo $Name $Machine $Directory } catch {
+        if ($_.Exception.Message -ceq 'Invalid desktop environment source') { return }
+        throw
+    }
+    throw 'Accepted invalid desktop environment source'
+}
+Test-EnvironmentRejection 'runneradmin' 'HOST' 'C:\Windows\System32'
+Test-EnvironmentRejection $variables.User 'HOST;PATH' 'C:\Windows\System32'
+Test-EnvironmentRejection $variables.User 'HOST' 'C:\Other\System32'
+Write-Host 'Environment controls passed (20 fields, 3 rejected)'
+
+$sid = 'S-1-5-21-123-456-789-1010'
+$entry = @{ SID=$sid; LocalPath=$profileInput.Root; Special=$false; Status=0 }
+Assert-DesktopRegistration @($entry) $sid $variables.User
+function Test-RegistrationRejection([object[]] $Rows) {
+    try { Assert-DesktopRegistration $Rows $sid $variables.User } catch {
+        if ($_.Exception.Message -ceq 'Unexpected registered desktop profile') { return }
+        throw
+    }
+    throw 'Accepted invalid desktop registration'
+}
+Test-RegistrationRejection @()
+Test-RegistrationRejection @($entry,$entry)
+foreach ($change in @(
+    @{ SID='S-1-5-18' }, @{ LocalPath='C:\Users\other' }, @{ Special=$true },
+    @{ Status=1 }, @{ Status=8 }, @{ Status=$null }
+)) {
+    $row = $entry.Clone()
+    foreach ($key in $change.Keys) { $row[$key] = $change[$key] }
+    Test-RegistrationRejection @($row)
+}
+Write-Host 'Registration controls passed (1 accepted, 8 rejected)'
+
+function Test-RegistrationLookup([string] $Case) {
+    $fixtureAccount = @{ Name=$variables.User; SID=@{ Value=$sid } }
+    function Get-CimInstance($ClassName, $Filter, $ErrorAction) {
+        if ($Case -eq 'registration') { throw "Rejected SID $sid" }
+        if ($Filter -ne "SID='$sid'" -or $ClassName -ne 'Win32_UserProfile' -or
+            $ErrorAction -ne 'Stop') { throw 'Invalid profile query' }
+        return $entry
+    }
+    function Get-Item($LiteralPath, [switch] $Force, $ErrorAction) {
+        if ($Case -eq 'path') { throw "Missing $LiteralPath" }
+        if ($LiteralPath -ne $entry.LocalPath -or -not $Force -or
+            $ErrorAction -ne 'Stop') { throw 'Invalid directory query' }
+        $flags = if ($Case -eq 'link') { [IO.FileAttributes]::ReparsePoint } else { 0 }
+        return @{ PSIsContainer=($Case -ne 'file'); Attributes=$flags }
+    }
+    $messages = @()
+    try { Confirm-DesktopRegistration $fixtureAccount *>&1 | ForEach-Object { $messages += $_ } } catch {
+        if ($Case -ne 'ok' -and -not $messages.Count -and
+            $_.Exception.Message -ceq 'Desktop profile validation failed') { return }
+        throw 'Profile lookup diagnostic was not closed'
+    }
+    if ($Case -ne 'ok' -or $messages.Count) { throw 'Unexpected profile lookup output' }
+}
+foreach ($caseName in 'ok','registration','path','link','file') { Test-RegistrationLookup $caseName }
+Write-Host 'Lookup controls passed (1 accepted, 4 rejected)'
+
 $value = New-DesktopSecret
 try {
     if ($value -isnot [Security.SecureString] -or $value.Length -ne 48 -or -not $value.IsReadOnly()) {

@@ -175,7 +175,7 @@ class WindowsPackageTests(unittest.TestCase):
             self.assertIn(guard, fixture)
         self.assertNotRegex(
             fixture,
-            r"(?i)\.Environment(?:Variables)?\b|UseNewEnvironment|"
+            r"(?i)\.Environment\b|UseNewEnvironment|"
             r"PasswordInClearText|GetNetworkCredential|ExecutionPolicy|ReadToEnd|"
             r"\.WaitForExit\(\)|Get-Content",
         )
@@ -194,6 +194,39 @@ class WindowsPackageTests(unittest.TestCase):
             self.assertLess(
                 worker.index(key), worker.index("[WindowsDesktop]::ProveDesktop()")
             )
+
+    def test_clean_observer_environment_and_independent_profile_registration(self):
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        self.assertEqual(fixture.lower().count(".environmentvariables"), 1)
+        clean = fixture.split("function Set-DesktopEnvironment(", 1)[1].split("\n}", 1)[
+            0
+        ]
+        self.assertIn("$block = $Info.EnvironmentVariables\n    $block.Clear()", clean)
+        self.assertNotRegex(clean, r"(?i)\$env:|GetEnvironmentVariable|Get-ChildItem")
+        self.assertLess(clean.index("$block.Clear()"), clean.index("$block.Add("))
+        self.assertIn("$block.Count -ne $fields.Count", clean)
+        self.assertIn("$block[$key] -cne $fields[$key]", clean)
+        self.assertIn(
+            "Set-DesktopEnvironment $info $Account.Name ([Environment]::MachineName) "
+            "([Environment]::SystemDirectory)\n    return [Diagnostics.Process]::Start($info)",
+            fixture,
+        )
+        check = controller.index("Confirm-DesktopRegistration $account")
+        self.assertLess(controller.index("Invoke-DesktopUser probe"), check)
+        self.assertLess(check, controller.index("Start-Process -FilePath $setup"))
+        self.assertLess(check, controller.index("Invoke-DesktopUser observe"))
+        verify = fixture.split("function Confirm-DesktopRegistration(", 1)[1].split(
+            "\n}", 1
+        )[0]
+        self.assertIn("Get-CimInstance Win32_UserProfile -Filter", verify)
+        self.assertIn("Assert-DesktopRegistration $profiles", verify)
+        self.assertIn("FileAttributes]::ReparsePoint", verify)
+        self.assertEqual(verify.count("-ErrorAction Stop"), 2)
+        self.assertIn(
+            "catch {\n        throw 'Desktop profile validation failed'", verify
+        )
+        self.assertNotRegex(verify, r"(?i)write-|out-file|\$_|\$error\b")
 
     def test_profile_diagnostics_are_closed_and_hide_environment_values(self):
         fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
