@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('probe','observe')][string] $Phase,
     [Parameter(Mandatory)][ValidateSet('portable','setup')][string] $Variant,
     [Parameter(Mandatory)][ValidatePattern('^S-1-5-21-[0-9-]+$')][string] $ExpectedSid,
-    [Parameter(Mandatory)][int] $ExpectedSession
+    [Parameter(Mandatory)][int] $ExpectedSession,
+    [Parameter(Mandatory)][ValidatePattern('\A[A-F0-9]{64}\z')][string] $ExpectedObserverHash
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -49,9 +50,18 @@ try {
     $stage = 'temporary'
     $env:TEMP = $env:TMP = Join-Path $localData 'Temp'
     $null = [IO.Directory]::CreateDirectory($env:TEMP)
+    $stage = 'observer-digest'
+    $observerPath = Join-Path $PSScriptRoot 'WindowsDesktop.dll'
+    Assert-ObserverDigest $observerPath $ExpectedObserverHash
+    $stage = 'observer-load'
+    Add-Type -LiteralPath $observerPath
+    $stage = 'observer-path'
+    if ([WindowsDesktop].Assembly.Location -ne $observerPath) { throw 'Unexpected observer location' }
     $stage = 'integrity'
-    Add-Type -Path "$PSScriptRoot\WindowsDesktop.cs" -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
-    [WindowsDesktop]::RequireStandard($self)
+    try { [WindowsDesktop]::RequireStandard($self) } catch {
+        Set-IntegrityFailure $_.Exception ([ref]$stage)
+        throw
+    }
     $stage = 'desktop'
     [WindowsDesktop]::ProveDesktop()
     Write-Output "Standard desktop session=$ExpectedSession phase=$Phase"

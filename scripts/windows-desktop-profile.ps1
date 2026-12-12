@@ -1,3 +1,22 @@
+function Assert-ObserverDigest([string] $File, [string] $Expected) {
+    $item = Get-Item -LiteralPath $File -Force -ErrorAction Stop
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $Expected -cnotmatch '\A[A-F0-9]{64}\z' -or
+        (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash -cne $Expected) {
+        throw 'Observer digest mismatch'
+    }
+}
+
+function Set-IntegrityFailure([Exception] $Exception, [ref] $Failure) {
+    $inner = $Exception.GetBaseException()
+    if ($inner -isnot [InvalidOperationException]) { return }
+    switch -CaseSensitive -Exact ($inner.Message) {
+        'Cannot read the test process privilege level' { $Failure.Value = 'token-read' }
+        'Elevated application context' { $Failure.Value = 'token-elevation' }
+        'A medium-integrity application context is required' { $Failure.Value = 'token-level' }
+    }
+}
+
 # Compare the token identity, Windows known folders and profile environment
 # before the observer writes settings. Never log an environment value.
 function Assert-DesktopProfile(

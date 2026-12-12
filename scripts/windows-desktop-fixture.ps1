@@ -116,7 +116,8 @@ function Start-DesktopObserver($Phase, [PSCredential] $Credential, $Account) {
     }
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = Join-Path $PSHOME 'powershell.exe'
-    $info.Arguments = '-NoProfile -NonInteractive -File "{0}\windows-desktop-user.ps1" -Phase {1} -Variant {2} -ExpectedSid {3} -ExpectedSession {4}' -f $stageDir, $Phase, $Variant, $Account.SID.Value, $session
+    if ($observerHash -cnotmatch '\A[A-F0-9]{64}\z') { throw 'Invalid observer binding' }
+    $info.Arguments = '-NoProfile -NonInteractive -File "{0}\windows-desktop-user.ps1" -Phase {1} -Variant {2} -ExpectedSid {3} -ExpectedSession {4} -ExpectedObserverHash {5}' -f $stageDir, $Phase, $Variant, $Account.SID.Value, $session, $observerHash
     $info.WorkingDirectory = $stageDir
     $info.UseShellExecute = $false
     $info.UserName = $Account.Name
@@ -189,7 +190,7 @@ function Read-DesktopObservation($observer, $Phase, $sid, $time) {
     if ($code -isnot [int]) { throw 'Desktop observer exit code unavailable' }
     if ($code -ne 0) {
         $reason = 'unattributed'
-        if ($lines[-1] -cmatch '\ARejected phase=(identity|profile-source|known-folders|environment|marker|domain|computer|user|login|drive|stage|root|profile|roaming|appdata|local|localdata|existing-settings|temporary|integrity|desktop|settings|launch|frames|close)\z') {
+        if ($lines[-1] -cmatch '\ARejected phase=(identity|profile-source|known-folders|environment|marker|domain|computer|user|login|drive|stage|root|profile|roaming|appdata|local|localdata|existing-settings|temporary|observer-digest|observer-load|observer-path|integrity|token-read|token-elevation|token-level|desktop|settings|launch|frames|close)\z') {
             $reason = $Matches[1]
         }
         throw "Standard desktop $Phase failed code=$code $reason"

@@ -270,3 +270,30 @@ foreach ($code in 'profile-source','known-folders','environment','marker','domai
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=profile-private'
 Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=profile private'
 Write-Host 'Profile status controls passed (18 fixed, 2 unattributed)'
+foreach ($code in 'observer-digest','observer-load','observer-path','token-read','token-elevation','token-level') {
+    Test-DesktopProbe $valid 1 "Standard desktop probe failed code=1 $code" "Rejected phase=$code"
+}
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 unattributed' 'Rejected phase=token-read-private'
+$library = [PSObject].Assembly.Location
+$expected = (Get-FileHash -LiteralPath $library -Algorithm SHA256).Hash
+Assert-ObserverDigest $library $expected
+foreach ($bad in ('0' * 64),$expected.Substring(1),($expected + '0')) {
+    try { Assert-ObserverDigest $library $bad } catch {
+        if ($_.Exception.Message -ceq 'Observer digest mismatch') { continue }
+        throw
+    }
+    throw 'Invalid observer binding accepted'
+}
+$errors = @{
+    'Cannot read the test process privilege level' = 'token-read'
+    'Elevated application context' = 'token-elevation'
+    'A medium-integrity application context is required' = 'token-level'
+    'private' = 'integrity'
+}
+foreach ($message in $errors.Keys) {
+    $reason = 'integrity'
+    $inner = [InvalidOperationException]::new($message)
+    Set-IntegrityFailure ([Exception]::new('outer', $inner)) ([ref]$reason)
+    if ($reason -cne $errors[$message]) { throw 'Unexpected token diagnostic' }
+}
+Write-Host 'Observer assembly controls passed (1 accepted, 3 rejected, 4 mapped)'

@@ -25,7 +25,6 @@ $target = if ($Variant -eq 'setup') { Join-Path $stageDir 'installed' } else { $
 $exe = Join-Path $target 'yuelink.exe'
 $programs = @('yuelink.exe','yuelink-service-helper.exe','yuelink-mihomo.exe')
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-Add-Type -Path "$PSScriptRoot\WindowsDesktop.cs" -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
 
 . "$PSScriptRoot\windows-desktop-fixture.ps1"
 . "$PSScriptRoot\windows-desktop-firewall.ps1"
@@ -97,6 +96,14 @@ if ((Test-Path -LiteralPath "$env:ProgramFiles\YueLink") -or
     (Get-NetFirewallRule -DisplayName 'YueLink' -ErrorAction SilentlyContinue)) {
     throw 'Expected a pristine runner'
 }
+# Compile once in the controller's protected directory. Both logons must
+# use this exact observer, without invoking a compiler in the new profile.
+$null = New-Item -ItemType Directory -Path $stageDir
+$observerPath = Join-Path $stageDir 'WindowsDesktop.dll'
+Add-Type -LiteralPath "$PSScriptRoot\WindowsDesktop.cs" -OutputAssembly $observerPath -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
+$observerHash = (Get-FileHash -LiteralPath $observerPath -Algorithm SHA256).Hash
+Add-Type -LiteralPath $observerPath
+if ([WindowsDesktop].Assembly.Location -ne $observerPath) { throw 'Unexpected controller observer location' }
 [WindowsDesktop]::ProveDesktop()
 Write-Host "Interactive color control passed session=$session variant=$Variant"
 $deadline = Read-DesktopBudget DESKTOP_WINDOW_TIMEOUT_SECONDS
@@ -108,8 +115,7 @@ $minimumPercent = Read-DesktopBudget DESKTOP_MIN_NONMODAL_PERCENT
 
 # Only the controller writes the test programs under Program Files. The
 # operator, installer and observer have separate roles on this disposable VM.
-$null = New-Item -ItemType Directory -Path $stageDir
-foreach ($file in 'WindowsDesktop.cs','windows-desktop-user.ps1','windows-desktop-profile.ps1') {
+foreach ($file in 'windows-desktop-user.ps1','windows-desktop-profile.ps1') {
     Copy-Item -LiteralPath "$PSScriptRoot\$file" -Destination $stageDir
 }
 Copy-Item -LiteralPath "$work\portable" -Destination $portable -Recurse

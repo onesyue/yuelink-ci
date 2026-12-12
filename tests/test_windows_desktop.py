@@ -228,6 +228,44 @@ class WindowsPackageTests(unittest.TestCase):
         )
         self.assertNotRegex(verify, r"(?i)write-|out-file|\$_|\$error\b")
 
+    def test_observers_load_one_controller_assembly_from_protected_staging(self):
+        controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        self.assertEqual(controller.count("WindowsDesktop.cs"), 1)
+        self.assertIn("-OutputAssembly $observerPath", controller)
+        self.assertIn(
+            "$observerHash = (Get-FileHash -LiteralPath $observerPath", controller
+        )
+        self.assertNotIn("WindowsDesktop.cs", worker)
+        self.assertNotIn("ReferencedAssemblies", worker)
+        self.assertEqual(worker.count("Add-Type"), 1)
+        self.assertIn("-ExpectedObserverHash {5}", fixture)
+        self.assertIn("$Account.SID.Value, $session, $observerHash", fixture)
+        for script in (controller, worker):
+            self.assertIn("'WindowsDesktop.dll'", script)
+            self.assertIn(
+                "[WindowsDesktop].Assembly.Location -ne $observerPath", script
+            )
+        order = [
+            "Assert-DesktopProfile @profileCheck",
+            "Assert-ObserverDigest $observerPath $ExpectedObserverHash",
+            "Add-Type -LiteralPath $observerPath",
+            "[WindowsDesktop].Assembly.Location",
+            "[WindowsDesktop]::RequireStandard($self)",
+            "[WindowsDesktop]::ProveDesktop()",
+            "Start-Process -FilePath $exe",
+        ]
+        positions = [worker.index(x) for x in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertLess(
+            controller.index("New-Item -ItemType Directory -Path $stageDir"),
+            controller.index("-OutputAssembly"),
+        )
+        self.assertLess(
+            controller.index("-OutputAssembly"), controller.index("New-LocalUser")
+        )
+
     def test_profile_diagnostics_are_closed_and_hide_environment_values(self):
         fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
         worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
@@ -235,7 +273,8 @@ class WindowsPackageTests(unittest.TestCase):
         phases = (
             "identity|profile-source|known-folders|environment|marker|domain|computer|"
             "user|login|drive|stage|root|profile|roaming|appdata|local|localdata|"
-            "existing-settings|temporary|integrity|desktop|settings|launch|frames|close"
+            "existing-settings|temporary|observer-digest|observer-load|observer-path|"
+            "integrity|token-read|token-elevation|token-level|desktop|settings|launch|frames|close"
         )
         self.assertIn(rf"'\ARejected phase=({phases})\z'", fixture)
         self.assertIn(
