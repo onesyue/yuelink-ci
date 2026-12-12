@@ -6,6 +6,11 @@ on:
     branches: [master, 'lane/**']
   workflow_dispatch:
     inputs:
+      linux_appimage:
+        description: Check the signed stable AppImage in an isolated native Linux desktop
+        required: false
+        type: boolean
+        default: false
       yuelink_sha:
         description: Exact yuelink PR commit SHA to validate (optional)
         required: false
@@ -96,6 +101,35 @@ jobs:
             --retry "$MANIFEST_FETCH_RETRIES" --retry-all-errors \
             "$manifest_url" -o "$tmp"
           python3 scripts/verify-update-manifest.py "$tmp"
+
+  linux_appimage:
+    name: Signed Linux AppImage desktop
+    if: github.event_name == 'workflow_dispatch' && inputs.linux_appimage
+    needs: manifest_contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install desktop runtime from Ubuntu
+        run: |
+          set -euo pipefail
+          apt_bounded() {
+            sudo timeout --kill-after=5 180 apt-get -o Acquire::Retries=3 \
+              -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@"
+          }
+          apt_bounded update -q
+          apt_bounded install -y --no-install-recommends \
+            python3-xlib xvfb xauth dbus-daemon iproute2 fonts-dejavu-core \
+            libgtk-3-0t64 libsecret-1-0 libkeybinder-3.0-0 libayatana-appindicator3-1 \
+            gsettings-desktop-schemas libasound2t64 libpulse0 libgstreamer1.0-0 \
+            libgstreamer-plugins-base1.0-0 libcurl4t64 libc-ares2 libfontconfig1 \
+            libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 libgles2 \
+            libx11-xcb1 libxss1 libxpresent1 libxv1 libva2 libvdpau1 libgbm1
+      - name: Verify the public bytes, two populated frames and clean exit
+        run: scripts/check-linux-desktop.sh
 
   source_version:
     name: YueLink source version gate
