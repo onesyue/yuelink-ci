@@ -142,6 +142,8 @@ jobs:
     needs: manifest_contract
     runs-on: windows-latest
     timeout-minutes: 15
+    env:
+      DESKTOP_VARIANT: ${{ matrix.variant }}
     strategy:
       fail-fast: false
       matrix:
@@ -153,10 +155,10 @@ jobs:
           persist-credentials: false
       - name: Verify the signed public release and stage the portable reference
         shell: powershell
-        run: python -I -B scripts/fetch_windows_desktop.py '${{ matrix.variant }}'
+        run: python -I -B scripts/fetch_windows_desktop.py "$env:DESKTOP_VARIANT"
       - name: Check interactive desktop, application isolation, visible frames and exit
         shell: powershell
-        run: ./scripts/check-windows-desktop.ps1 -Variant '${{ matrix.variant }}'
+        run: ./scripts/check-windows-desktop.ps1 -Variant "$env:DESKTOP_VARIANT"
 
   source_version:
     name: YueLink source version gate
