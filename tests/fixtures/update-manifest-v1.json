@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.243",
+  "version": "1.3.244",
   "channel": "stable",
-  "publishedAt": "2026-12-11T20:47:37Z",
-  "expiresAt": "2027-01-15T20:47:37Z",
+  "publishedAt": "2026-12-12T08:05:51Z",
+  "expiresAt": "2027-01-16T08:05:51Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "macOS 全隧道连接意外中断后，网络锁会持续保护恢复过程，主动断开即可解除。客户端安装 GeoData 前会校验下载内容，校验失败时尝试其他已配置的镜像。Hysteria 2 恢复原生的 30 秒空闲超时和 10 秒客户端保活间隔。断网时间较长时，恢复网络后可重新发起连接。保存新增或修改的订阅地址需要安全存储。暂时无法保存时可稍后重试。分享的诊断报告会隐藏局域网地址，并保留环回地址、端口和时间。\n",
-  "notesEn": "On macOS, the network lock stays active while an interrupted full-tunnel connection recovers. Disconnecting explicitly releases it. YueLink checks GeoData downloads before installation and tries another configured mirror when a download fails the check. Hysteria 2 now uses its native 30-second idle timeout and 10-second client keepalive. After a longer network outage, start a new stream to continue. Saving a new or changed subscription now requires secure storage. If it is unavailable, you can retry without exposing the new link. Shared diagnostics now mask local network addresses while keeping loopback, ports and timestamps readable.\n",
-  "sourceCommit": "b5067df31c97eeae2612b4a4902f4bb5e095e3cc",
-  "sha256SumsSha256": "566006b0471565c24b5699a1b234c953e70dba92ecf17b876da3f2395e2e2b51",
+  "notes": "导入订阅时，YueLink 可以正确显示经过编码的订阅名称。更新时，如果节点、策略组或规则的列表类型有误，或提供方配置被误写成列表，客户端会保留原配置。\n",
+  "notesEn": "YueLink now decodes subscription names on import. It keeps your saved profile if an update uses the wrong list type for servers, groups or rules, or sends a list in place of a provider table.\n",
+  "sourceCommit": "8fe6e082eddeb7e0e1319c5cf695c4a03995cb81",
+  "sha256SumsSha256": "410c7c653f268aec05b024b8cde624406d3a16d6f41b928b29a7af1b0844bb99",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-arm64-v8a.apk",
-      "sha256": "f3eaefdaca83f94076b3c7e7867de73ac20a252432df16e98f08dccf788d6d56"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-android-arm64-v8a.apk",
+      "sha256": "3142dc1f62d00b6a987020d5b95f089db97bb811dd939e9b18a0fd07f18dd291"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-armeabi-v7a.apk",
-      "sha256": "3a4cb5bf804e28ac941adb866146856b70cffb4773ee5f1ee9af9a3d416a7d22"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-android-armeabi-v7a.apk",
+      "sha256": "1754d3cd1128632151556e874904ca66efbe8e7f123bdfa23e4a68221674349a"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-x86_64.apk",
-      "sha256": "6cbdb8d1a7de41c5779d7ec920662ee15509ce5a61b72c6880abbccc68a1e80c"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-android-x86_64.apk",
+      "sha256": "e505d91c85ae3cf61aa2ed21aba69119199b1ca3567741203c4ed8967701dfd8"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-universal.apk",
-      "sha256": "bfd596886a5e8a248851c76590e66903401380582d43201cbd03491ec9be8ba1"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-android-universal.apk",
+      "sha256": "4f1755b19fd6707ca5c2397b81f9aac29be468bcaa4cb8c6c8deb8acb5867824"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-ios.ipa",
-      "sha256": "554998dd0ea452cb8b9ca664fe065c7f79da975a48c9140b810d8c9d3bb8f47a"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-ios.ipa",
+      "sha256": "68b6ce8829317187c96aee0f18441fa4abde2d8a2afcc22e2638b4530a0208c2"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-macos-universal.dmg",
-      "sha256": "e7f401a9a778b8d976b72dd5cce172b849e193e71b43f3db8eebaed99c30b6b8",
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-macos-universal.dmg",
+      "sha256": "da2d60f35306187ce233fc60145f4ec3f5bacb9abcf4b44a2f51c95910c7ba44",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-windows-amd64-setup.exe",
-      "sha256": "d10f144a606e8f8aff493b9dda910a6308f8ca9358ac0849c7bd81e93d5f1b73"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-windows-amd64-setup.exe",
+      "sha256": "4741a6b61ae4c08008ba191b063212710309d73b8dad74e1abe1c6ce9424de19"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-windows-amd64-portable.zip",
-      "sha256": "336fb92498855c94fba7b2632ea09a56549e777ee2e450642853ad48ed5a775f"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-windows-amd64-portable.zip",
+      "sha256": "a330aafba246301319d3818f12f29c75849ca0588ec4b17915cea9eaa302306f"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-linux-amd64.AppImage",
-      "sha256": "df8dbaa452a5c6df529c3562b36bdb5f9800c83280d98a60c79698a7b10b6ae7"
+      "url": "https://yuetong.app/v1.3.244/YueLink-1.3.244-linux-amd64.AppImage",
+      "sha256": "8663b8b2ccf14c3dcfa2fcce6de323b16a9004e081f613749b46c51d5f16ca8e"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "e9b177b7317e9b644849247749d3b112817ed8bd8ae20395c1a3c725d5862651",
-    "sha256SumsSha256": "566006b0471565c24b5699a1b234c953e70dba92ecf17b876da3f2395e2e2b51",
-    "payloadBundleSha256": "5314864166a46f1c0dbae652a58f356ce69eaf1e8e401e10d57c473dee5ce08b",
+    "candidateSha256": "0aa0379e1cab2a9d6b41fea471d60896a56b2aec01ee54cbd8481b0386785b7a",
+    "sha256SumsSha256": "410c7c653f268aec05b024b8cde624406d3a16d6f41b928b29a7af1b0844bb99",
+    "payloadBundleSha256": "a82e0b6b3e89e61010b4f25cacb185fc602ce8f49204eba8cc3eb42ccae9aa82",
     "payloadCount": 19
   },
-  "sig": "ed25519:P/EcsbCUru+MToF95lLoTOtdoP8AZbZBPxPaChZ6gc9BFcriXKOf+qQLGJ+ekXtBDouzzkTrOdlUdG8eKLGRDA=="
+  "sig": "ed25519:1iFsybnvzaev9eGp6p40j0yACtAg1qV8PnpmPZT+qrVLMxVYM84FAnjhK1S+JPYGshEkFl/8Y2kmtLOmNbCYBw=="
 }

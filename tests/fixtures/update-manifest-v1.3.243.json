@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.243",
+  "channel": "stable",
+  "publishedAt": "2026-12-11T20:47:37Z",
+  "expiresAt": "2027-01-15T20:47:37Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "macOS 全隧道连接意外中断后，网络锁会持续保护恢复过程，主动断开即可解除。客户端安装 GeoData 前会校验下载内容，校验失败时尝试其他已配置的镜像。Hysteria 2 恢复原生的 30 秒空闲超时和 10 秒客户端保活间隔。断网时间较长时，恢复网络后可重新发起连接。保存新增或修改的订阅地址需要安全存储。暂时无法保存时可稍后重试。分享的诊断报告会隐藏局域网地址，并保留环回地址、端口和时间。\n",
+  "notesEn": "On macOS, the network lock stays active while an interrupted full-tunnel connection recovers. Disconnecting explicitly releases it. YueLink checks GeoData downloads before installation and tries another configured mirror when a download fails the check. Hysteria 2 now uses its native 30-second idle timeout and 10-second client keepalive. After a longer network outage, start a new stream to continue. Saving a new or changed subscription now requires secure storage. If it is unavailable, you can retry without exposing the new link. Shared diagnostics now mask local network addresses while keeping loopback, ports and timestamps readable.\n",
+  "sourceCommit": "b5067df31c97eeae2612b4a4902f4bb5e095e3cc",
+  "sha256SumsSha256": "566006b0471565c24b5699a1b234c953e70dba92ecf17b876da3f2395e2e2b51",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-arm64-v8a.apk",
+      "sha256": "f3eaefdaca83f94076b3c7e7867de73ac20a252432df16e98f08dccf788d6d56"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-armeabi-v7a.apk",
+      "sha256": "3a4cb5bf804e28ac941adb866146856b70cffb4773ee5f1ee9af9a3d416a7d22"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-x86_64.apk",
+      "sha256": "6cbdb8d1a7de41c5779d7ec920662ee15509ce5a61b72c6880abbccc68a1e80c"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-android-universal.apk",
+      "sha256": "bfd596886a5e8a248851c76590e66903401380582d43201cbd03491ec9be8ba1"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-ios.ipa",
+      "sha256": "554998dd0ea452cb8b9ca664fe065c7f79da975a48c9140b810d8c9d3bb8f47a"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-macos-universal.dmg",
+      "sha256": "e7f401a9a778b8d976b72dd5cce172b849e193e71b43f3db8eebaed99c30b6b8",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-windows-amd64-setup.exe",
+      "sha256": "d10f144a606e8f8aff493b9dda910a6308f8ca9358ac0849c7bd81e93d5f1b73"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-windows-amd64-portable.zip",
+      "sha256": "336fb92498855c94fba7b2632ea09a56549e777ee2e450642853ad48ed5a775f"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.243/YueLink-1.3.243-linux-amd64.AppImage",
+      "sha256": "df8dbaa452a5c6df529c3562b36bdb5f9800c83280d98a60c79698a7b10b6ae7"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "e9b177b7317e9b644849247749d3b112817ed8bd8ae20395c1a3c725d5862651",
+    "sha256SumsSha256": "566006b0471565c24b5699a1b234c953e70dba92ecf17b876da3f2395e2e2b51",
+    "payloadBundleSha256": "5314864166a46f1c0dbae652a58f356ce69eaf1e8e401e10d57c473dee5ce08b",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:P/EcsbCUru+MToF95lLoTOtdoP8AZbZBPxPaChZ6gc9BFcriXKOf+qQLGJ+ekXtBDouzzkTrOdlUdG8eKLGRDA=="
+}
