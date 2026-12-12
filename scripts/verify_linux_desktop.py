@@ -5,10 +5,17 @@ from __future__ import annotations
 import json
 import os
 import platform
+import runpy
 import subprocess
 import time
 from collections import Counter
 from pathlib import Path
+
+_LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
+# The pathname in /proc/PID/maps follows range, permissions, offset, device and inode.
+_PROC_MAPS_PREFIX_FIELDS = 5
+_FRAME_SECONDS = _LIMITS["DESKTOP_FRAME_INTERVAL_SECONDS"]
+_START_SECONDS = _LIMITS["DESKTOP_WINDOW_TIMEOUT_SECONDS"]
 
 
 def frame_stats(
@@ -31,7 +38,11 @@ def frame_stats(
 
 
 def populated(stats: dict[str, int]) -> bool:
-    return stats["colors"] >= 32 and 100 * stats["nonmodal"] >= stats["samples"]
+    return (
+        stats["colors"] >= _LIMITS["DESKTOP_MIN_FRAME_COLORS"]
+        and 100 * stats["nonmodal"]
+        >= stats["samples"] * _LIMITS["DESKTOP_MIN_NONMODAL_PERCENT"]
+    )
 
 
 def owned_window(pid: int, pids: list[int], title: str, can_close: bool) -> bool:
@@ -82,7 +93,7 @@ def measure(process: subprocess.Popen, appdir: Path) -> None:
     selected = None
     first = None
     stats = {}
-    while time.monotonic() - started < 90:
+    while time.monotonic() - started < _START_SECONDS:
         if process.poll() is not None:
             raise RuntimeError(
                 f"AppRun exited before close request with {process.returncode}"
@@ -112,7 +123,7 @@ def measure(process: subprocess.Popen, appdir: Path) -> None:
             if not populated(stats):
                 continue
             paths = {
-                row.split(maxsplit=5)[-1]
+                row.split(maxsplit=_PROC_MAPS_PREFIX_FIELDS)[-1]
                 for row in (proc / "maps").read_text().splitlines()
             }
             if (proc / "exe").readlink() != binary or not mapped(binary, paths):
@@ -139,9 +150,9 @@ def measure(process: subprocess.Popen, appdir: Path) -> None:
             if first is None:
                 selected = window.id
                 first = now
-                time.sleep(5)
+                time.sleep(_FRAME_SECONDS)
                 break
-            if now - first < 5:
+            if now - first < _FRAME_SECONDS:
                 continue
             if process.poll() is not None:
                 raise RuntimeError("process exited before WM_DELETE_WINDOW")
@@ -153,17 +164,16 @@ def measure(process: subprocess.Popen, appdir: Path) -> None:
                 )
             )
             connection.sync()
-            # Finish before the desktop kill fallback (9s) or watchdog (11s).
-            code = process.wait(timeout=8)
+            code = process.wait(timeout=_LIMITS["DESKTOP_CLOSE_TIMEOUT_SECONDS"])
             visible = any(w.id == selected for w in root.query_tree().children)
             check_exit(code, visible, remaining(appdir, process.pid))
             print(
                 f"WM_DELETE_WINDOW exit=0 remaining=0 close_ms={round(1000 * (time.monotonic() - now))}"
             )
             return
-        time.sleep(0.25)
+        time.sleep(_LIMITS["DESKTOP_WINDOW_POLL_SECONDS"])
     raise TimeoutError(
-        f"no two attributable populated frames within 90s, last metrics={stats}"
+        f"no two attributable populated frames within {_START_SECONDS}s, last metrics={stats}"
     )
 
 

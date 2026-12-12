@@ -9,14 +9,23 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/home" "$work/runtime"
 manifest="$work/update.json"
 image="$work/YueLink.AppImage"
+connect="$(python3 scripts/constants.py CURL_CONNECT_TIMEOUT_SECONDS)"
+fetch_seconds="$(python3 scripts/constants.py DESKTOP_FETCH_TIMEOUT_SECONDS)"
+retries="$(python3 scripts/constants.py DESKTOP_FETCH_RETRIES)"
+retry_seconds="$(python3 scripts/constants.py DESKTOP_FETCH_RETRY_BUDGET_SECONDS)"
+manifest_bytes="$(python3 scripts/constants.py MAX_UPDATE_MANIFEST_BYTES)"
+image_bytes="$(python3 scripts/constants.py DESKTOP_PACKAGE_MAX_BYTES)"
+guest_seconds="$(python3 scripts/constants.py DESKTOP_GUEST_TIMEOUT_SECONDS)"
+kill_seconds="$(python3 scripts/constants.py DESKTOP_GUEST_KILL_AFTER_SECONDS)"
 
 fetch() {
   curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
-    --tlsv1.2 --connect-timeout 10 --max-time 120 --retry 2 --retry-max-time 150 \
+    --tlsv1.2 --connect-timeout "$connect" --max-time "$fetch_seconds" \
+    --retry "$retries" --retry-max-time "$retry_seconds" \
     --max-filesize "$3" --output "$2" -- "$1"
 }
 
-fetch "$(python3 scripts/brand_literals.py URL_UPDATE_MANIFEST)" "$manifest" 1048576
+fetch "$(python3 scripts/brand_literals.py URL_UPDATE_MANIFEST)" "$manifest" "$manifest_bytes"
 python3 scripts/verify-update-manifest.py "$manifest"
 cmp "$manifest" tests/fixtures/update-manifest-v1.json
 sha256sum "$manifest"
@@ -24,7 +33,7 @@ jq -e '{version,sourceCommit,package:.platforms["linux-amd64-appimage"]}' "$mani
 url="$(jq -er '.platforms["linux-amd64-appimage"].url' "$manifest")"
 digest="$(jq -er '.platforms["linux-amd64-appimage"].sha256' "$manifest")"
 [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
-fetch "$url" "$image" 536870912
+fetch "$url" "$image" "$image_bytes"
 printf '%s  %s\n' "$digest" "$image" | sha256sum --check --strict
 stat --format='AppImage bytes=%s' "$image"
 chmod u+x "$image"
@@ -37,7 +46,7 @@ sudo /usr/bin/unshare --net --pid --fork --mount-proc /bin/sh -ec \
   /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work/home" XDG_RUNTIME_DIR="$work/runtime" \
   LANG=C.UTF-8 GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 \
   APPIMAGE="$image" APPDIR="$work/squashfs-root" \
-  /usr/bin/timeout -k 5 180 /bin/bash -euc '
+  /usr/bin/timeout -k "$kill_seconds" "$guest_seconds" /bin/bash -euc '
     cd "$1"
     [[ "$EUID" -ne 0 ]]
     [[ "$(/usr/sbin/ip -o link show | cut -d" " -f2)" == "lo:" ]]
