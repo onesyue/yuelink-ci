@@ -124,23 +124,19 @@ Release completion requires the yuelink release-state row to be OK after the
 Mac owner writes, seals and reads back the exact stable version/source/digest.
 
 Every R2 object below `v` is permanently retained by the live enabled indefinite
-bucket-lock rule `yuelink-release-versioned-indefinite` (`prefix=v`). The historical
-`prune-r2.yml` performs a read-only archive/lock audit; it cannot delete or overwrite.
+bucket-lock rule `yuelink-release-versioned-indefinite` (`prefix=v`). The
+[`nightly.yml`](../.github/workflows/nightly.yml) job `audit` reads the archive
+and checks the lock without modifying either.
 There is no implicitly cleanable namespace. Any future temporary namespace needs
 an explicit prefix, age and ownership contract outside locked `v` and `security/`.
 
-Normal promotion queries that live lock. Manual fallback uses
-`r2-lock-attestation.yml` and the configuration-read-only Cloudflare token to issue
-a 30-minute, GitHub-attested proof bound to version, private source, candidate
-SHA-256, builder/run and a fresh 32-byte challenge. Its workflow commit must be
-the candidate's exact signed master builder, not a later revision. It contains
-no Cloudflare token, R2 write key or signing seed. The private promoter checks
-workflow identity, provenance and expiry before archive publication and again
-before root CAS. Start immediately; replace an expired proof rather than extend
-it. This is point-in-time evidence, not a second live Cloudflare query.
-
-Use the exact inputs in [r2-lock-attestation.yml](../.github/workflows/r2-lock-attestation.yml)
-for manual recovery; do not improvise a proof or replay an expired challenge.
+Stable validation and protected promotion query the live lock using the
+configuration-read token. A failed check blocks promotion of the signed
+root. The `prove` job in `nightly.yml` emits a different workflow identity
+from the one pinned by the private verifier. Its output cannot replace
+the live check.
+Keep the verifier and lock requirements intact. Do not replay an earlier
+proof or use a later builder for the same candidate.
 
 `minimumSystemVersion` applies only to the `macos-universal` asset: one to three
 ASCII numeric components, one to three digits each, signed with the asset.
@@ -152,8 +148,8 @@ first; derive the floor from the exact Runner target. Preserve the
 
 A release is healthy only when the exact source/builder run completes its
 required jobs, artifact/provenance verification and protected promotion.
-`manifest-health.yml` checks the signed updater; `prune-r2.yml` audits archive
-retention read-only. Neither a green source commit nor a partial platform set
+The `manifest_check` and `audit` jobs in `nightly.yml` check signed updater
+freshness and archive retention respectively. Neither a green source commit nor a partial platform set
 establishes a complete release. Use the existing public run's receipts.
 
 | Incident | Response |
@@ -163,7 +159,7 @@ establishes a complete release. Use the existing public run's receipts.
 | Terminal transient build failure | Run `gh run rerun "$RUN_ID" --failed` on the original tag push and retain the same source and builder. |
 | Missing platform / immutable-byte conflict | Recover on the same tag. If publication is permanently impossible, record the abandoned tag, evidence and gap justification for owner review before allocating another version. |
 | Signed root replays | Compare against the reviewed local fixture floor; never learn the floor from the CDN under test. |
-| R2 lock proof expired | Obtain a fresh proof bound to the exact candidate; never extend its lifetime. |
+| R2 lock check failed or proof expired | Stop promotion. Restore the live lock check for the same candidate. Never renew or replay a proof. |
 
 ## Rollback and secret locations
 
@@ -184,7 +180,7 @@ logs and artifacts; the existing manual recovery workflow emits ciphertext only.
 Consolidated from README.md at base `dda16708a19405d0822a1862fc2ecb6b5a2ec519`,
 [release.sh](../release.sh), [build workflow](../.github/workflows/build.yml),
 [source attestation](../.github/workflows/source-attestation.yml),
-[manifest watchdog](../.github/workflows/manifest-health.yml) and
+[manifest watchdog](../.github/workflows/nightly.yml) and
 [key-recovery workflow](../.github/workflows/backup-critical-workstation-keys.yml).
 
 ## Required dial evidence
