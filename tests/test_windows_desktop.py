@@ -121,8 +121,35 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("RequireStandard($child)", launch)
         self.assertNotIn("Start-Process -FilePath $exe", controller)
         self.assertIn("RequireStandard($app)", controller)
-        self.assertIn("$rule.EnforcementStatus -ne 'Full'", controller)
         self.assertIn("$status -ne 'NotSigned'", controller)
+
+    def test_active_firewall_has_one_fully_enforced_block_for_each_path(self):
+        controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        policy = (ROOT / "scripts/windows-desktop-firewall.ps1").read_text()
+        self.assertIn(
+            "Get-NetFirewallRule -PolicyStore ActiveStore -Name $key", controller
+        )
+        self.assertIn("$active.Count -ne 1", controller)
+        self.assertIn("$filters.Count -ne 1", controller)
+        self.assertIn(
+            "Assert-DesktopBlock -Rule $active[0] -Filter $filters[0]", controller
+        )
+        self.assertLess(
+            controller.index("\nAssert-ProgramIsolation\n"),
+            controller.index("Start-Process -FilePath $setup"),
+        )
+        self.assertIn("$Rule.CimInstanceProperties", policy)
+        self.assertIn("@($fields['EnforcementStatus'].Value)", policy)
+        self.assertIn("$status.Count -ne 1", policy)
+        self.assertIn("$status[0] -ne 1", policy)
+        self.assertIn("Enabled = 1; Action = 4; Profiles = 0; Direction = 1", policy)
+        self.assertIn("$expected.Direction = 2", policy)
+        self.assertIn("[string]::Equals($Filter.Program, $Program,", policy)
+        workflow = (ROOT / ".github/workflows/policy-ci.yml").read_text()
+        self.assertLess(
+            workflow.index("./tests/windows_desktop_firewall.ps1"),
+            workflow.index("./scripts/check-windows-desktop.ps1"),
+        )
 
     def test_window_ownership_brackets_the_physical_screen_read(self):
         code = (ROOT / "scripts/WindowsDesktop.cs").read_text()

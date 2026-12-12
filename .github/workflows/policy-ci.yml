@@ -158,7 +158,9 @@ jobs:
         run: python -I -B scripts/fetch_windows_desktop.py "$env:DESKTOP_VARIANT"
       - name: Check interactive desktop, application isolation, visible frames and exit
         shell: powershell
-        run: ./scripts/check-windows-desktop.ps1 -Variant "$env:DESKTOP_VARIANT"
+        run: |
+          ./tests/windows_desktop_firewall.ps1
+          ./scripts/check-windows-desktop.ps1 -Variant "$env:DESKTOP_VARIANT"
 
   source_version:
     name: YueLink source version gate

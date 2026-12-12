@@ -31,6 +31,7 @@ if ($StandardLaunch) {
     return
 }
 if (-not $admin) { throw 'Cannot enforce program isolation. No elevation will be requested' }
+. "$PSScriptRoot\windows-desktop-firewall.ps1"
 
 function Read-DesktopBudget([string] $Name) {
     $value = python -I -B "$PSScriptRoot\constants.py" $Name
@@ -58,13 +59,15 @@ function Assert-ProgramIsolation {
         throw 'The active policy does not allow application isolation'
     }
     foreach ($key in $rules.Keys) {
-        $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $key
-        $filter = $rule | Get-NetFirewallApplicationFilter
-        if ($rule.EnforcementStatus -ne 'Full' -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Profile -ne 'Any' -or
-            $rule.Direction -ne $rules[$key].direction -or $filter.Program -ne $rules[$key].program) {
-            throw 'Missing application firewall coverage'
+        $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $key)
+        if ($active.Count -ne 1 -or $active[0].Name -ne $key) {
+            throw 'Missing application firewall coverage (expected a unique active rule)'
         }
+        $filters = @($active[0] | Get-NetFirewallApplicationFilter)
+        if ($filters.Count -ne 1) { throw 'Missing application firewall coverage (expected a unique program)' }
+        Assert-DesktopBlock -Rule $active[0] -Filter $filters[0] -Direction $rules[$key].direction -Program $rules[$key].program
     }
+    Write-Host "ActiveStore program blocks verified=$($rules.Count)"
 }
 
 function Assert-Payload {
