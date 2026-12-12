@@ -1,0 +1,191 @@
+# Dedicated GitHub-hosted VMs only. Setup changes machine-wide Windows state.
+param([Parameter(Mandatory)][ValidateSet('portable','setup')][string] $Variant, [switch] $StandardLaunch)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or
+    -not [Environment]::Is64BitProcess -or $env:GITHUB_REPOSITORY -ne 'onesyue/yuelink-ci') {
+    throw 'Only the manual, native amd64 hosted desktop job may run this check'
+}
+$identity = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+$admin = $identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$work = Join-Path $env:RUNNER_TEMP 'YueLinkDesktop'
+$portable = Join-Path $work 'portable'
+$setup = Join-Path $work 'setup.exe'
+$target = if ($Variant -eq 'setup') { Join-Path $work 'installed' } else { $portable }
+$profileDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'com.yueto\YueLink'
+$exe = Join-Path $target 'yuelink.exe'
+$programs = @('yuelink.exe','yuelink-service-helper.exe','yuelink-mihomo.exe')
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+Add-Type -Path "$PSScriptRoot\WindowsDesktop.cs" -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
+
+# Windows hosted jobs start elevated. Restrict only this disposable launch to
+# the built-in Basic User level. A missing standard desktop is a failed check.
+if ($StandardLaunch) {
+    if ($admin) { throw 'Only an ordinary user may launch the application' }
+    [WindowsDesktop]::RequireStandard([Diagnostics.Process]::GetCurrentProcess())
+    $child = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
+    [WindowsDesktop]::RequireStandard($child)
+    Set-Content -LiteralPath "$work\launched.pid" -Value $child.Id -Encoding Ascii
+    return
+}
+if (-not $admin) { throw 'Cannot enforce program isolation. No elevation will be requested' }
+
+function Read-DesktopBudget([string] $Name) {
+    $value = python -I -B "$PSScriptRoot\constants.py" $Name
+    if ($LASTEXITCODE -ne 0 -or $value -notmatch '^\d+(\.\d+)?$') { throw "Missing budget $Name" }
+    return [double]::Parse($value, [Globalization.CultureInfo]::InvariantCulture)
+}
+
+function Assert-NoApplication {
+    if (Get-Process -Name 'yuelink*' -ErrorAction SilentlyContinue) { throw 'Application or helper exists' }
+    if (Get-Service -Name 'yuelink*' -ErrorAction SilentlyContinue) { throw 'YueLink service exists' }
+}
+
+function Read-Signature([string] $Path) {
+    $status = (Get-AuthenticodeSignature -LiteralPath $Path).Status.ToString()
+    if ($status -ne 'NotSigned') { throw "Authenticode differs from the reviewed unsigned distribution ($status)" }
+    Write-Host "Authenticode $(Split-Path -Leaf $Path)=$status"
+}
+
+function Assert-ProgramIsolation {
+    if ((Get-Service MpsSvc).Status -ne 'Running') { throw 'Windows Firewall unavailable' }
+    $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
+    if ($profiles.Count -ne 3 -or @($profiles | Where-Object {
+        $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False'
+    }).Count) {
+        throw 'The active policy does not allow application isolation'
+    }
+    foreach ($key in $rules.Keys) {
+        $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $key
+        $filter = $rule | Get-NetFirewallApplicationFilter
+        if ($rule.EnforcementStatus -ne 'Full' -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.Profile -ne 'Any' -or
+            $rule.Direction -ne $rules[$key].direction -or $filter.Program -ne $rules[$key].program) {
+            throw 'Missing application firewall coverage'
+        }
+    }
+}
+
+function Assert-Payload {
+    $files = @(Get-ChildItem -LiteralPath $portable -File -Recurse -Force)
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($portable.Length + 1)
+        $installed = Join-Path $target $relative
+        if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+            throw 'The installed tree differs from the signed portable reference'
+        }
+    }
+    foreach ($name in $programs) { Read-Signature (Join-Path $target $name) }
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadUInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+            throw 'Expected a native x64 application'
+        }
+    } finally { $reader.Dispose() }
+    Write-Host "Payload files=$($files.Count) machine=AMD64 exe=$((Get-FileHash -LiteralPath $exe).Hash)"
+}
+
+Assert-NoApplication
+if ((Test-Path -LiteralPath $profileDir) -or (Test-Path -LiteralPath "$env:ProgramFiles\YueLink") -or
+    (Test-Path -LiteralPath "$work\installed") -or (Get-NetFirewallRule -DisplayName 'YueLink' -ErrorAction SilentlyContinue)) {
+    throw 'Expected a pristine runner'
+}
+[WindowsDesktop]::ProveDesktop()
+Write-Host "Interactive color control passed session=$session variant=$Variant"
+$deadline = Read-DesktopBudget DESKTOP_WINDOW_TIMEOUT_SECONDS
+$interval = Read-DesktopBudget DESKTOP_FRAME_INTERVAL_SECONDS
+$poll = Read-DesktopBudget DESKTOP_WINDOW_POLL_SECONDS
+$closeMs = 1000 * (Read-DesktopBudget DESKTOP_CLOSE_TIMEOUT_SECONDS)
+$minimumColors = Read-DesktopBudget DESKTOP_MIN_FRAME_COLORS
+$minimumPercent = Read-DesktopBudget DESKTOP_MIN_NONMODAL_PERCENT
+
+# Application-specific blocks leave the disposable runner's control connection intact.
+$rules = @{}
+$paths = @($programs | ForEach-Object { Join-Path $target $_ })
+if ($Variant -eq 'setup') { $paths += $setup }
+foreach ($program in $paths) {
+    foreach ($direction in 'Inbound','Outbound') {
+        $key = 'DesktopCheck-' + [Guid]::NewGuid().ToString('N')
+        New-NetFirewallRule -Name $key -DisplayName $key -Direction $direction -Action Block -Program $program -Profile Any | Out-Null
+        $rules[$key] = @{ program = $program; direction = $direction }
+    }
+}
+Assert-ProgramIsolation
+if ($Variant -eq 'setup') {
+    Read-Signature $setup
+    $installer = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/NORESTART','/SP-',('/DIR="' + $target + '"')) -PassThru
+    if (-not $installer.WaitForExit(120000) -or $installer.ExitCode -ne 0) { throw 'Setup did not finish cleanly' }
+    Write-Host 'Setup exit=0'
+}
+Assert-NoApplication
+Assert-ProgramIsolation
+Assert-Payload
+
+# Never reuse a real profile. The ordinary default hides to the tray on Windows.
+New-Item -ItemType Directory -Path $profileDir | Out-Null
+$settings = [IO.File]::Open((Join-Path $profileDir 'settings.json'), [IO.FileMode]::CreateNew)
+try {
+    $fixture = '{"__schema_version":1,"closeBehavior":"exit","autoConnect":false,"bootAutoConnect":false}'
+    $bytes = [Text.Encoding]::UTF8.GetBytes($fixture)
+    $settings.Write($bytes, 0, $bytes.Length)
+} finally { $settings.Dispose() }
+
+$runAs = Join-Path $env:SystemRoot 'System32\runas.exe'
+if ($PSCommandPath -notmatch '^[a-zA-Z]:[a-zA-Z0-9_\\.\-]+$' -or
+    -not (& $runAs /showtrustlevels | Select-String '0x0*20000\b')) {
+    throw 'Basic User launch unavailable'
+}
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$command = "powershell.exe -NoProfile -NonInteractive -File $PSCommandPath -Variant $Variant -StandardLaunch"
+& $runAs /trustlevel:0x20000 $command
+if ($LASTEXITCODE -ne 0) { throw 'Basic User launch failed' }
+while (-not (Test-Path -LiteralPath "$work\launched.pid")) {
+    if ($clock.Elapsed.TotalSeconds -ge $deadline) { throw 'Standard user application did not start' }
+    Start-Sleep -Milliseconds (1000 * $poll)
+}
+$app = Get-Process -Id ([int](Get-Content -LiteralPath "$work\launched.pid"))
+if ($app.Path -ne $exe -or $app.SessionId -ne $session) { throw 'Unexpected executable path or session' }
+[WindowsDesktop]::RequireStandard($app)
+Write-Host "Application medium integrity and non-elevated pid=$($app.Id)"
+$started = $app.StartTime
+$window = [IntPtr]::Zero
+$first = $null
+while ($clock.Elapsed.TotalSeconds -lt $deadline) {
+    $app.Refresh()
+    if ($app.HasExited) { throw "Application exited early $($app.ExitCode)" }
+    Start-Sleep -Milliseconds (1000 * $poll)
+    if ($window -eq [IntPtr]::Zero) {
+        if (-not [WindowsDesktop]::Owned($app, $app.MainWindowHandle)) { continue }
+        $window = $app.MainWindowHandle
+        [WindowsDesktop]::Fit($app, $window)
+        continue
+    }
+    $frame = [WindowsDesktop]::Sample($app, $window)
+    if ($frame.colors -lt $minimumColors -or $frame.nonModal * 100 -lt $frame.samples * $minimumPercent) { continue }
+    $engine = @($app.Modules | Where-Object { $_.FileName -eq "$target\flutter_windows.dll" })
+    if ($engine.Count -ne 1 -or $app.StartTime -ne $started -or $app.Path -ne $exe) { throw 'Engine identity mismatch' }
+    $elapsed = $clock.ElapsedMilliseconds
+    Write-Host "Frame pid=$($app.Id) window=$window elapsed_ms=$elapsed $($frame | ConvertTo-Json -Compress)"
+    if ($null -eq $first) {
+        $first = $elapsed
+        Start-Sleep -Milliseconds (1000 * $interval)
+        continue
+    }
+    if ($elapsed - $first -lt 1000 * $interval -or $elapsed -gt 1000 * $deadline) { throw 'Frame timing failed' }
+    Assert-ProgramIsolation
+    if (-not [WindowsDesktop]::Owned($app, $window)) { throw 'Lost the captured window' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    if (-not $app.CloseMainWindow() -or -not $app.WaitForExit($closeMs)) { throw 'Normal close failed' }
+    $timer.Stop()
+    if ($app.ExitCode -ne 0 -or $timer.ElapsedMilliseconds -gt $closeMs -or [WindowsDesktop]::IsWindow($window)) {
+        throw 'Window or process failed to close cleanly'
+    }
+    Assert-NoApplication
+    Assert-ProgramIsolation
+    Write-Host "WM_CLOSE exit=0 remaining=0 close_ms=$($timer.ElapsedMilliseconds) program_blocks=$($rules.Count)"
+    return
+}
+throw 'Two attributable populated frames were not observed'

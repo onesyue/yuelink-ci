@@ -6,6 +6,11 @@ on:
     branches: [master, 'lane/**']
   workflow_dispatch:
     inputs:
+      windows_desktop:
+        description: Check both signed-channel Windows downloads in separate fresh desktops
+        required: false
+        type: boolean
+        default: false
       linux_appimage:
         description: Check the signed stable AppImage in an isolated native Linux desktop
         required: false
@@ -130,6 +135,28 @@ jobs:
             libx11-xcb1 libxss1 libxpresent1 libxv1 libva2 libvdpau1 libgbm1
       - name: Verify the public bytes, two populated frames and clean exit
         run: scripts/check-linux-desktop.sh
+
+  windows_desktop:
+    name: Windows desktop (${{ matrix.variant }})
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_desktop
+    needs: manifest_contract
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [portable, setup]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Verify the signed public release and stage the portable reference
+        shell: powershell
+        run: python -I -B scripts/fetch_windows_desktop.py '${{ matrix.variant }}'
+      - name: Check interactive desktop, application isolation, visible frames and exit
+        shell: powershell
+        run: ./scripts/check-windows-desktop.ps1 -Variant '${{ matrix.variant }}'
 
   source_version:
     name: YueLink source version gate

@@ -1,0 +1,2 @@
+# The desktop verifier compares the signed live bytes against this exact Git blob.
+tests/fixtures/update-manifest-v1.json -text
