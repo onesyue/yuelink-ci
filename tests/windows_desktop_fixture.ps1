@@ -354,6 +354,91 @@ Test-DesktopDrain @('dedicated','absent') 2
 Test-DesktopDrain @('shared') 5
 Write-Host 'Cache controls passed (read only)'
 
+# The handle source is synthetic. Controls never inspect an actual host.
+function Test-DesktopHolder([string] $Case, [string] $Expected) {
+    $now = [datetime]::UtcNow.AddMinutes(-1)
+    $account = @{ SID=@{ Value='S-1-5-21-5-7-11-1008' } }
+    $holder = @{ Id=41; Stamp=$now.ToFileTimeUtc() }
+    $observed = @($holder)
+    if ($Case -eq 'free') { $observed = @() }
+    if ($Case -eq 'multiple') { $observed += $holder }
+    if ($Case -eq 'stale') { $holder.Stamp++ }
+    $since = if ($Case -eq 'early') { $now.AddSeconds(1) } else { $now.AddSeconds(-10) }
+    $metrics = @{ probes=0 }
+    function Get-Process($Id, $ErrorAction) {
+        if ($Id -ne 41 -or $ErrorAction -ne 'Stop') { throw 'Unexpected PID' }
+        $metrics.probes++
+        if ($Case -eq 'vanished') { throw 'Untrusted lookup message' }
+        $start = if ($Case -eq 'reused' -and $metrics.probes -gt 1) { $now.AddTicks(1) } else { $now }
+        @{ Id=$Id; StartTime=$start; SessionId=2 }
+    }
+    function Get-CimInstance($ClassName, $Filter, $ErrorAction, $OperationTimeoutSec) {
+        if ($ClassName -ne 'Win32_Process' -or $Filter -ne 'ProcessId=41' -or
+            $OperationTimeoutSec -ne 3 -or $ErrorAction -ne 'Stop') { throw 'Unexpected query' }
+        $path = if ($Case -eq 'other') { 'C:\private\taskhostw.exe' } else { 'C:\Windows\System32\taskhostw.exe' }
+        $sid = if ($Case -eq 'session') { 0 } else { 2 }
+        @{ ProcessId=41; ExecutablePath=$path; SessionId=$sid }
+    }
+    function Invoke-CimMethod($InputObject, $MethodName, $ErrorAction, $OperationTimeoutSec) {
+        if ($InputObject.ProcessId -ne 41 -or $MethodName -ne 'GetOwnerSid' -or
+            $OperationTimeoutSec -ne 3 -or $ErrorAction -ne 'Stop') { throw 'Unexpected owner query' }
+        if ($Case -eq 'denied') { return @{ ReturnValue=2; Sid=$null } }
+        $id = if ($Case -eq 'foreign') { 'S-1-5-21-5-7-11-9999' } else { $account.SID.Value }
+        @{ ReturnValue=0; Sid=$id }
+    }
+    $result = @(Get-DesktopHolderState $observed $account 2 $since)
+    if ($result.Count -ne 1 -or $result[0] -cne $Expected) { throw "Unexpected holder category for $Case" }
+}
+Test-DesktopHolder 'normal' 'user-task'
+Test-DesktopHolder 'other' 'user-other'
+Test-DesktopHolder 'session' 'other-session'
+Test-DesktopHolder 'foreign' 'foreign'
+Test-DesktopHolder 'multiple' 'multiple'
+Test-DesktopHolder 'free' 'free'
+Test-DesktopHolder 'early' 'older'
+foreach ($kind in 'stale','reused','vanished','denied') { Test-DesktopHolder $kind 'unknown' }
+
+function Test-CacheQuery([string] $Case, [int] $Expected, [int] $Delay) {
+    $metrics = @{ reads=0; delay=0; closes=0 }
+    function Start-Sleep([int] $Seconds) { $metrics.delay += $Seconds }
+    function New-DesktopCacheQuery($Name) {
+        $stub = [pscustomobject]@{}
+        $stub | Add-Member ScriptMethod Register {
+            if ($Case -eq 'registration') { throw 'Private registration failure' }
+        }
+        $stub | Add-Member ScriptMethod Read {
+            $metrics.reads++
+            if ($Case -eq 'denied') { throw 'Untrusted error' }
+            return @()
+        }
+        $stub | Add-Member ScriptMethod Close {
+            $metrics.closes++
+            if ($Case -eq 'close') { throw 'Private error' }
+        }
+        return $stub
+    }
+    function Get-DesktopHolderState {
+        if ($Case -eq 'busy') { return 'user-task' }
+        if ($Case -eq 'drain' -and $metrics.reads -eq 1) { return 'user-other' }
+        return 'free'
+    }
+    $failed = $false
+    try { Wait-DesktopCacheFile @{ Name='YLTest0123456789ab' } 2 ([datetime]::UtcNow) 6>$null }
+    catch {
+        if ($_.Exception.Message -cne 'Cache query did not close') { throw }
+        $failed = $true
+    }
+    if ($metrics.reads -ne $Expected -or $metrics.delay -ne $Delay -or $metrics.closes -ne 1 -or
+        $failed -ne ($Case -eq 'close')) { throw "Unexpected query lifetime for $Case" }
+}
+Test-CacheQuery 'registration' 0 0
+Test-CacheQuery 'free' 1 0
+Test-CacheQuery 'denied' 1 0
+Test-CacheQuery 'close' 1 0
+Test-CacheQuery 'drain' 2 3
+Test-CacheQuery 'busy' 7 330
+Write-Host 'Cache owner controls passed (observations only)'
+
 $value = New-DesktopSecret
 try {
     if ($value -isnot [Security.SecureString] -or $value.Length -ne 48 -or -not $value.IsReadOnly()) {

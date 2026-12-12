@@ -102,6 +102,7 @@ if ((Test-Path -LiteralPath "$env:ProgramFiles\YueLink") -or
 }
 # Compile once in the controller's protected directory. Both logons must
 # use this exact observer, without invoking a compiler in the new profile.
+Add-Type -LiteralPath "$PSScriptRoot\WindowsCacheQuery.cs"
 $null = New-Item -ItemType Directory -Path $stageDir
 $observerPath = Join-Path $stageDir 'WindowsDesktop.dll'
 Add-Type -LiteralPath "$PSScriptRoot\WindowsDesktop.cs" -OutputAssembly $observerPath -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
@@ -179,6 +180,7 @@ try {
     Assert-Payload
     Invoke-DesktopUser observe $credential $account
     Wait-DesktopCache $account $session $since $baseline
+    Wait-DesktopCacheFile $account $session $since
 } finally {
     $secret.Dispose()
     if ($null -ne $account) { Remove-DesktopFixture $account }

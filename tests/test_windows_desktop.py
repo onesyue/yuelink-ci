@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import stat
 import tempfile
 import unittest
@@ -207,6 +208,42 @@ class WindowsPackageTests(unittest.TestCase):
         )
         self.assertIn(
             "Cache controls passed (read only)",
+            (ROOT / "tests/windows_desktop_fixture.ps1").read_text(),
+        )
+
+    def test_controller_only_observes_the_fixed_cache_marker(self):
+        main = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        view = (ROOT / "scripts/windows-desktop-cache.ps1").read_text()
+        native = (ROOT / "scripts/WindowsCacheQuery.cs").read_text()
+        self.assertEqual(main.count("WindowsCacheQuery.cs"), 1)
+        self.assertNotIn("WindowsCacheQuery", worker)
+        self.assertLess(main.index("WindowsCacheQuery.cs"), main.index("New-LocalUser"))
+        self.assertLess(
+            main.index("Invoke-DesktopUser observe"),
+            main.index("Wait-DesktopCacheFile"),
+        )
+        self.assertLess(
+            main.index("Wait-DesktopCacheFile"), main.index("Remove-DesktopFixture")
+        )
+        self.assertIn("WebCacheLock.dat", native)
+        self.assertIn("FileAttributes.ReparsePoint", native)
+        self.assertIn("DllImportSearchPath.System32", native)
+        self.assertEqual(
+            sorted(re.findall(r"extern int (Rm\w+)\(", native)),
+            ["RmEndSession", "RmGetList", "RmRegisterResources", "RmStartSession"],
+        )
+        self.assertNotRegex(
+            native,
+            r"(?i)Shutdown|StopProcess|Kill\(|Terminate|RmRestart|[.]Delete\(|[.]OpenWrite|"
+            r"[.]WriteAll|RegistryKey|Console\.|ReadAll|EnumerateFiles|GetFiles\(",
+        )
+        self.assertIn("ToFileTimeUtc()", view)
+        self.assertIn("GetOwnerSid", view)
+        self.assertIn("finally", view)
+        self.assertIn("$query.Close()", view)
+        self.assertIn(
+            "Cache owner controls passed (observations only)",
             (ROOT / "tests/windows_desktop_fixture.ps1").read_text(),
         )
 

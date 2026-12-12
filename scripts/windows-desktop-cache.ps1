@@ -50,3 +50,52 @@ function Wait-DesktopCache($Account, [int] $SessionId, [datetime] $Since, $Basel
         if ($state -notin 'dedicated','shared') { return }
     }
 }
+
+# A scheduled task snapshot cannot show every user of the cache marker.
+# Observe the reported process generation on both sides of the SID lookup.
+function Get-DesktopHolderState([array] $Holders, $Account, [int] $SessionId, [datetime] $Since) {
+    if (-not $Holders.Count) { return 'free' }
+    if ($Holders.Count -ne 1) { return 'multiple' }
+    $entry = $Holders[0]
+    try {
+        if ($entry.Id -le 0 -or $entry.Stamp -le 0) { return 'unknown' }
+        $first = Get-Process -Id $entry.Id -ErrorAction Stop
+        if ($first.Id -ne $entry.Id -or $first.StartTime.ToFileTimeUtc() -ne $entry.Stamp) { return 'unknown' }
+        if ($first.StartTime.ToUniversalTime() -lt $Since) { return 'older' }
+        $rows = @(Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.Id)" -OperationTimeoutSec 3 -ErrorAction Stop)
+        if ($rows.Count -ne 1 -or $rows[0].ProcessId -ne $entry.Id) { return 'unknown' }
+        $identity = Invoke-CimMethod -InputObject $rows[0] -MethodName GetOwnerSid -OperationTimeoutSec 3 -ErrorAction Stop
+        $last = Get-Process -Id $entry.Id -ErrorAction Stop
+        if ($last.Id -ne $entry.Id -or $last.StartTime.ToFileTimeUtc() -ne $entry.Stamp -or
+            $identity.ReturnValue -ne 0 -or -not $identity.Sid) { return 'unknown' }
+        if ($identity.Sid -ne $Account.SID.Value) { return 'foreign' }
+        if ($first.SessionId -ne $SessionId -or $last.SessionId -ne $SessionId -or
+            $rows[0].SessionId -ne $SessionId) { return 'other-session' }
+        if ($rows[0].ExecutablePath -eq 'C:\Windows\System32\taskhostw.exe') { return 'user-task' }
+        return 'user-other'
+    } catch { return 'unknown' }
+}
+
+function New-DesktopCacheQuery([string] $Name) {
+    return [WindowsCacheQuery]::Create($Name)
+}
+
+function Wait-DesktopCacheFile($Account, [int] $SessionId, [datetime] $Since) {
+    $query = $null
+    try {
+        $query = New-DesktopCacheQuery $Account.Name
+        $query.Register()
+        foreach ($pause in 0,3,12,30,45,90,150) {
+            if ($pause) { Start-Sleep -Seconds $pause }
+            $state = Get-DesktopHolderState @($query.Read()) $Account $SessionId $Since
+            Write-Host "Disposable marker owner=$state"
+            if ($state -notin 'user-task','user-other') { return }
+        }
+    } catch {
+        Write-Host 'Disposable marker owner=unavailable'
+    } finally {
+        if ($null -ne $query) {
+            try { $query.Close() } catch { throw 'Cache query did not close' }
+        }
+    }
+}
