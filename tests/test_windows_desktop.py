@@ -141,8 +141,30 @@ class WindowsPackageTests(unittest.TestCase):
         self.assertIn("$Rule.CimInstanceProperties", policy)
         self.assertIn("@($fields['EnforcementStatus'].Value)", policy)
         self.assertIn("$status.Count -ne 1", policy)
-        self.assertIn("$status[0] -ne 1", policy)
-        self.assertIn("Enabled = 1; Action = 4; Profiles = 0; Direction = 1", policy)
+        self.assertIn("$status[0] -ne $required", policy)
+        self.assertIn(
+            "if ($ActiveProfiles -contains $Profile) { 1 } else { 5 }", policy
+        )
+        self.assertIn("Domain = 1; Private = 2; Public = 4", policy)
+        self.assertIn(
+            "Enabled = 1; Action = 4; Profiles = $bits[$Profile]; Direction = 1", policy
+        )
+        self.assertIn(
+            "foreach ($profileName in 'Domain','Private','Public')", controller
+        )
+        self.assertIn(
+            "-Action Block -Program $program -Profile $profileName", controller
+        )
+        self.assertIn(
+            "-Profile $rules[$key].profile -ActiveProfiles $inUse", controller
+        )
+        self.assertEqual(
+            controller.count(
+                "Get-DesktopProfiles -Connections @(Get-NetConnectionProfile)"
+            ),
+            2,
+        )
+        self.assertIn("Compare-Object $inUse $after", controller)
         self.assertIn("$expected.Direction = 2", policy)
         self.assertIn("[string]::Equals($Filter.Program, $Program,", policy)
         workflow = (ROOT / ".github/workflows/policy-ci.yml").read_text()

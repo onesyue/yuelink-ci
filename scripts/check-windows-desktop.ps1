@@ -53,11 +53,12 @@ function Read-Signature([string] $Path) {
 function Assert-ProgramIsolation {
     if ((Get-Service MpsSvc).Status -ne 'Running') { throw 'Windows Firewall unavailable' }
     $profiles = @(Get-NetFirewallProfile -PolicyStore ActiveStore)
-    if ($profiles.Count -ne 3 -or @($profiles | Where-Object {
+    if ($profiles.Count -ne 3 -or (($profiles.Name | Sort-Object) -join ',') -ne 'Domain,Private,Public' -or @($profiles | Where-Object {
         $_.Enabled -ne 'True' -or $_.AllowLocalFirewallRules -eq 'False'
     }).Count) {
         throw 'The active policy does not allow application isolation'
     }
+    $inUse = @(Get-DesktopProfiles -Connections @(Get-NetConnectionProfile))
     foreach ($key in $rules.Keys) {
         $active = @(Get-NetFirewallRule -PolicyStore ActiveStore -Name $key)
         if ($active.Count -ne 1 -or $active[0].Name -ne $key) {
@@ -65,9 +66,12 @@ function Assert-ProgramIsolation {
         }
         $filters = @($active[0] | Get-NetFirewallApplicationFilter)
         if ($filters.Count -ne 1) { throw 'Missing application firewall coverage (expected a unique program)' }
-        Assert-DesktopBlock -Rule $active[0] -Filter $filters[0] -Direction $rules[$key].direction -Program $rules[$key].program
+        Assert-DesktopBlock -Rule $active[0] -Filter $filters[0] -Direction $rules[$key].direction `
+            -Program $rules[$key].program -Profile $rules[$key].profile -ActiveProfiles $inUse
     }
-    Write-Host "ActiveStore program blocks verified=$($rules.Count)"
+    $after = @(Get-DesktopProfiles -Connections @(Get-NetConnectionProfile))
+    if (Compare-Object $inUse $after) { throw 'Network profiles changed during verification' }
+    Write-Host "ActiveStore program blocks verified=$($rules.Count) active=$($inUse -join ',')"
 }
 
 function Assert-Payload {
@@ -111,9 +115,11 @@ $paths = @($programs | ForEach-Object { Join-Path $target $_ })
 if ($Variant -eq 'setup') { $paths += $setup }
 foreach ($program in $paths) {
     foreach ($direction in 'Inbound','Outbound') {
-        $key = 'DesktopCheck-' + [Guid]::NewGuid().ToString('N')
-        New-NetFirewallRule -Name $key -DisplayName $key -Direction $direction -Action Block -Program $program -Profile Any | Out-Null
-        $rules[$key] = @{ program = $program; direction = $direction }
+        foreach ($profileName in 'Domain','Private','Public') {
+            $key = 'DesktopCheck-' + [Guid]::NewGuid().ToString('N')
+            New-NetFirewallRule -Name $key -DisplayName $key -Direction $direction -Action Block -Program $program -Profile $profileName | Out-Null
+            $rules[$key] = @{ program = $program; direction = $direction; profile = $profileName }
+        }
     }
 }
 Assert-ProgramIsolation
