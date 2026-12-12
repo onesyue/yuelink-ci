@@ -1,0 +1,106 @@
+# Runs only under the trial's disposable local standard user.
+param(
+    [Parameter(Mandatory)][ValidateSet('probe','observe')][string] $Phase,
+    [Parameter(Mandatory)][ValidateSet('portable','setup')][string] $Variant,
+    [Parameter(Mandatory)][ValidatePattern('^S-1-5-21-[0-9-]+$')][string] $ExpectedSid,
+    [Parameter(Mandatory)][int] $ExpectedSession
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$stage = 'identity'
+try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    $self = [Diagnostics.Process]::GetCurrentProcess()
+    if ($identity.User.Value -ne $ExpectedSid -or $self.SessionId -ne $ExpectedSession -or
+        $ExpectedSession -le 0 -or $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Standard fixture identity required'
+    }
+    $stage = 'environment'
+    if (@(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ACTIONS_|GITHUB_|RUNNER_|GH_TOKEN|SYSTEM_ACCESSTOKEN)' }).Count) {
+        throw 'Unexpected CI environment'
+    }
+    $name = $identity.Name.Split('\')[-1]
+    $profileRoot = [Environment]::GetFolderPath('UserProfile')
+    $data = [Environment]::GetFolderPath('ApplicationData')
+    if ($PSScriptRoot -ne "$env:SystemDrive\Program Files\$name" -or
+        $name -notmatch '^YLTest[0-9a-f]{12}$' -or $profileRoot -ne "$env:SystemDrive\Users\$name" -or
+        $data -ne "$profileRoot\AppData\Roaming") { throw 'A fresh local Windows profile is required' }
+    $profileDir = Join-Path $data 'com.yueto\YueLink'
+    if (Test-Path -LiteralPath $profileDir) { throw 'Existing app settings' }
+    $env:TEMP = $env:TMP = Join-Path $profileRoot 'AppData\Local\Temp'
+    $null = [IO.Directory]::CreateDirectory($env:TEMP)
+    $stage = 'integrity'
+    Add-Type -Path "$PSScriptRoot\WindowsDesktop.cs" -ReferencedAssemblies 'System.Drawing','System.Windows.Forms','System','System.Core'
+    [WindowsDesktop]::RequireStandard($self)
+    $stage = 'desktop'
+    [WindowsDesktop]::ProveDesktop()
+    Write-Output "Standard desktop session=$ExpectedSession phase=$Phase"
+    if ($Phase -eq 'probe') { exit 0 }
+
+    $stage = 'settings'
+    $target = if ($Variant -eq 'setup') { "$PSScriptRoot\installed" } else { "$PSScriptRoot\portable" }
+    $exe = Join-Path $target 'yuelink.exe'
+    $limits = Get-Content -LiteralPath "$PSScriptRoot\limits.json" -Raw | ConvertFrom-Json
+    $deadline = $limits.deadline
+    $poll = $limits.poll
+    $minimumColors = $limits.colors
+    $minimumPercent = $limits.percent
+    $interval = $limits.interval
+    $closeMs = $limits.closeMs
+    New-Item -ItemType Directory -Path $profileDir | Out-Null
+    $settings = [IO.File]::Open((Join-Path $profileDir 'settings.json'), [IO.FileMode]::CreateNew)
+    try {
+        $fixture = '{"__schema_version":1,"closeBehavior":"exit","autoConnect":false,"bootAutoConnect":false}'
+        $bytes = [Text.Encoding]::UTF8.GetBytes($fixture)
+        $settings.Write($bytes, 0, $bytes.Length)
+    } finally { $settings.Dispose() }
+
+    $stage = 'launch'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $app = Start-Process -FilePath $exe -WorkingDirectory $target -PassThru
+    if ($app.Path -ne $exe -or $app.SessionId -ne $ExpectedSession) { throw 'Unexpected application' }
+    [WindowsDesktop]::RequireStandard($app)
+    $stage = 'frames'
+    $started = $app.StartTime
+    $window = [IntPtr]::Zero
+    $first = $null
+    while ($clock.Elapsed.TotalSeconds -lt $deadline) {
+        $app.Refresh()
+        if ($app.HasExited) { throw "Application exited early $($app.ExitCode)" }
+        Start-Sleep -Milliseconds (1000 * $poll)
+        if ($window -eq [IntPtr]::Zero) {
+            if (-not [WindowsDesktop]::Owned($app, $app.MainWindowHandle)) { continue }
+            $window = $app.MainWindowHandle
+            [WindowsDesktop]::Fit($app, $window)
+            continue
+        }
+        $frame = [WindowsDesktop]::Sample($app, $window)
+        if ($frame.colors -lt $minimumColors -or $frame.nonModal * 100 -lt $frame.samples * $minimumPercent) { continue }
+        $engine = @($app.Modules | Where-Object { $_.FileName -eq "$target\flutter_windows.dll" })
+        if ($engine.Count -ne 1 -or $app.StartTime -ne $started -or $app.Path -ne $exe) { throw 'Engine identity mismatch' }
+        $elapsed = $clock.ElapsedMilliseconds
+        Write-Output "Frame pid=$($app.Id) window=$window elapsed_ms=$elapsed $($frame | ConvertTo-Json -Compress)"
+        if ($null -eq $first) {
+            $first = $elapsed
+            Start-Sleep -Milliseconds (1000 * $interval)
+            continue
+        }
+        if ($elapsed - $first -lt 1000 * $interval -or $elapsed -gt 1000 * $deadline) { throw 'Frame timing failed' }
+        if (-not [WindowsDesktop]::Owned($app, $window)) { throw 'Lost the captured window' }
+        $stage = 'close'
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        if (-not $app.CloseMainWindow() -or -not $app.WaitForExit($closeMs)) { throw 'Normal close failed' }
+        $timer.Stop()
+        if ($app.ExitCode -ne 0 -or $timer.ElapsedMilliseconds -gt $closeMs -or [WindowsDesktop]::IsWindow($window)) {
+            throw 'Window or process failed to close cleanly'
+        }
+        Write-Output "WM_CLOSE pid=$($app.Id) exit=0 close_ms=$($timer.ElapsedMilliseconds)"
+        exit 0
+    }
+    throw 'Two attributable populated frames were not observed'
+} catch {
+    Write-Output "Rejected phase=$stage"
+    exit 1
+}

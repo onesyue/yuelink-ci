@@ -160,6 +160,7 @@ jobs:
         shell: powershell
         run: |
           ./tests/windows_desktop_firewall.ps1
+          ./tests/windows_desktop_fixture.ps1
           ./scripts/check-windows-desktop.ps1 -Variant "$env:DESKTOP_VARIANT"
 
   source_version:

@@ -111,34 +111,59 @@ class WindowsPackageTests(unittest.TestCase):
         attributes = (ROOT / ".gitattributes").read_text().splitlines()
         self.assertIn("tests/fixtures/update-manifest-v1.json -text", attributes)
 
-    def test_only_the_standard_user_branch_can_launch_the_interactive_app(self):
-        script = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
-        launch, controller = script.split("if (-not $admin)", 1)
-        self.assertIn("if ($StandardLaunch)", launch)
+    def test_isolated_windows_user_is_acquired_and_released_by_identity(self):
+        controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
         self.assertLess(
-            launch.index("if ($admin)"), launch.index("Start-Process -FilePath $exe")
+            controller.index("RUNNER_ENVIRONMENT"), controller.index("New-LocalUser")
         )
-        self.assertIn("RequireStandard($child)", launch)
-        self.assertNotIn("Start-Process -FilePath $exe", controller)
-        self.assertIn("RequireStandard($app)", controller)
+        self.assertIn("$env:GITHUB_JOB -ne 'windows_desktop'", controller)
+        self.assertIn("GetFolderPath('ProgramFiles')", controller)
+        self.assertIn("-AccountExpires (Get-Date).AddMinutes(15)", controller)
+        self.assertIn("'S-1-5-32-545'", controller)
+        self.assertNotIn("'S-1-5-32-544'", controller)
+        self.assertLess(
+            controller.index("Invoke-DesktopUser probe"),
+            controller.index("Start-Process -FilePath $setup"),
+        )
+        self.assertLess(
+            controller.index("Assert-Payload\n"),
+            controller.index("Invoke-DesktopUser observe"),
+        )
+        self.assertIn("} finally {\n    $secret.Dispose()", controller)
+        self.assertIn("Remove-DesktopFixture $account", controller)
+        self.assertIn("Remove-LocalUser -SID $sid", fixture)
+        self.assertIn("$rows[0].SID -ne $sid.Value", fixture)
+        self.assertIn("Remove-CimInstance -InputObject $rows[0]", fixture)
+        self.assertIn("UseNewEnvironment = $true", fixture)
+        self.assertIn("LoadUserProfile = $true", fixture)
+        self.assertIn("GetOwnerSid", fixture)
+        self.assertIn("$identity.Sid -ne $sid", fixture)
+        self.assertIn("RequireStandard($app)", fixture)
+        self.assertNotIn("Start-Process -FilePath $exe", controller + fixture)
         self.assertIn("$status -ne 'NotSigned'", controller)
 
-    def test_basic_user_requires_verified_context_before_any_app_launch(self):
-        script = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
-        guard = "RequireStandard([Diagnostics.Process]::GetCurrentProcess())"
-        self.assertEqual(script.count("Start-Process -FilePath $exe"), 1)
-        self.assertLess(
-            script.index(guard), script.index("Start-Process -FilePath $exe")
-        )
-        self.assertLess(
-            script.index("RequireStandard($child)"), script.index("launched.pid")
-        )
-        self.assertIn("foreach ($path in $shell, $PSCommandPath)", script)
-        self.assertIn("$shell = Join-Path $PSHOME 'powershell.exe'", script)
-        self.assertIn("-File $PSCommandPath -Variant $Variant -StandardLaunch", script)
-        self.assertIn("& $runAs /trustlevel:0x20000 /machine:amd64 $command", script)
-        self.assertIn("Basic User harness rejected phase=$phase", script)
-        self.assertNotIn("-Verb RunAs", script)
+    def test_standard_observer_owns_the_real_profile_and_both_frames(self):
+        worker = (ROOT / "scripts/windows-desktop-user.ps1").read_text()
+        launch = worker.index("Start-Process -FilePath $exe")
+        for check in (
+            "$identity.User.Value -ne $ExpectedSid",
+            "$self.SessionId -ne $ExpectedSession",
+            "WindowsBuiltInRole]::Administrator",
+            "GetFolderPath('ApplicationData')",
+            "Existing app settings",
+            "Unexpected CI environment",
+            "RequireStandard($self)",
+            "ProveDesktop()",
+            "if ($Phase -eq 'probe')",
+            "[IO.FileMode]::CreateNew",
+        ):
+            self.assertLess(worker.index(check), launch, check)
+        self.assertIn("RequireStandard($app)", worker)
+        self.assertIn("Sample($app, $window)", worker)
+        self.assertIn("$app.CloseMainWindow()", worker)
+        self.assertNotIn("-Verb RunAs", worker)
+        self.assertNotIn("Set-Acl", worker)
 
     def test_active_firewall_has_one_fully_enforced_block_for_each_path(self):
         controller = (ROOT / "scripts/check-windows-desktop.ps1").read_text()
