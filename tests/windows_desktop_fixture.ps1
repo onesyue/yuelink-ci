@@ -45,3 +45,49 @@ Confirm-Rejection 3 'pid=42' 'pid=41'
 Confirm-Rejection 3 'exit=0' 'exit=1'
 Confirm-Rejection 3 '8000' '8001'
 Write-Host 'User fixture controls passed (2 accepted, 22 rejected)'
+
+# Windows PowerShell can return a process attached by ID. Its exit status
+# becomes unavailable if the first handle is requested after the process exits.
+function Test-DesktopProbe($HandleValue, $Result, [string] $Failure) {
+    $stageDir = $PSScriptRoot
+    $Variant = 'portable'
+    $session = 21
+    $deadline = 90
+    $account = @{ SID = @{ Value = 'test' } }
+    $child = [PSCustomObject]@{
+        Value = $HandleValue
+        Result = $Result
+        Pinned = $false
+        Finished = $false
+    }
+    $child | Add-Member ScriptProperty Handle {
+        if (-not $this.Finished) { $this.Pinned = $true }
+        $this.Value
+    }
+    $child | Add-Member ScriptMethod WaitForExit {
+        $this.Finished = $true
+        if ($args.Count -eq 1) { return $true }
+    }
+    $child | Add-Member ScriptProperty ExitCode {
+        if ($this.Finished -and $this.Pinned) { return $this.Result }
+        return $null
+    }
+    function Start-Process { return $child }
+    function Get-Content { return 'Standard desktop session=21 phase=probe' }
+    try {
+        Invoke-DesktopUser probe ([PSCredential]::Empty) $account 6>$null
+    } catch {
+        if ($Failure -and $_.Exception.Message.StartsWith($Failure)) { return }
+        throw
+    }
+    if ($Failure -or -not $child.Pinned -or -not $child.Finished) { throw 'Unexpected observer acceptance' }
+}
+$valid = [IntPtr]::new(42)
+Test-DesktopProbe $valid 0 ''
+Test-DesktopProbe $null 0 'Desktop observer handle unavailable'
+Test-DesktopProbe ([IntPtr]::Zero) 0 'Desktop observer handle unavailable'
+Test-DesktopProbe ([IntPtr]::new(-1)) 0 'Desktop observer handle unavailable'
+Test-DesktopProbe $valid $null 'Desktop observer exit code unavailable'
+Test-DesktopProbe $valid '0' 'Desktop observer exit code unavailable'
+Test-DesktopProbe $valid 1 'Standard desktop probe failed code=1 '
+Write-Host 'Observer lifetime controls passed (1 accepted, 6 rejected)'

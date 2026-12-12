@@ -59,6 +59,12 @@ function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredenti
         PassThru = $true
     }
     $observer = Start-Process @options
+    # Windows PowerShell attaches by PID when alternate credentials are used.
+    # Retain the process handle before waiting so ExitCode remains available.
+    $handle = $observer.Handle
+    if ($handle -isnot [IntPtr] -or $handle -eq [IntPtr]::Zero -or $handle -eq [IntPtr]::new(-1)) {
+        throw 'Desktop observer handle unavailable'
+    }
     $time = [Diagnostics.Stopwatch]::StartNew()
     $observed = $null
     while (-not $observer.WaitForExit(200)) {
@@ -79,9 +85,11 @@ function Invoke-DesktopUser([ValidateSet('probe','observe')] $Phase, [PSCredenti
     $observer.WaitForExit()
     if ($time.Elapsed.TotalSeconds -gt $deadline + 30) { throw 'Desktop observer timed out' }
     $lines = @(Get-Content -LiteralPath $output)
-    if ($observer.ExitCode -ne 0) {
+    $code = $observer.ExitCode
+    if ($code -isnot [int]) { throw 'Desktop observer exit code unavailable' }
+    if ($code -ne 0) {
         $reason = @($lines | Where-Object { $_ -cmatch '^Rejected phase=[a-z]{1,20}$' }) -join ','
-        throw "Standard desktop $Phase failed code=$($observer.ExitCode) $reason"
+        throw "Standard desktop $Phase failed code=$code $reason"
     }
     $expected = "Standard desktop session=$session phase=$Phase"
     if (-not $lines.Count -or $lines[0] -cne $expected) { throw 'Missing standard desktop control' }
