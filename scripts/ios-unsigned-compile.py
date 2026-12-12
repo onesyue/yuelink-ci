@@ -34,7 +34,24 @@ _SWIFT_LINE = re.compile(
 # libclash through SDK-specific search paths; simulator outputs belong in sim/.
 CONFIGURATION = "Debug"
 PRODUCT_DIRECTORY = "Debug-iphonesimulator"
-_SIMULATOR_PLATFORM = re.compile(r"platform (?:7|IOSSIMULATOR)\b")
+_SIMULATOR_PLATFORM = re.compile(r"platform[ \t]+(?:7|IOSSIMULATOR)")
+# Mach-O names of the native entry points consumed by PacketTunnelProvider.
+_TUNNEL_EXPORTS = frozenset(
+    [
+        "_ForceGc",
+        "_ForceGcNow",
+        "_FreeCString",
+        "_GetDataPlaneStats",
+        "_InitCore",
+        "_IsRunning",
+        "_NotifyNetworkChanged",
+        "_ResetDNS",
+        "_SetMemoryBudget",
+        "_StartCoreWithBorrowedTun",
+        "_StopCore",
+        "_ValidateConfigSyntax",
+    ]
+)
 
 
 def simulator_destination(payload: dict) -> str:
@@ -96,18 +113,98 @@ def swift_compile_issues(log: str) -> list[str]:
     return issues
 
 
-def product_issues(derived: Path) -> list[str]:
-    product = derived / "Build" / "Products" / PRODUCT_DIRECTORY / "Runner.app"
-    if not product.is_dir():
-        return ["Runner.app was not produced"]
+def simulator_archive_issues(text: str) -> list[str]:
+    """Check every object, including a member with no platform declaration."""
+    # otool -l prints a heading ending in "(member.o):" for each archive member.
+    preamble, *members = re.split(r"(?m)^.+\):[ \t]*$", text)
+    if members and re.search(r"(?m)^[ \t]*platform", preamble):
+        return ["platform outside an archive member"]
+    for member in members or [text]:
+        platforms = [
+            line.strip()
+            for line in member.splitlines()
+            if line.lstrip().startswith("platform")
+        ]
+        if len(platforms) != 1 or not _SIMULATOR_PLATFORM.fullmatch(platforms[0]):
+            return ["expected one iOS simulator platform per Mach-O image"]
     return []
 
 
-def simulator_archive_issues(text: str) -> list[str]:
-    """Reject an archive that is not marked as an iOS simulator binary."""
-    if _SIMULATOR_PLATFORM.search(text):
-        return []
-    return ["libclash.a is not an iOS simulator archive"]
+def _inspect(path: Path, *args: str) -> str:
+    result = _capture(
+        ["xcrun", *args, str(path)], path.parent, IOS_OTOOL_PROBE_TIMEOUT_SECONDS
+    )
+    if result.returncode or result.stderr.strip() or not result.stdout.strip():
+        raise ValueError(f"cannot inspect {path.name}")
+    return result.stdout
+
+
+def _simulator_image(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"missing native image {path.name}")
+    if _inspect(path, "lipo", "-archs").split() != ["arm64"]:
+        raise ValueError(f"unexpected architecture for {path.name}")
+    commands = _inspect(path, "otool", "-l")
+    if simulator_archive_issues(commands):
+        raise ValueError(f"unexpected platform for {path.name}")
+    return commands
+
+
+def _require_kernel(path: Path) -> None:
+    symbols = _inspect(path, "nm", "-gjU").splitlines()
+    if _TUNNEL_EXPORTS.difference(symbols):
+        raise ValueError(f"incomplete PacketTunnel exports in {path.name}")
+
+
+def _has_dylib_command(commands: str, command: str, name: str) -> bool:
+    return bool(
+        re.search(
+            rf"(?m)^[ \t]*cmd {command}\n[ \t]*cmdsize \d+\n"
+            rf"[ \t]*name {re.escape(name)} \(offset \d+\)$",
+            commands,
+        )
+    )
+
+
+def _linked_code(executable: Path) -> Path:
+    commands = _simulator_image(executable)
+    if not os.access(executable, os.X_OK) or not re.search(
+        r"(?m)^\s*cmd LC_MAIN$", commands
+    ):
+        raise ValueError(f"no executable entry point for {executable.name}")
+    # Xcode can put the linked code in a debug dylib behind a launch stub.
+    # Never use the existence of a sibling file as proof of that link.
+    names = re.findall(r"(?m)^\s*name\s+(\S+\.debug\.dylib)\s+", commands)
+    if not names:
+        return executable
+    library = executable.with_suffix(".debug.dylib")
+    expected = f"@rpath/{library.name}"
+    if names != [expected] or not _has_dylib_command(
+        commands, "LC_LOAD_DYLIB", expected
+    ):
+        raise ValueError(f"unexpected debug link for {executable.name}")
+    identity = _simulator_image(library)
+    if not _has_dylib_command(identity, "LC_ID_DYLIB", expected):
+        raise ValueError(f"unexpected debug library for {executable.name}")
+    return library
+
+
+def product_issues(derived: Path) -> list[str]:
+    product = derived / "Build" / "Products" / PRODUCT_DIRECTORY / "Runner.app"
+    extension = product / "PlugIns" / "PacketTunnel.appex"
+    if not product.is_dir():
+        return ["Runner.app was not produced"]
+    path = extension
+    while path != derived.parent:
+        if path.is_symlink():
+            return ["indirect product directory"]
+        path = path.parent
+    try:
+        _linked_code(product / "Runner")
+        _require_kernel(_linked_code(extension / "PacketTunnel"))
+    except ValueError as exc:
+        return [str(exc)]
+    return []
 
 
 def _emit_failure(text: str) -> None:
@@ -143,10 +240,16 @@ def _capture(
 
 def build_simulator_kernel(source: Path, log) -> None:
     """Build into PacketTunnel's simulator SDK library search directory."""
-    sdk = _capture(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], source,
-                   IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS)
-    cc = _capture(["xcrun", "--sdk", "iphonesimulator", "--find", "clang"], source,
-                   IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS)
+    sdk = _capture(
+        ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"],
+        source,
+        IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS,
+    )
+    cc = _capture(
+        ["xcrun", "--sdk", "iphonesimulator", "--find", "clang"],
+        source,
+        IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS,
+    )
     log.write(sdk.stdout + sdk.stderr + cc.stdout + cc.stderr)
     if (
         sdk.returncode != 0
@@ -193,10 +296,8 @@ def build_simulator_kernel(source: Path, log) -> None:
     ).returncode
     if code != 0:
         raise ValueError("kernel")
-    probe = _capture(["xcrun", "otool", "-l", str(archive)], source, IOS_OTOOL_PROBE_TIMEOUT_SECONDS)
-    log.write(probe.stdout + probe.stderr)
-    if probe.returncode != 0 or simulator_archive_issues(probe.stdout):
-        raise ValueError("kernel")
+    log.write(_simulator_image(archive))
+    _require_kernel(archive)
 
 
 def _exact_sha(value: str) -> str:

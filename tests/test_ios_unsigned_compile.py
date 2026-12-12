@@ -42,11 +42,15 @@ def _listing(available: bool, name: str = "iPhone 17") -> dict:
 
 class IosUnsignedCompileTests(unittest.TestCase):
     def test_native_build_limits_stay_pinned(self) -> None:
-        self.assertEqual(compile_mod.IOS_NATIVE_BUILD_TIMEOUT_SECONDS,
-                         constants.IOS_NATIVE_BUILD_TIMEOUT_SECONDS)
+        self.assertEqual(
+            compile_mod.IOS_NATIVE_BUILD_TIMEOUT_SECONDS,
+            constants.IOS_NATIVE_BUILD_TIMEOUT_SECONDS,
+        )
         self.assertEqual(constants.IOS_NATIVE_BUILD_TIMEOUT_SECONDS, 2400)
-        self.assertEqual(compile_mod.IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS,
-                         constants.IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS)
+        self.assertEqual(
+            compile_mod.IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS,
+            constants.IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS,
+        )
         self.assertEqual(constants.IOS_COMPILER_DISCOVERY_TIMEOUT_SECONDS, 60)
 
     def test_available_iphone_is_selected_from_simctl_json(self) -> None:
@@ -99,6 +103,20 @@ class IosUnsignedCompileTests(unittest.TestCase):
         )
         self.assertEqual(compile_mod.simulator_archive_issues("platform 7\n"), [])
 
+    def test_malformed_platform_and_every_archive_member_are_checked(self) -> None:
+        simulator = "libclash.a(go.o):\n  cmd LC_BUILD_VERSION\n platform 7\n"
+        self.assertEqual(compile_mod.simulator_archive_issues(simulator * 2), [])
+        for invalid in (
+            "platform 7 wrong",
+            "not a platform 7",
+            "platform IOSSIMULATOR\nplatform 2",
+            "platform 2\n" + simulator,
+            simulator + "libclash.a(other.o):\n cmd LC_VERSION_MIN_IPHONEOS",
+            simulator + "libclash.a(other.o):\n cmd LC_BUILD_VERSION\n platform 2",
+        ):
+            with self.subTest(report=invalid):
+                self.assertTrue(compile_mod.simulator_archive_issues(invalid))
+
     def test_prepare_step_targets_the_simulator(self) -> None:
         job = (ROOT / ".github/workflows/dial-gate.yml").read_text(encoding="utf-8")
         job = job.split("ios_unsigned_compile:", 1)[1]
@@ -132,6 +150,141 @@ class FailureDiagnosticsTests(unittest.TestCase):
         self.assertIn("<redacted-id>", stderr.getvalue())
 
 
+PLATFORM = "      cmd LC_BUILD_VERSION\n platform 7\n"
+EXPORTS = [
+    "_ForceGc",
+    "_ForceGcNow",
+    "_FreeCString",
+    "_GetDataPlaneStats",
+    "_InitCore",
+    "_IsRunning",
+    "_NotifyNetworkChanged",
+    "_ResetDNS",
+    "_SetMemoryBudget",
+    "_StartCoreWithBorrowedTun",
+    "_StopCore",
+    "_ValidateConfigSyntax",
+]
+
+
+class SimulatorProductTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.derived = Path(temp.name)
+        self.product = self.derived / "Build/Products/Debug-iphonesimulator/Runner.app"
+        self.extension = self.product / "PlugIns/PacketTunnel.appex"
+        self.extension.mkdir(parents=True)
+        self.runner = self.product / "Runner"
+        self.tunnel = self.extension / "PacketTunnel"
+        self.reports: dict[tuple[str, Path], str] = {}
+        self.probe = patch.object(compile_mod, "_capture", side_effect=self.capture)
+        self.probe.start()
+        self.addCleanup(self.probe.stop)
+
+    def capture(self, argv, cwd, timeout):
+        self.assertEqual(argv[0], "xcrun")
+        self.assertEqual(timeout, constants.IOS_OTOOL_PROBE_TIMEOUT_SECONDS)
+        command = " ".join(argv[1:-1])
+        report = self.reports.get((command, Path(argv[-1])))
+        if report is None:
+            return subprocess.CompletedProcess(argv, 1, "", "unavailable")
+        return subprocess.CompletedProcess(argv, 0, report, "")
+
+    def install(self, *, debug=False) -> None:
+        for binary in (self.runner, self.tunnel):
+            binary.write_bytes(b"fixture")
+            binary.chmod(0o755)
+            self.reports["lipo -archs", binary] = "arm64\n"
+            commands = PLATFORM + "      cmd LC_MAIN\n"
+            code = binary
+            if debug:
+                code = binary.with_suffix(".debug.dylib")
+                code.write_bytes(b"debug")
+                self.reports["lipo -archs", code] = "arm64\n"
+                link = f"     name @rpath/{code.name} (offset 24)\n"
+                commands += "      cmd LC_LOAD_DYLIB\n  cmdsize 56\n" + link
+                self.reports["otool -l", code] = (
+                    PLATFORM + "      cmd LC_ID_DYLIB\n  cmdsize 56\n" + link
+                )
+            self.reports["otool -l", binary] = commands
+            if binary == self.tunnel:
+                self.reports["nm -gjU", code] = "\n".join(EXPORTS) + "\n"
+
+    def test_empty_bundle_or_missing_extension_does_not_pass(self):
+        self.assertTrue(compile_mod.product_issues(self.derived))
+        self.install()
+        self.tunnel.unlink()
+        self.assertTrue(compile_mod.product_issues(self.derived))
+        self.tunnel.symlink_to(self.runner)
+        self.assertTrue(compile_mod.product_issues(self.derived))
+
+    def test_direct_link_and_debug_dylib_both_pass(self):
+        for debug in (False, True):
+            self.install(debug=debug)
+            self.assertEqual(compile_mod.product_issues(self.derived), [])
+
+    def test_redirected_plugin_directory_is_not_embedded(self):
+        self.install()
+        plugins = self.extension.parent
+        target = self.derived / "external"
+        plugins.rename(target)
+        plugins.symlink_to(target, target_is_directory=True)
+        self.assertTrue(compile_mod.product_issues(self.derived))
+
+    def test_failed_nm_or_non_executable_runner_is_rejected(self):
+        self.install()
+        self.runner.chmod(0o644)
+        self.assertTrue(compile_mod.product_issues(self.derived))
+        self.runner.chmod(0o755)
+        del self.reports["nm -gjU", self.tunnel]
+        self.assertTrue(compile_mod.product_issues(self.derived))
+
+    def test_only_the_linked_extension_image_can_supply_all_symbols(self):
+        for debug in (True, False):
+            self.install(debug=debug)
+            library = self.tunnel.with_suffix(".debug.dylib")
+            current, inactive = (
+                (library, self.tunnel) if debug else (self.tunnel, library)
+            )
+            self.reports["nm -gjU", inactive] = "\n".join(EXPORTS)
+            for symbol in EXPORTS:
+                with self.subTest(debug=debug, missing=symbol):
+                    self.reports["nm -gjU", current] = "\n".join(
+                        name if name != symbol else name + "V2" for name in EXPORTS
+                    )
+                    self.assertTrue(compile_mod.product_issues(self.derived))
+
+    def test_failed_probe_wrong_cpu_or_platform_on_any_image_fails(self):
+        self.install(debug=True)
+        for executable in (self.runner, self.tunnel):
+            for path in (executable, executable.with_suffix(".debug.dylib")):
+                for probe, bad in (
+                    ("lipo -archs", "x86_64\n"),
+                    ("lipo -archs", "arm64 x86_64\n"),
+                    ("otool -l", "platform 2\n"),
+                    ("otool -l", None),
+                ):
+                    with (
+                        self.subTest(image=path.name, probe=probe, bad=bad),
+                        patch.dict(self.reports, {(probe, path): bad}),
+                    ):
+                        self.assertTrue(compile_mod.product_issues(self.derived))
+
+    def test_missing_debug_dylib_or_wrong_link_is_not_a_direct_build(self):
+        self.install(debug=True)
+        self.reports["nm -gjU", self.tunnel] = "\n".join(EXPORTS)
+        key = ("otool -l", self.tunnel)
+        original = self.reports[key]
+        self.reports[key] = original.replace("@rpath/PacketTunnel.", "@rpath/Old.")
+        self.assertTrue(compile_mod.product_issues(self.derived))
+        self.reports[key] = original.replace("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB")
+        self.assertTrue(compile_mod.product_issues(self.derived))
+        self.reports[key] = original
+        self.tunnel.with_suffix(".debug.dylib").unlink()
+        self.assertTrue(compile_mod.product_issues(self.derived))
+
+
 class SimulatorKernelTests(unittest.TestCase):
     def test_build_installs_into_simulator_search_path_without_overwriting_device(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -154,7 +307,9 @@ class SimulatorKernelTests(unittest.TestCase):
             probes = [
                 subprocess.CompletedProcess([], 0, "/sdk\n", ""),
                 subprocess.CompletedProcess([], 0, "/clang\n", ""),
-                subprocess.CompletedProcess([], 0, "platform IOSSIMULATOR\n", ""),
+                subprocess.CompletedProcess([], 0, "arm64\n", ""),
+                subprocess.CompletedProcess([], 0, PLATFORM, ""),
+                subprocess.CompletedProcess([], 0, "\n".join(EXPORTS), ""),
             ]
             with (
                 patch.object(compile_mod, "_capture", side_effect=probes) as capture,
