@@ -6,6 +6,16 @@ on:
     branches: [master, 'lane/**']
   workflow_dispatch:
     inputs:
+      windows_desktop:
+        description: Check both signed-channel Windows downloads in separate fresh desktops
+        required: false
+        type: boolean
+        default: false
+      windows_identity_only:
+        description: Stop Windows desktop probes after the standard account check, before installation
+        required: false
+        type: boolean
+        default: false
       linux_appimage:
         description: Check the signed stable AppImage in an isolated native Linux desktop
         required: false
@@ -130,6 +140,34 @@ jobs:
             libx11-xcb1 libxss1 libxpresent1 libxv1 libva2 libvdpau1 libgbm1
       - name: Verify the public bytes, two populated frames and clean exit
         run: scripts/check-linux-desktop.sh
+
+  windows_desktop:
+    name: ${{ inputs.windows_identity_only && 'Windows identity only' || 'Windows desktop' }} (${{ matrix.variant }})
+    if: github.event_name == 'workflow_dispatch' && inputs.windows_desktop
+    needs: manifest_contract
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      DESKTOP_VARIANT: ${{ matrix.variant }}
+      IDENTITY_ONLY: ${{ inputs.windows_identity_only && 'true' || 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [portable, setup]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Verify the signed public release and stage the portable reference
+        shell: powershell
+        run: python -I -B scripts/fetch_windows_desktop.py "$env:DESKTOP_VARIANT"
+      - name: Check the selected Windows desktop scope
+        shell: powershell
+        run: |
+          ./tests/windows_desktop_firewall.ps1
+          ./tests/windows_desktop_fixture.ps1
+          ./scripts/check-windows-desktop.ps1 -Variant "$env:DESKTOP_VARIANT" -IdentityOnly:([bool]::Parse($env:IDENTITY_ONLY))
 
   source_version:
     name: YueLink source version gate
