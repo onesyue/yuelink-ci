@@ -147,7 +147,13 @@ Write-Host 'Lookup controls passed (1 accepted, 4 rejected)'
 function Test-ProfileCleanup([string] $Case, [string] $Expected, [int] $Requests) {
     $account = @{ Name=$variables.User; SID=@{ Value=$sid } }
     $fixtureSid = $entry.SID
-    $trace = @{ query=0; removed=0; pauses=0 }
+    $trace = @{ query=0; removed=0; pauses=0; evidence=0 }
+    function Get-DesktopResidue($Name) {
+        if ($Name -cne $variables.User -or -not $trace.removed -or $trace.pauses -ne 90) {
+            throw 'Premature diagnostic'
+        }
+        $trace.evidence++
+    }
     function Get-CimInstance($ClassName, $Filter, $ErrorAction) {
         if ($Filter -ne "SID='$fixtureSid'" -or $ClassName -ne 'Win32_UserProfile' -or
             $ErrorAction -ne 'Stop') { throw 'Invalid cleanup lookup' }
@@ -191,6 +197,7 @@ function Test-ProfileCleanup([string] $Case, [string] $Expected, [int] $Requests
     }
     $outcome = 'pass'
     try { Wait-DesktopProfileRemoval $account } catch { $outcome = $_.Exception.Message }
+    if ($trace.evidence -ne [int]($Case -in 'directory','reappeared')) { throw 'Unexpected diagnostic count' }
     if ($outcome -cne $Expected -or [int][bool]$trace.removed -ne $Requests -or
         ($Expected -eq 'pass' -and $trace.query -lt 2)) { throw "Unexpected cleanup result for $Case" }
 }
@@ -209,6 +216,57 @@ Test-ProfileCleanup 'query' 'Provider failed' 0
 Test-ProfileCleanup 'denied' 'Path unavailable' 0
 Test-ProfileCleanup 'removal' 'Removal failed' 1
 Write-Host 'Profile cleanup controls passed (3 accepted, 14 rejected)'
+
+# A failed cleanup can expose only category counts, even for untrusted names.
+function Test-DesktopResidue([string] $Case, [string] $Expected, [int] $Lookups) {
+    $trace = @{ reads=0; items=0 }
+    $root = 'C:\Users\YLTest0123456789ab'
+    function Get-Item($LiteralPath, [switch] $Force, $ErrorAction) {
+        $trace.reads++
+        if (-not $Force -or $ErrorAction -ne 'Stop') { throw 'Wrong lookup' }
+        if ($Case -eq 'denied') { throw 'private provider error' }
+        $flags = [IO.FileAttributes]::Directory
+        if (($Case -eq 'parent-link' -and $LiteralPath -eq 'C:\Users') -or
+            ($Case -eq 'root-link' -and $LiteralPath -eq $root)) {
+            $flags = $flags -bor [IO.FileAttributes]::ReparsePoint
+        }
+        if ($Case -eq 'file') { $flags = [IO.FileAttributes]::Normal }
+        $item = [pscustomobject]@{ FullName=$LiteralPath; Attributes=$flags }
+        $item | Add-Member ScriptMethod EnumerateFileSystemInfos {
+            $trace.items++
+            if ($this.FullName -eq $root) {
+                if ($Case -eq 'empty') { return }
+                if ($Case -eq 'many') {
+                    1..69 | ForEach-Object { @{ Name="personal$_"; Attributes=128 } }
+                    return
+                }
+                @{ Name='secret.dat'; Attributes=128 }
+                if ($Case -eq 'duplicate') { @{ Name='appdata'; Attributes=16 } }
+                @{ Name='private folder'; Attributes=16 }
+                @{ Name='AppData'; Attributes=$(if ($Case -eq 'child-link') { 1040 } else { 16 }) }
+            } elseif ($this.FullName -eq "$root\AppData") {
+                @{ Name="private-random"; Attributes=128 }
+            } else { throw 'Unexpected traversal' }
+        }
+        return $item
+    }
+    $name = if ($Case -eq 'unsafe') { 'YLTest..\bad' } else { 'YLTest0123456789ab' }
+    $lines = @(Get-DesktopResidue $name)
+    if (($lines -join '|') -cne $Expected -or $trace.reads -ne $Lookups) {
+        throw "Unexpected residue summary for $Case"
+    }
+}
+Test-DesktopResidue 'unsafe' 'unavailable' 0
+Test-DesktopResidue 'denied' 'unavailable' 1
+Test-DesktopResidue 'file' 'unavailable' 1
+Test-DesktopResidue 'parent-link' 'unavailable' 1
+Test-DesktopResidue 'root-link' 'unavailable' 2
+Test-DesktopResidue 'duplicate' 'unavailable' 2
+Test-DesktopResidue 'child-link' 'root f=1 d=1 l=1 capped=0' 2
+Test-DesktopResidue 'empty' 'root f=0 d=0 l=0 capped=0' 2
+Test-DesktopResidue 'many' 'root f=64 d=0 l=0 capped=1' 2
+Test-DesktopResidue 'nested' 'root f=1 d=2 l=0 capped=0|data f=1 d=0 l=0 capped=0' 3
+Write-Host 'Residue controls passed (10 bounded, no private output)'
 
 $value = New-DesktopSecret
 try {

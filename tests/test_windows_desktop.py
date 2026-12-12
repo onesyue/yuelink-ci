@@ -161,6 +161,25 @@ class WindowsPackageTests(unittest.TestCase):
             "Profile cleanup controls passed (3 accepted, 14 rejected)", controls
         )
 
+    def test_residual_profile_evidence_is_bounded_and_read_only(self):
+        fixture = (ROOT / "scripts/windows-desktop-fixture.ps1").read_text()
+        cleanup, view = fixture.split("function Get-DesktopResidue", 1)
+        view = view.split("function Set-DesktopEnvironment", 1)[0]
+        self.assertIn("if ($requested -and $state -eq 'directory')", cleanup)
+        self.assertIn("Get-DesktopResidue $Account.Name", cleanup)
+        self.assertIn('throw "Desktop profile cleanup timed out state=$state"', cleanup)
+        self.assertIn("FileAttributes]::ReparsePoint", view)
+        self.assertIn(".EnumerateFileSystemInfos()", view)
+        self.assertIn("-ge 64", view)
+        self.assertNotRegex(
+            view,
+            r"(?i)Remove-|Set-Item|Delete|Get-Content|ReadAll|Recurse|AllDirectories",
+        )
+        self.assertIn(
+            "Residue controls passed (10 bounded, no private output)",
+            (ROOT / "tests/windows_desktop_fixture.ps1").read_text(),
+        )
+
     def test_standard_observer_gets_the_local_profile_without_a_runner_environment(
         self,
     ):

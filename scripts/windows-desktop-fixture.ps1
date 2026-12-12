@@ -82,7 +82,64 @@ function Wait-DesktopProfileRemoval($Account) {
         }
         Start-Sleep -Milliseconds 500
     }
+    if ($requested -and $state -eq 'directory') {
+        foreach ($summary in (Get-DesktopResidue $Account.Name)) {
+            Write-Host "Desktop residue $summary"
+        }
+    }
     throw "Desktop profile cleanup timed out state=$state"
+}
+
+# Only summarize direct entries in these fixed locations. Never emit a name,
+# error string, path or SID supplied by the filesystem or the test account.
+function Get-DesktopResidue([string] $Name) {
+    if ($Name -cnotmatch '\AYLTest[0-9a-f]{12}\z') { return 'unavailable' }
+    $children = @{
+        root = @{ AppData='data'; Documents='docs' }
+        data = @{ Local='local'; LocalLow='low'; Roaming='roam' }
+        local = @{ Microsoft='system'; Temp='temp'; D3DSCache='graphics'; CrashDumps='crash'; 'com.yueto'='localVendor' }
+        system = @{ Windows='windows'; Edge='browser' }
+        roam = @{ 'com.yueto'='vendor'; Microsoft='roamSystem' }
+        vendor = @{ YueLink='app' }
+        localVendor = @{ YueLink='localApp' }
+    }
+    $reparse = [IO.FileAttributes]::ReparsePoint
+    $directory = [IO.FileAttributes]::Directory
+    try {
+        $parent = Get-Item -LiteralPath 'C:\Users' -Force -ErrorAction Stop
+        if ($parent.FullName -ne 'C:\Users' -or ($parent.Attributes -band ($directory -bor $reparse)) -ne $directory) {
+            return 'unavailable'
+        }
+        $pending = [Collections.Queue]::new()
+        $seen = @{}
+        $pending.Enqueue(@{ Area='root'; Path="C:\Users\$Name" })
+        while ($pending.Count) {
+            $next = $pending.Dequeue()
+            $folder = Get-Item -LiteralPath $next.Path -Force -ErrorAction Stop
+            if ($folder.FullName -ne $next.Path -or ($folder.Attributes -band ($directory -bor $reparse)) -ne $directory) {
+                return 'unavailable'
+            }
+            $area = $next.Area
+            $files = $dirs = $links = $capped = 0
+            foreach ($item in $folder.EnumerateFileSystemInfos()) {
+                if ($files + $dirs + $links -ge 64) { $capped = 1; break }
+                if ($item.Attributes -band $reparse) { $links++; continue }
+                if (-not ($item.Attributes -band $directory)) { $files++; continue }
+                $dirs++
+                if ($children.ContainsKey($area)) {
+                    foreach ($key in $children[$area].Keys) {
+                        if ([string]::Equals($key, $item.Name, [StringComparison]::OrdinalIgnoreCase)) {
+                            $child = $children[$area][$key]
+                            if ($seen.ContainsKey($child)) { return 'unavailable' }
+                            $seen[$child] = $true
+                            $pending.Enqueue(@{ Area=$child; Path="$($next.Path)\$key" })
+                        }
+                    }
+                }
+            }
+            "$area f=$files d=$dirs l=$links capped=$capped"
+        }
+    } catch { return 'unavailable' }
 }
 
 # A machine-generated logon environment can still include runner markers.
