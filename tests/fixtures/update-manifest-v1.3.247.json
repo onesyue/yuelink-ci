@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.247",
+  "channel": "stable",
+  "publishedAt": "2026-12-13T02:44:45Z",
+  "expiresAt": "2027-01-17T02:44:45Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "Android 的“始终开启的 VPN”在重启后会恢复你的分应用设置。如果白名单里的应用都已卸载，YueLink 会停止本次连接，提示你到“管理应用”重新选择。\n\n即使没有文件路径，连接列表也能显示进程名，并支持按进程名搜索。\n",
+  "notesEn": "On Android, Always-on VPN now restores your app selection after a restart. If none of the apps on your allowlist are still installed, YueLink pauses the connection and directs you to Manage Apps.\n\nThe connections list now shows and searches process names even when no file path is available.\n",
+  "sourceCommit": "8ffe9f48baa9572efc57ade485403680047a52ae",
+  "sha256SumsSha256": "c9333ca184bca8a400977f7202847232a7671bc34c69dffefc45245068e87706",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-arm64-v8a.apk",
+      "sha256": "16d6362f4567abb374bd3ff3219990c15e3e1b68461bcdd934303201534bca43"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-armeabi-v7a.apk",
+      "sha256": "2e50023ec2f5394110bac335cd768b7333d7537df0817d320136eff92361a4d6"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-x86_64.apk",
+      "sha256": "fc33c81abc21cb9bc3fc72b8e77e7c244ab1f4b178834d13a533338c41848f79"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-universal.apk",
+      "sha256": "dd31716d6438d65ac9667744725093dc6274e6173233970dfd27ec36966098e7"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-ios.ipa",
+      "sha256": "9c67afeacf4d67f0903bb31a8e939df7510d9af80e53d13d93efcca811685b0e"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-macos-universal.dmg",
+      "sha256": "ff50884b6289be65fb45b1e0dfc53c35b9cab43e9295de47c24618553a905993",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-windows-amd64-setup.exe",
+      "sha256": "238fb3350fe6609da313edbca205efe0c3a7097b2d271c54377c98adc752139e"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-windows-amd64-portable.zip",
+      "sha256": "db8c5385fb548478c2d518fb075f82417091908558da28ca1dc6e264e4a80dfd"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-linux-amd64.AppImage",
+      "sha256": "c587ac87dacda08305080e35a905706d06201a0639f802d66abc18c4ad94a624"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "b70547ed4b896a441ec24ad1b8636d494cc475950e29ca3bd9706b06f3ec5d21",
+    "sha256SumsSha256": "c9333ca184bca8a400977f7202847232a7671bc34c69dffefc45245068e87706",
+    "payloadBundleSha256": "ccf4fa5adfe8ea3f780d5b57966a9b3f4fe778fd1bba8363029760039e111534",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:/iX6y2woHh+gIHjN1hBivTRL9uE6kO0w6xPTkSVK2GodeaAeJJoAKEO96nTgi/oQxFEzqUMSY8Gxb/C6mt+vBg=="
+}
