@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.245",
+  "version": "1.3.247",
   "channel": "stable",
-  "publishedAt": "2026-12-12T11:33:03Z",
-  "expiresAt": "2027-01-16T11:33:03Z",
+  "publishedAt": "2026-12-13T02:44:45Z",
+  "expiresAt": "2027-01-17T02:44:45Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "在 Android 13 及以上版本中，如果你拒绝或关闭了通知权限提示，从文件选择器返回时就能直接确认导入，不会再次弹出提示。你仍可在系统设置中开启通知。\n",
-  "notesEn": "On Android 13 and later, returning from the file picker now takes you back to the import confirmation without repeating a notification prompt that you declined or dismissed. You can still enable notifications in Android settings.\n",
-  "sourceCommit": "b02586a23457ab3027aeacabbc4d164c7337c8b8",
-  "sha256SumsSha256": "5e5fa02c721160dbdf1132c31e277e047fc7f345e4e51ddd0d2805aba9a6d1e4",
+  "notes": "Android 的“始终开启的 VPN”在重启后会恢复你的分应用设置。如果白名单里的应用都已卸载，YueLink 会停止本次连接，提示你到“管理应用”重新选择。\n\n即使没有文件路径，连接列表也能显示进程名，并支持按进程名搜索。\n",
+  "notesEn": "On Android, Always-on VPN now restores your app selection after a restart. If none of the apps on your allowlist are still installed, YueLink pauses the connection and directs you to Manage Apps.\n\nThe connections list now shows and searches process names even when no file path is available.\n",
+  "sourceCommit": "8ffe9f48baa9572efc57ade485403680047a52ae",
+  "sha256SumsSha256": "c9333ca184bca8a400977f7202847232a7671bc34c69dffefc45245068e87706",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-android-arm64-v8a.apk",
-      "sha256": "cfa86c134afbb89280c7c63f9548b7a7ff02aeb2619ce466f983a3cf625b6242"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-arm64-v8a.apk",
+      "sha256": "16d6362f4567abb374bd3ff3219990c15e3e1b68461bcdd934303201534bca43"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-android-armeabi-v7a.apk",
-      "sha256": "3958422ee6fa36b7ce6f8ac697c1d9b1814dd623218735b5e8b8415f4eaa5749"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-armeabi-v7a.apk",
+      "sha256": "2e50023ec2f5394110bac335cd768b7333d7537df0817d320136eff92361a4d6"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-android-x86_64.apk",
-      "sha256": "9f046d3d405bfabb0ba09bfb2a3bd0a0ffe9cb058b5be895bd38d6bbf964680b"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-x86_64.apk",
+      "sha256": "fc33c81abc21cb9bc3fc72b8e77e7c244ab1f4b178834d13a533338c41848f79"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-android-universal.apk",
-      "sha256": "0e083324f40658b4fa1c688527938b3502eb5cb7a06283168bfa20f3e2c96716"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-android-universal.apk",
+      "sha256": "dd31716d6438d65ac9667744725093dc6274e6173233970dfd27ec36966098e7"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-ios.ipa",
-      "sha256": "023b93e919f2be93083028a104d2e5427048de2715a6a70d5a1756db9aac0412"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-ios.ipa",
+      "sha256": "9c67afeacf4d67f0903bb31a8e939df7510d9af80e53d13d93efcca811685b0e"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-macos-universal.dmg",
-      "sha256": "569c1c1167978681db219c54951d171e9e908778f1f4a23c305aa1199cf5a542",
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-macos-universal.dmg",
+      "sha256": "ff50884b6289be65fb45b1e0dfc53c35b9cab43e9295de47c24618553a905993",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-windows-amd64-setup.exe",
-      "sha256": "56d0074c39a91f9afda3977f138942eeaf3cb87b1e39d0b7fb05ad52892630f4"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-windows-amd64-setup.exe",
+      "sha256": "238fb3350fe6609da313edbca205efe0c3a7097b2d271c54377c98adc752139e"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-windows-amd64-portable.zip",
-      "sha256": "c2aa4d7a5d44a5470fb90e49b804a2e1167f5736f8e4edb7d3adcbf99dd6206c"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-windows-amd64-portable.zip",
+      "sha256": "db8c5385fb548478c2d518fb075f82417091908558da28ca1dc6e264e4a80dfd"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.245/YueLink-1.3.245-linux-amd64.AppImage",
-      "sha256": "0a3f4730d091da561b94d517cdcf64842f5fef640a3a845b36601b01557400cc"
+      "url": "https://yuetong.app/v1.3.247/YueLink-1.3.247-linux-amd64.AppImage",
+      "sha256": "c587ac87dacda08305080e35a905706d06201a0639f802d66abc18c4ad94a624"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "d1d2ed2bddd5d302c4082e98be14e0d7b1ebf15beb0f2f935af2998a1258e167",
-    "sha256SumsSha256": "5e5fa02c721160dbdf1132c31e277e047fc7f345e4e51ddd0d2805aba9a6d1e4",
-    "payloadBundleSha256": "14d4d91afe1ad68850fb9a9d80096d489d23a3ca7a24b63ad176444cb3dc822d",
+    "candidateSha256": "b70547ed4b896a441ec24ad1b8636d494cc475950e29ca3bd9706b06f3ec5d21",
+    "sha256SumsSha256": "c9333ca184bca8a400977f7202847232a7671bc34c69dffefc45245068e87706",
+    "payloadBundleSha256": "ccf4fa5adfe8ea3f780d5b57966a9b3f4fe778fd1bba8363029760039e111534",
     "payloadCount": 19
   },
-  "sig": "ed25519:6I/mBiXhLsfY9Uo3WCkJRaAr0vWAQfcPOZyOu6FGrYJtM1pqnPR6rUaJofik9dRS7Katm3b7LpDlbWdAh9ofDg=="
+  "sig": "ed25519:/iX6y2woHh+gIHjN1hBivTRL9uE6kO0w6xPTkSVK2GodeaAeJJoAKEO96nTgi/oQxFEzqUMSY8Gxb/C6mt+vBg=="
 }
