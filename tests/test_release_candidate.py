@@ -117,9 +117,20 @@ class CandidateTests(unittest.TestCase):
 
 
 class AbandonedTagTests(unittest.TestCase):
-    def test_registry_records_the_two_unpublishable_windows_releases(self):
-        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212", "v1.3.241"}))
+    def test_registry_records_only_unpublishable_releases(self):
+        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212", "v1.3.241", "v1.3.246"}))
         self.assertEqual(candidate.allocate_tag("1.3.240"), "v1.3.242")
+        self.assertEqual(candidate.allocate_tag("1.3.244"), "v1.3.245")
+
+    def test_cancelled_android_release_does_not_consume_an_extra_patch(self):
+        expected = candidate.allocate_tag("1.3.245")
+        self.assertEqual(expected, "v1.3.247")
+        self.assertEqual(candidate.allocate_tag("1.3.247"), "v1.3.248")
+        with patch.object(candidate, "live_tag", return_value=expected), patch.object(candidate, "pages") as pages:
+            for tag in ("v1.3.246", "v1.3.248"):
+                with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, r"live \+ 1 patch"):
+                    candidate.require_receipt(tag, SOURCE, BUILDER, "41")
+            pages.assert_not_called()
 
     def test_allocation_passes_only_over_recorded_abandoned_tags(self):
         burned = frozenset({"v1.3.212"})
