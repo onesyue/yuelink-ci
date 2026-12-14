@@ -638,6 +638,24 @@ jobs:
         with:
           go-version: ${{ needs.plan.outputs.go_version }}
           cache: false
+      - name: Restore Go module cache from master
+        id: gomod
+        if: env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cache_plan.outputs.gomod_path }}
+          key: ${{ steps.cache_plan.outputs.gomod_key }}
+          restore-keys: ${{ steps.cache_plan.outputs.gomod_restore_keys }}
+      - name: Restore Go compiler cache from master
+        id: gocache
+        if: env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cache_plan.outputs.gocache_path }}
+          key: ${{ steps.cache_plan.outputs.gocache_key }}
+          restore-keys: ${{ steps.cache_plan.outputs.gocache_restore_keys }}
       - name: Set up Flutter
         id: flutter
         if: (env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true') || (matrix.platform == 'android' && steps.gradle.outputs.cache-hit != 'true')
@@ -646,6 +664,7 @@ jobs:
           flutter-version: ${{ needs.plan.outputs.flutter_version }}
           cache: true
       - name: Restore shared pub dependencies
+        id: pub
         if: (env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true') || (matrix.platform == 'android' && steps.gradle.outputs.cache-hit != 'true')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -741,6 +760,24 @@ jobs:
         with:
           path: ${{ steps.cache_plan.outputs.linux_media_path }}
           key: ${{ steps.cache_plan.outputs.linux_media_key }}
+      - name: Save shared pub dependencies in master scope
+        if: github.ref == 'refs/heads/master' && steps.pub.outputs.cache-hit != 'true' && steps.flutter.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cache_plan.outputs.pub_path }}
+          key: ${{ steps.cache_plan.outputs.pub_key }}
+      - name: Save Go module cache in master scope
+        if: github.ref == 'refs/heads/master' && env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true' && steps.gomod.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cache_plan.outputs.gomod_path }}
+          key: ${{ steps.cache_plan.outputs.gomod_key }}
+      - name: Save Go compiler cache in master scope
+        if: github.ref == 'refs/heads/master' && env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true' && steps.gocache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cache_plan.outputs.gocache_path }}
+          key: ${{ steps.cache_plan.outputs.gocache_key }}
       - name: Save compiled core in master scope
         if: github.ref == 'refs/heads/master' && env.WARM_CORE == 'true' && steps.core.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

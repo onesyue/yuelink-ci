@@ -283,9 +283,25 @@ class WarmUpWorkflowBoundary(unittest.TestCase):
                     for nonmaster in ("refs/pull/1/merge", "refs/tags/v1.3.178", "refs/heads/feature"):
                         mutated = guard.replace("refs/heads/master", nonmaster)
                         self.assertFalse(mutated.startswith("github.ref == 'refs/heads/master' && "))
-        self.assertEqual(count, 6)
+        self.assertEqual(count, 9)
         self.assertNotRegex(dial, r"uses: actions/cache@")
         self.assertIn("key: ${{ steps.dial_kernel_cache.outputs.cache-primary-key }}", dial)
+
+    def test_source_attestation_pub_cache_warms_exact_build_matrix_key(self) -> None:
+        attest = (WORKFLOWS / "source-attestation.yml").read_text(encoding="utf-8")
+        attest_pub_keys = [
+            plan.field(block, "key")
+            for name, block in plan.steps(attest)
+            if name == "Restore pub cache (lockfile-verified)"
+        ]
+        self.assertEqual(len(attest_pub_keys), 3)
+        build_pub_keys = {
+            plan.field(block, "key")
+            for name, block in plan.steps(BUILD_MATRIX)
+            if name.startswith("Restore pub cache (lockfile-verified")
+        }
+        self.assertEqual(len(build_pub_keys), 1)
+        self.assertEqual(set(attest_pub_keys), build_pub_keys)
 
     def test_gradle_warms_even_when_core_was_cached(self) -> None:
         for name in ("Set up Flutter", "Restore shared pub dependencies"):

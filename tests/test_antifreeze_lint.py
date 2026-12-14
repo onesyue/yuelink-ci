@@ -83,6 +83,11 @@ class AntifreezeLintTests(unittest.TestCase):
                 or path.name.endswith("_test.dart")
             )
             and ".lane" not in path.relative_to(ROOT).parts
+            and not any(
+                (parent / ".git").exists()
+                for parent in path.parents
+                if parent != ROOT and ROOT in parent.parents
+            )
         }
         current = set(lint.test_sources(ROOT))
         legacy = {

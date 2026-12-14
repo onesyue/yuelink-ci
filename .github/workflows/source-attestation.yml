@@ -145,7 +145,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.pub-cache
-          key: yue-pub-v1-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-pub-v1-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
 
       - name: Resolve locked Flutter dependencies
         run: flutter pub get --enforce-lockfile
@@ -489,7 +489,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.pub-cache
-          key: yue-pub-v1-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-pub-v1-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
       - run: flutter config --enable-macos-desktop
       - run: flutter pub get --enforce-lockfile
       - run: dart run slang
@@ -558,7 +558,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~\AppData\Local\Pub\Cache
-          key: yue-pub-v1-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-pub-v1-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
       - run: flutter pub get --enforce-lockfile
       - run: dart run slang
       - run: dart run tool/windows_durability_probe.dart
