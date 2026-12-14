@@ -112,7 +112,7 @@ if [ "${1:-}" = "--same-source" ]; then
   chosen=""
   for page in 1 2 3 4 5; do
     GH_PROMPT_DISABLED=1 gh_read gh api \
-      "repos/$REPOSITORY/actions/workflows/source-attestation.yml/runs?status=success&branch=master&per_page=100&page=${page}" \
+      "repos/$REPOSITORY/actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&branch=master&per_page=100&page=${page}" \
       > "$page_json"
     list_filter='[.workflow_runs[]?
       | select((.head_sha | type == "string") and (.head_sha | test("^[0-9a-f]{40}$"))

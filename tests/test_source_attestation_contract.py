@@ -87,7 +87,7 @@ RELEASE_MARKERS = (
     'repos/onesyue/yuelink/git/ref/tags/$TAG',
     'repos/onesyue/yuelink/git/tags/$PRIVATE_TAG_OBJECT_SHA',
     '.verification.verified == true and .verification.reason == "valid"',
-    "actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&status=success",
+    "actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&head_sha=$BUILDER_COMMIT",
     '.display_title == \\"$ATTESTATION_TITLE\\"',
     '.head_sha == \\"$BUILDER_COMMIT\\"',
     '.conclusion == \\"success\\"',

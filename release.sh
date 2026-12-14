@@ -170,11 +170,12 @@ verify_builder_commit
 ATTESTATION_TITLE="Source attestation $SOURCE_COMMIT"
 ATTESTATION_RUN_ID="$(
   gh_read gh api \
-    'repos/onesyue/yuelink-ci/actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&status=success&per_page=100' \
+    "repos/onesyue/yuelink-ci/actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&head_sha=$BUILDER_COMMIT&per_page=100" \
     --jq ".workflow_runs
       | map(select(
           .display_title == \"$ATTESTATION_TITLE\" and
           .head_sha == \"$BUILDER_COMMIT\" and
+          .status == \"completed\" and
           .conclusion == \"success\"
         ))
       | sort_by(.created_at)

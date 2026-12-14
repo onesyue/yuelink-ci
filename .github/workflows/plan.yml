@@ -140,7 +140,7 @@ jobs:
             attestation_title="Source attestation $source_commit"
             runs_json="$(
               GH_PROMPT_DISABLED=1 gh api \
-                "repos/$REPOSITORY/actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&status=success&per_page=100" \
+                "repos/$REPOSITORY/actions/workflows/source-attestation.yml/runs?event=workflow_dispatch&head_sha=$TRIGGER_COMMIT&per_page=100" \
                 --paginate --slurp
             )"
             # Keep .head_sha == $TRIGGER_COMMIT exact: OIDC SLSA provenance
@@ -158,6 +158,7 @@ jobs:
                     .display_title == $title and
                     .head_sha == $builder and
                     .head_branch == "master" and
+                    .status == "completed" and
                     .conclusion == "success"
                   ))
                 | sort_by(.created_at)
