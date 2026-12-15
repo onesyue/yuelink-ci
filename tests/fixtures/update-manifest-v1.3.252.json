@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "keyId": "update-manifest-2026-01",
+  "version": "1.3.252",
+  "channel": "stable",
+  "publishedAt": "2026-12-14T22:24:47Z",
+  "expiresAt": "2027-01-18T22:24:47Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "notes": "休眠唤醒秒连与桌面恢复提效。\n\n- **长休眠唤醒即刻恢复**：iOS 与桌面端在同 Wi-Fi 休眠超过 60 秒唤醒后，自动驱逐过期 QUIC / Hysteria 2 复用连接并刷新上游 DNS 缓存（保留 Fake-IP 映射），消除锁屏唤醒后约 15 秒的首包等待黑洞。\n- **桌面服务模式自愈探针补齐**：独立特权进程 `yuelink-mihomo` 原生内置 `/yuelink/recovery/probe` 与 `/yuelink/network/changed` 接口，修复桌面 TUN 服务模式下的探针回退。\n- **iOS 隧道内存与握手防卡死加固**：内核层对 iOS Hysteria 2 接收窗口实施 `8 / 12 MiB` 硬上限保护并在重载前同步执行有界垃圾回收，补齐 8 秒异步握手超时与零协程首包超时计时器。\n- **仪表盘轻量渲染与细节打磨**：隔离每秒流量统计刷新范围、收口连接成功呼吸动效与暗色高对比度语义配色，并优化登录后自动连接准备态与系统托盘分组同步。\n",
+  "notesEn": "Instant sleep-wake recovery, native desktop TUN probes, and lighter dashboard rendering.\n\n- **Instant recovery after 60s+ sleep**: Waking from sleep of 60 seconds or longer on the same Wi-Fi network now immediately evicts stale multiplexed QUIC / Hysteria 2 transports and refreshes upstream DNS caches on both iOS PacketTunnel and Desktop while preserving Fake-IP mappings, eliminating the 15-second post-wake stall.\n- **Native recovery routes in Desktop TUN service mode**: Embedded `/yuelink/recovery/probe` and `/yuelink/network/changed` directly in `core/mihomo` so privileged `yuelink-mihomo` service-mode sessions support full in-core recovery probing without HTTP 404 fallbacks.\n- **Hardened iOS memory limits and non-blocking HY2 handshakes**: Enforced Go-level `8 / 12 MiB` Hysteria 2 QUIC receive-window caps on iOS, added bounded synchronous garbage collection before PacketTunnel reloads, defaulted Hysteria 2 handshake timeouts to 8 seconds, and replaced per-stream first-read watchdog goroutines with zero-goroutine timers.\n- **Lighter dashboard updates and UI polish**: Scoped 1 Hz daily traffic updates to their leaf strip to avoid full dashboard rebuilds, capped the connection confirmation halo to a single 1.8-second pulse, improved WCAG dark-mode contrast across 11 views, aligned system tray group selection, and added a calm post-login auto-connect preparation state.\n",
+  "sourceCommit": "75b361ee3d88dba9d9a68480f2d0dc31473561af",
+  "sha256SumsSha256": "d9312611e4997dd4a0bf626d86c72ce5c2b8e5f6fe9e4e988cbffd068e679627",
+  "platforms": {
+    "android-arm64-v8a": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-arm64-v8a.apk",
+      "sha256": "08d73fe983f7e983e6fe89eb96791a75067a7f5a7ec5dcb531debc7325ad3c3c"
+    },
+    "android-armeabi-v7a": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-armeabi-v7a.apk",
+      "sha256": "653bb330ae174c9418a0ee0bbd091f5506c72de95704caed521c5a7da3af4f13"
+    },
+    "android-x86_64": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-x86_64.apk",
+      "sha256": "15f9a3305ea599643d0d82afd0ae759a04aa45ad74afde27c4735425f59e943e"
+    },
+    "android-universal": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-universal.apk",
+      "sha256": "b7b95502aad34cfc38d4f694fa599a7edd39ebbb4a1d7ec8055dd9fa3ec226b4"
+    },
+    "ios": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-ios.ipa",
+      "sha256": "9c409a99b68616f580d25ba5d4c001331323af9392c515fd0fab2a5b2da2909d"
+    },
+    "macos-universal": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-macos-universal.dmg",
+      "sha256": "a8cecc6a859f9ec7d94cabeedb9640697cfb5c6bbe0371ab3b412f1e3262ba38",
+      "minimumSystemVersion": "13.0"
+    },
+    "windows-amd64-setup": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-windows-amd64-setup.exe",
+      "sha256": "740d2c6d028df1afe038beb5705e852a9e52c9c9039325593fc2416defc7daf8"
+    },
+    "windows-amd64-portable": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-windows-amd64-portable.zip",
+      "sha256": "7ebca174364966e81f26c6fd535119e8bc51e3380767b0ed17567961a6970cfc"
+    },
+    "linux-amd64-appimage": {
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-linux-amd64.AppImage",
+      "sha256": "d2377ee3082e6a3ddbf4fca1f548c1966fef4ee4c5c8967215dd16ef3de75e5f"
+    }
+  },
+  "compatibility": {
+    "schemaVersion": 1,
+    "policyRevision": 1,
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "transitionDays": 90,
+    "enforcement": "observe",
+    "unknownClient": "unverified",
+    "releases": [
+      {
+        "product": "sing-box",
+        "version": "1.13.21",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz",
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      },
+      {
+        "product": "sing-box",
+        "version": "1.14.3",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "evidence": {
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz",
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e"
+        },
+        "certifications": [],
+        "maintainedLatest": null
+      }
+    ],
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4"
+  },
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "572a3124f7a552e7529d12f24e4577e545afdb47be093eaa523fa3306f9ceefb",
+    "sha256SumsSha256": "d9312611e4997dd4a0bf626d86c72ce5c2b8e5f6fe9e4e988cbffd068e679627",
+    "payloadBundleSha256": "f0fdabb9e8ea0ee03c179d891abfc7ff113e8f006cd543e958720bb8b6fd4432",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:eiYOFx934jUnnmewKJySbXK32M5XUcvsm6IxhQU7IpwhjnRfYyftAIrc1vCgfzhx1GWk4DDj6dWE2ezuDm+BBg=="
+}
