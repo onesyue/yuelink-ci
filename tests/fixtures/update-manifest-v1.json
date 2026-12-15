@@ -1,52 +1,52 @@
 {
   "schemaVersion": 1,
   "keyId": "update-manifest-2026-01",
-  "version": "1.3.251",
+  "version": "1.3.252",
   "channel": "stable",
-  "publishedAt": "2026-12-14T13:12:43Z",
-  "expiresAt": "2027-01-18T13:12:43Z",
+  "publishedAt": "2026-12-14T22:24:47Z",
+  "expiresAt": "2027-01-18T22:24:47Z",
   "releaseUrl": "https://yue.to/download.html",
-  "notes": "切网零卡顿与传输内存提效。\n\n- **Wi-Fi ⇄ 移动网络切换即刻恢复**：物理网络切换时立即清理旧路径上的 Hysteria 2 / QUIC 复用会话并重置客户端 BBR 拥塞状态，复用 TLS 会话票据在新网络上毫秒级重连，消除切网后最长 15 秒的旧通道等待黑洞。\n- **Hysteria 2 `gecko` 零分配加速**：自研节点默认 `gecko` 混淆层升级为 32 字节 SIMD 块运算与 1-RTT 零堆内存分配，并直通底层 UDP 套接字缓冲与 `DF` 标记，显著降低高吞吐下载时的 CPU 与 GC 开销。\n- **主流窗口对齐与 iOS 稳定性加固**：默认 Hysteria 2 接收窗口收敛至主流 `16 / 32 MiB`，iOS 隧道扩展同步收敛至 `8 / 12 MiB` 与 `gVisor` TCP `512 KiB` 上限，在保持高速单流吞吐的同时彻底远离系统 50 MiB 内存查杀红线。\n- **网关横向秒切与后台省电提速**：主边缘网关超时或连接异常时立即横向切换备用网关（告别单节点三次超时等待）；实时内核日志页退至后台或最小化托盘时自动暂停调试流订阅；全平台启动期并行预读配置与规则集。\n",
-  "notesEn": "Instant network handoffs, zero-allocation Gecko obfuscation, and faster gateway failover.\n\n- **Instant Wi-Fi and cellular handoff recovery**: Physical network changes now immediately evict stale multiplexed Hysteria 2 / QUIC sessions and reset client BBR congestion state while preserving TLS 0-RTT session tickets, eliminating the 15-second dead-path stall after switching networks.\n- **Zero-allocation SIMD Gecko obfuscation**: First-party `obfs: gecko` Hysteria 2 connections now run a zero-allocation 32-byte SIMD Salamander datapath with full UDP kernel socket-buffer and `DF` passthrough, cutting CPU and garbage-collection overhead under sustained downloads.\n- **Mainstream window budgets and iOS memory headroom**: Aligned default Hysteria 2 fallback QUIC receive windows to `16 / 32 MiB` and tuned iOS PacketTunnel budgets to `8 / 12 MiB` QUIC windows with a `512 KiB` `gVisor` TCP ceiling, maintaining high single-stream speeds safely below Apple's 50 MiB Jetsam limit.\n- **Fast cross-gateway failover and lower background overhead**: Panel API requests now rotate horizontally across backup edge gateways immediately on primary timeout or connection failure; the Core Logs viewer pauses its debug WebSocket feed while backgrounded or minimized to tray; startup configuration and ruleset preparation now run in parallel across platforms.\n",
-  "sourceCommit": "2593427809391e81ec30dfa5263edde9bc2ae850",
-  "sha256SumsSha256": "3196a7e227747d31fa5150f686de8b33364527ed90cf4453d371536d43c08acf",
+  "notes": "休眠唤醒秒连与桌面恢复提效。\n\n- **长休眠唤醒即刻恢复**：iOS 与桌面端在同 Wi-Fi 休眠超过 60 秒唤醒后，自动驱逐过期 QUIC / Hysteria 2 复用连接并刷新上游 DNS 缓存（保留 Fake-IP 映射），消除锁屏唤醒后约 15 秒的首包等待黑洞。\n- **桌面服务模式自愈探针补齐**：独立特权进程 `yuelink-mihomo` 原生内置 `/yuelink/recovery/probe` 与 `/yuelink/network/changed` 接口，修复桌面 TUN 服务模式下的探针回退。\n- **iOS 隧道内存与握手防卡死加固**：内核层对 iOS Hysteria 2 接收窗口实施 `8 / 12 MiB` 硬上限保护并在重载前同步执行有界垃圾回收，补齐 8 秒异步握手超时与零协程首包超时计时器。\n- **仪表盘轻量渲染与细节打磨**：隔离每秒流量统计刷新范围、收口连接成功呼吸动效与暗色高对比度语义配色，并优化登录后自动连接准备态与系统托盘分组同步。\n",
+  "notesEn": "Instant sleep-wake recovery, native desktop TUN probes, and lighter dashboard rendering.\n\n- **Instant recovery after 60s+ sleep**: Waking from sleep of 60 seconds or longer on the same Wi-Fi network now immediately evicts stale multiplexed QUIC / Hysteria 2 transports and refreshes upstream DNS caches on both iOS PacketTunnel and Desktop while preserving Fake-IP mappings, eliminating the 15-second post-wake stall.\n- **Native recovery routes in Desktop TUN service mode**: Embedded `/yuelink/recovery/probe` and `/yuelink/network/changed` directly in `core/mihomo` so privileged `yuelink-mihomo` service-mode sessions support full in-core recovery probing without HTTP 404 fallbacks.\n- **Hardened iOS memory limits and non-blocking HY2 handshakes**: Enforced Go-level `8 / 12 MiB` Hysteria 2 QUIC receive-window caps on iOS, added bounded synchronous garbage collection before PacketTunnel reloads, defaulted Hysteria 2 handshake timeouts to 8 seconds, and replaced per-stream first-read watchdog goroutines with zero-goroutine timers.\n- **Lighter dashboard updates and UI polish**: Scoped 1 Hz daily traffic updates to their leaf strip to avoid full dashboard rebuilds, capped the connection confirmation halo to a single 1.8-second pulse, improved WCAG dark-mode contrast across 11 views, aligned system tray group selection, and added a calm post-login auto-connect preparation state.\n",
+  "sourceCommit": "75b361ee3d88dba9d9a68480f2d0dc31473561af",
+  "sha256SumsSha256": "d9312611e4997dd4a0bf626d86c72ce5c2b8e5f6fe9e4e988cbffd068e679627",
   "platforms": {
     "android-arm64-v8a": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-android-arm64-v8a.apk",
-      "sha256": "de6559db8150419f0228f9fe33c3fccba9dc15b66c3bcb3b8be2fee8f2acc89e"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-arm64-v8a.apk",
+      "sha256": "08d73fe983f7e983e6fe89eb96791a75067a7f5a7ec5dcb531debc7325ad3c3c"
     },
     "android-armeabi-v7a": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-android-armeabi-v7a.apk",
-      "sha256": "61cdddf4e2beba548f098f253c9d1205e2d1ebefec7970d08351bdf7d4f522e0"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-armeabi-v7a.apk",
+      "sha256": "653bb330ae174c9418a0ee0bbd091f5506c72de95704caed521c5a7da3af4f13"
     },
     "android-x86_64": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-android-x86_64.apk",
-      "sha256": "ca928572c0f7225ef76627772c4918a990a94e6447b86b04e1bacf5d8be82ef3"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-x86_64.apk",
+      "sha256": "15f9a3305ea599643d0d82afd0ae759a04aa45ad74afde27c4735425f59e943e"
     },
     "android-universal": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-android-universal.apk",
-      "sha256": "3ac095878bd3f32759a4ac0124a5bfa0c8efdac55d4b5191db64ea4d0dcda76d"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-android-universal.apk",
+      "sha256": "b7b95502aad34cfc38d4f694fa599a7edd39ebbb4a1d7ec8055dd9fa3ec226b4"
     },
     "ios": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-ios.ipa",
-      "sha256": "db01a64d7cd72bf737796c74d4243cb22674a20e0d35f2d180401f4fbd362a8b"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-ios.ipa",
+      "sha256": "9c409a99b68616f580d25ba5d4c001331323af9392c515fd0fab2a5b2da2909d"
     },
     "macos-universal": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-macos-universal.dmg",
-      "sha256": "1578ad86208df2cd6b87f666ba5bab2152c04fc95623193eead9b662e5d151ba",
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-macos-universal.dmg",
+      "sha256": "a8cecc6a859f9ec7d94cabeedb9640697cfb5c6bbe0371ab3b412f1e3262ba38",
       "minimumSystemVersion": "13.0"
     },
     "windows-amd64-setup": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-windows-amd64-setup.exe",
-      "sha256": "bcec379459f5c43e7306516b1dbd003f7f376439d1458051a071fc1bafb5ba09"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-windows-amd64-setup.exe",
+      "sha256": "740d2c6d028df1afe038beb5705e852a9e52c9c9039325593fc2416defc7daf8"
     },
     "windows-amd64-portable": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-windows-amd64-portable.zip",
-      "sha256": "a1f57c5f38f8214c1ddc0ac622b457523547116ec9815aa722bf44fcbe8711fb"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-windows-amd64-portable.zip",
+      "sha256": "7ebca174364966e81f26c6fd535119e8bc51e3380767b0ed17567961a6970cfc"
     },
     "linux-amd64-appimage": {
-      "url": "https://yuetong.app/v1.3.251/YueLink-1.3.251-linux-amd64.AppImage",
-      "sha256": "2d488f1ddb14d9dda047485b8c7a483b5525ad95212f578e9fd27d6425d08ea8"
+      "url": "https://yuetong.app/v1.3.252/YueLink-1.3.252-linux-amd64.AppImage",
+      "sha256": "d2377ee3082e6a3ddbf4fca1f548c1966fef4ee4c5c8967215dd16ef3de75e5f"
     }
   },
   "compatibility": {
@@ -84,10 +84,10 @@
   },
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "f31a1e9422fc14bfc42b6e04d1d16985b65d62939153ff8f0c47325aed76c9cd",
-    "sha256SumsSha256": "3196a7e227747d31fa5150f686de8b33364527ed90cf4453d371536d43c08acf",
-    "payloadBundleSha256": "961ad7b70636fcbef9598fd9a40d3ec450141db53352085dc9916752edea3e7d",
+    "candidateSha256": "572a3124f7a552e7529d12f24e4577e545afdb47be093eaa523fa3306f9ceefb",
+    "sha256SumsSha256": "d9312611e4997dd4a0bf626d86c72ce5c2b8e5f6fe9e4e988cbffd068e679627",
+    "payloadBundleSha256": "f0fdabb9e8ea0ee03c179d891abfc7ff113e8f006cd543e958720bb8b6fd4432",
     "payloadCount": 19
   },
-  "sig": "ed25519:d9dn6pf5tXFNqNDWen6n5u4L/KMK4rkSQQK0KNu9DBu1GCthXOxYBDutAHolOdhdnbvC5nUw58p7LVWrvPlKDw=="
+  "sig": "ed25519:eiYOFx934jUnnmewKJySbXK32M5XUcvsm6IxhQU7IpwhjnRfYyftAIrc1vCgfzhx1GWk4DDj6dWE2ezuDm+BBg=="
 }
