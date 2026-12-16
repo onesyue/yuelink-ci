@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import os
 import subprocess
 import tempfile
@@ -17,7 +18,33 @@ def ledger_text(version: str) -> str:
 
 
 class RecordLedgerAfterGoLive(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        # Hermetic signing key: CI runners have no personal signing key.
+        gpg = shutil.which("gpg")
+        if gpg is None:
+            raise AssertionError("gpg is required for signed-ledger readback tests")
+        cls._gpg_home_owner = tempfile.TemporaryDirectory()
+        home = Path(cls._gpg_home_owner.name) / "gnupg"
+        home.mkdir(mode=0o700)
+        cls.gpg_env = {"GNUPGHOME": str(home)}
+        subprocess.run([gpg, "--batch", "--pinentry-mode", "loopback", "--passphrase", "",
+                        "--quick-generate-key", "Ledger Test <ledger-test@example.invalid>",
+                        "ed25519", "sign", "0"], env={**os.environ, **cls.gpg_env},
+                       check=True, capture_output=True, text=True)
+        listing = subprocess.run([gpg, "--batch", "--with-colons", "--list-secret-keys"],
+                                 env={**os.environ, **cls.gpg_env}, check=True,
+                                 capture_output=True, text=True).stdout
+        cls.fingerprint = next(l.split(":")[9] for l in listing.splitlines() if l.startswith("fpr:"))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._gpg_home_owner.cleanup()
+
     def setUp(self) -> None:
+        self._saved_env = {k: os.environ.get(k) for k in self.gpg_env}
+        os.environ.update(self.gpg_env)
+        self.addCleanup(self._restore_env)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
@@ -45,7 +72,16 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         self.git("init", "-q")
         self.git("config", "user.email", "t@example.invalid")
         self.git("config", "user.name", "t")
+        self.git("config", "gpg.format", "openpgp")
+        self.git("config", "user.signingkey", self.fingerprint)
         self.commit_ledger()
+
+    def _restore_env(self) -> None:
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.dir / "yueto"), *args], check=True,
