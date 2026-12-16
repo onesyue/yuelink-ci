@@ -129,23 +129,6 @@ done
   exit 1
 }
 
-# Every stable publish must close with the signed yueto YueLink ledger. Refuse
-# before any tag exists when the ledger checkouts are not available, so a
-# published version can never skip the ledger again (1.3.247/1.3.248 did).
-for ledger_var in YUETO_ROOT YUELINK_CHECKOUT; do
-  ledger_dir="${!ledger_var:-}"
-  if [ -z "$ledger_dir" ] || [ ! -d "$ledger_dir" ]; then
-    echo "::error::${ledger_var} 必须指向本机已有的 checkout；每次稳定版发布都必须记录 yueto 签名账本。未创建任何 tag。"
-    exit 1
-  fi
-done
-for ledger_file in "$YUETO_ROOT/scripts/record-yuelink-ledger.sh" "$YUELINK_CHECKOUT/pubspec.yaml"; do
-  [ -f "$ledger_file" ] || {
-    echo "::error::账本前置检查缺少 ${ledger_file}。未创建任何 tag。"
-    exit 1
-  }
-done
-
 # 私有 tag 必须先存在且为 GitHub 验真的 signed annotated tag。公开 tag 在
 # 最终阶段按远端真相幂等处理；此处不以一次 ls-remote 结果决定创建或覆盖。
 verify_clean_master
@@ -476,6 +459,23 @@ print(hashlib.sha256(annotation).hexdigest())
     return 1
   }
 }
+
+# Every stable publish must close with the signed yueto YueLink ledger. Refuse
+# before any tag exists when the ledger checkouts are not available, so a
+# published version can never skip the ledger again (1.3.247/1.3.248 did).
+for ledger_var in YUETO_ROOT YUELINK_CHECKOUT; do
+  ledger_dir="${!ledger_var:-}"
+  if [ -z "$ledger_dir" ] || [ ! -d "$ledger_dir" ]; then
+    echo "::error::${ledger_var} 必须指向本机已有的 checkout；每次稳定版发布都必须记录 yueto 签名账本。未创建任何 tag。"
+    exit 1
+  fi
+done
+for ledger_file in "$YUETO_ROOT/scripts/record-yuelink-ledger.sh" "$YUELINK_CHECKOUT/pubspec.yaml"; do
+  [ -f "$ledger_file" ] || {
+    echo "::error::账本前置检查缺少 ${ledger_file}。未创建任何 tag。"
+    exit 1
+  }
+done
 
 remote_state="$(remote_public_tag_state)"
 if [ "$remote_state" = exists ]; then
