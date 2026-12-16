@@ -356,6 +356,14 @@ jobs:
           path: coverage/canonical-tools
           persist-credentials: false
 
+      - name: Resolve locked Flutter dependencies
+        # The coverage runner resolves each worker with --offline; without a
+        # populated pub cache on this runner that fails (dispatch path,
+        # 2026-12-16: "could not find package slang_build_runner in cache").
+        run: |
+          flutter pub get --enforce-lockfile
+          dart run slang
+
       - name: Install lcov
         run: |
           if ! command -v lcov >/dev/null; then
