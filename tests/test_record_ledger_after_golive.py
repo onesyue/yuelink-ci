@@ -297,6 +297,43 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         self.assertIn("is not on origin/master after yt-push", ran.stderr)
         self.assertEqual(self.origin_floor(), "1.3.210")
 
+    def advance_origin(self, bare: Path, name: str) -> None:
+        """Another writer lands an unrelated signed commit on origin master."""
+        other = self.dir / f"other-{name}"
+        subprocess.run(["git", "clone", "-q", str(bare), str(other)], check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"),
+                     ("gpg.format", "openpgp"), ("user.signingkey", self.fingerprint)):
+            self.g(other, "config", k, v)
+        (other / f"{name}.txt").write_text("x")
+        self.g(other, "add", "-A")
+        self.g(other, "commit", "-q", "-S", "-m", "other writer")
+        self.g(other, "push", "-q", "origin", "master")
+
+    def test_ledger_replays_onto_moved_yueto_master(self) -> None:
+        failed = self.run_signed("1.3.211", YT_PUSH_REFUSE="1")
+        self.assertNotEqual(failed.returncode, 0)
+        self.advance_origin(self.origin_yueto, "yueto")
+        again = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+        yueto = self.dir / "yueto"
+        self.assertEqual(self.g(yueto, "show", "origin/master:yueto.txt"), "x")
+        self.assertEqual(self.g(yueto, "log", "-1", "--format=%G?", "origin/master"), "G")
+
+    def test_floor_replays_onto_moved_ci_master(self) -> None:
+        stub = self.dir / "yueto/scripts/yt-push"
+        stub.write_text(stub.read_text().replace('[ -z "${YT_PUSH_REFUSE:-}" ]', 'case "$wt" in */ci) echo REFUSED >&2; exit 1;; esac\n[ -z "${YT_PUSH_REFUSE:-}" ]'))
+        failed = self.run_signed("1.3.211")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+        self.assertEqual(self.origin_floor(), "1.3.210")
+        self.advance_origin(self.origin_ci, "ci")
+        stub.write_text(stub.read_text().replace('case "$wt" in */ci) echo REFUSED >&2; exit 1;; esac\n', ''))
+        again = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.origin_floor(), "1.3.211")
+        self.assertEqual(self.g(self.ci, "show", "origin/master:ci.txt"), "x")
+
     def test_rerun_after_success_is_idempotent(self) -> None:
         first = self.run_signed("1.3.211")
         self.assertEqual(first.returncode, 0, first.stderr)

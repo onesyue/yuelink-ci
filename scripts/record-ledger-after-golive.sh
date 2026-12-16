@@ -152,8 +152,28 @@ land() {
   fetch_master "$repo"
   origin_head="$(git -C "$repo" rev-parse origin/master)"
   [ "$head" = "$origin_head" ] && return 0
-  git -C "$repo" merge-base --is-ancestor "$origin_head" "$head" ||
-    fail "$label: $repo HEAD ${head:0:12} does not contain origin/master ${origin_head:0:12}; refusing a non-fast-forward land"
+  if ! git -C "$repo" merge-base --is-ancestor "$origin_head" "$head"; then
+    # origin/master moved after the record commit: replay only this release's
+    # ledger/floor commits on top of it (signed), never merge or force.
+    local base c
+    base="$(git -C "$repo" merge-base "$origin_head" "$head")"
+    stray="$(only_paths_changed "$repo" "$base..$head" "$kind")" ||
+      fail "$label: $repo diverged from origin/master with changes outside the $label paths ($stray)"
+    all_signed "$repo" "$base..$head" || fail "$label: an unlanded commit in $repo is not signed"
+    [ "$(git -C "$repo" symbolic-ref -q --short HEAD || true)" = master ] ||
+      fail "$label: $repo is not on master; cannot replay onto origin/master"
+    [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] ||
+      fail "$label: $repo has local changes; cannot replay onto origin/master"
+    git -C "$repo" reset -q --keep "$base" || fail "$label: cannot move $repo back to its base"
+    git -C "$repo" merge -q --ff-only origin/master || fail "$label: cannot fast-forward $repo to origin/master"
+    for c in $(git -C "$repo" rev-list --reverse "$base..$head"); do
+      git -C "$repo" cherry-pick -S "$c" >/dev/null 2>&1 || {
+        git -C "$repo" cherry-pick --abort >/dev/null 2>&1 || true
+        fail "$label: replaying ${c:0:12} onto origin/master failed"
+      }
+    done
+    head="$(git -C "$repo" rev-parse HEAD)"
+  fi
   stray="$(only_paths_changed "$repo" "$origin_head..$head" "$kind")" ||
     fail "$label: $repo has unlanded changes outside the $label paths ($stray); refusing to land them from a release"
   all_signed "$repo" "$origin_head..$head" ||
