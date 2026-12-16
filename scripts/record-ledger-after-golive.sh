@@ -1,11 +1,13 @@
 #!/bin/bash
-# After a stable release is live, record it in the signed yueto release ledger.
-# This is a MANDATORY part of every stable publish: release.sh refuses to tag
-# without YUETO_ROOT and YUELINK_CHECKOUT, and this step fails closed (non-zero)
-# on a missing recorder, a go-live timeout, a recorder failure, or a readback
-# that does not show the released version under a valid signature.
-# The ledger only moves forward: yueto release-yaml.py write-yuelink refuses a
-# regressed YueLink version (_check_client_advance); a newer ledger is kept.
+# After a stable release is live, record it in the signed yueto release ledger
+# and land that ledger commit, plus the yuelink-ci replay-floor update, on
+# origin/master through the reviewed land path (signed yt-push, fast-forward
+# only). This is a MANDATORY part of every stable publish: release.sh refuses
+# to tag without YUETO_ROOT and YUELINK_CHECKOUT, and this step fails closed
+# (non-zero) on a missing recorder, a go-live timeout, a recorder failure, a
+# ledger or floor that would move backwards, a refused land, or an origin
+# readback that does not show the released version under a valid signature.
+# Re-running for the same tag is idempotent: anything already landed is a no-op.
 #
 #   YUETO_ROOT=/path/to/yueto YUELINK_CHECKOUT=/path/to/yuelink \
 #     scripts/record-ledger-after-golive.sh X.Y.Z
@@ -23,23 +25,26 @@ fail() { echo "::error::ledger: $*" >&2; exit 1; }
 recorder="$YUETO_ROOT/scripts/record-yuelink-ledger.sh"
 [ -f "$recorder" ] || fail "$recorder missing"
 git -C "$YUETO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "$YUETO_ROOT is not a git checkout"
+yt_push="$YUETO_ROOT/scripts/yt-push"
+[ -x "$yt_push" ] || fail "$yt_push missing; the ledger and replay floor land only through signed yt-push"
 
-# Print the signed YueLink ledger version after checking the ledger files are
-# committed and their recording commit is signed; refuse if the copies disagree.
-readback() {
-  # The ledger files must be committed unchanged, and the commit that last
-  # recorded release/yuelink.yaml must carry a good signature.
-  local paths=(release.yaml release.yaml.asc)
-  [ -f "$YUETO_ROOT/release/yuelink.yaml" ] && paths+=(release/yuelink.yaml release/yuelink.yaml.asc)
-  [ -z "$(git -C "$YUETO_ROOT" status --porcelain --untracked-files=all -- "${paths[@]}")" ] ||
-    fail "signed ledger files in $YUETO_ROOT have uncommitted changes"
-  local ledger_commit
-  ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- release/yuelink.yaml 2>/dev/null || true)"
-  [ -n "$ledger_commit" ] || ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- release.yaml)"
-  [ -n "$ledger_commit" ] || fail "no committed ledger in $YUETO_ROOT"
-  git -C "$YUETO_ROOT" verify-commit "$ledger_commit" >/dev/null 2>&1 ||
-    fail "ledger commit ${ledger_commit:0:12} in $YUETO_ROOT has no good signature"
-  python3 - "$YUETO_ROOT" <<'PY'
+FLOOR_PATHS=('tests/fixtures/update-manifest-v1.json' ':(glob)tests/fixtures/update-manifest-v*.json')
+
+ver_ok() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+key() { local IFS=.; read -r -a p <<<"$1"; printf "%d %d %d" "${p[0]}" "${p[1]}" "${p[2]}"; }
+at_least() { # at_least A B : A >= B
+  local a b; read -r -a a <<<"$(key "$1")"; read -r -a b <<<"$(key "$2")"
+  for i in 0 1 2; do
+    (( a[i] > b[i] )) && return 0
+    (( a[i] < b[i] )) && return 1
+  done
+  return 0
+}
+
+# ledger_version_from_files DIR : print release.yaml yuelink.version, refusing
+# a release/yuelink.yaml copy that disagrees.
+ledger_version_from_files() {
+  python3 - "$1" <<'PY'
 import re, sys
 from pathlib import Path
 root = Path(sys.argv[1])
@@ -65,18 +70,148 @@ if frag is not None and frag != agg:
 print(agg)
 PY
 }
-key() { local IFS=.; read -r -a p <<<"$1"; printf "%d %d %d" "${p[0]}" "${p[1]}" "${p[2]}"; }
-at_least() { # at_least A B : A >= B
-  local a b; read -r -a a <<<"$(key "$1")"; read -r -a b <<<"$(key "$2")"
-  for i in 0 1 2; do
-    (( a[i] > b[i] )) && return 0
-    (( a[i] < b[i] )) && return 1
-  done
+
+# local_ledger : signed YueLink ledger version of the YUETO_ROOT working tree.
+local_ledger() {
+  local paths=(release.yaml release.yaml.asc)
+  [ -f "$YUETO_ROOT/release/yuelink.yaml" ] && paths+=(release/yuelink.yaml release/yuelink.yaml.asc)
+  [ -z "$(git -C "$YUETO_ROOT" status --porcelain --untracked-files=all -- "${paths[@]}")" ] ||
+    fail "signed ledger files in $YUETO_ROOT have uncommitted changes"
+  local ledger_commit
+  ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- release/yuelink.yaml 2>/dev/null || true)"
+  [ -n "$ledger_commit" ] || ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- release.yaml)"
+  [ -n "$ledger_commit" ] || fail "no committed ledger in $YUETO_ROOT"
+  git -C "$YUETO_ROOT" verify-commit "$ledger_commit" >/dev/null 2>&1 ||
+    fail "ledger commit ${ledger_commit:0:12} in $YUETO_ROOT has no good signature"
+  ledger_version_from_files "$YUETO_ROOT"
+}
+
+fetch_master() { # fetch_master REPO
+  git -C "$1" fetch -q --no-tags origin master || fail "cannot fetch origin master of $1"
+}
+
+# origin_ledger : yueto origin/master ledger version; its recording commit must be signed.
+origin_ledger() {
+  fetch_master "$YUETO_ROOT"
+  local tmp commit v
+  tmp="$(mktemp -d)"
+  mkdir -p "$tmp/release"
+  git -C "$YUETO_ROOT" show origin/master:release.yaml > "$tmp/release.yaml" 2>/dev/null ||
+    { rm -rf "$tmp"; fail "yueto origin/master has no release.yaml"; }
+  git -C "$YUETO_ROOT" show origin/master:release/yuelink.yaml > "$tmp/release/yuelink.yaml" 2>/dev/null || true
+  commit="$(git -C "$YUETO_ROOT" log -1 --format=%H origin/master -- release/yuelink.yaml)"
+  [ -n "$commit" ] || commit="$(git -C "$YUETO_ROOT" rev-parse origin/master)"
+  git -C "$YUETO_ROOT" verify-commit "$commit" >/dev/null 2>&1 ||
+    { rm -rf "$tmp"; fail "yueto origin/master ledger commit ${commit:0:12} has no good signature"; }
+  v="$(ledger_version_from_files "$tmp")" || { rm -rf "$tmp"; fail "cannot parse yueto origin/master ledger"; }
+  rm -rf "$tmp"
+  printf '%s\n' "$v"
+}
+
+# origin_floor : yuelink-ci origin/master replay floor version.
+origin_floor() {
+  fetch_master "$CI_ROOT"
+  git -C "$CI_ROOT" show origin/master:tests/fixtures/update-manifest-v1.json 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null ||
+    fail "cannot read the replay floor on yuelink-ci origin/master"
+}
+
+local_floor() {
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
+    "$CI_ROOT/tests/fixtures/update-manifest-v1.json" 2>/dev/null || fail "cannot read the local replay floor"
+}
+
+only_paths_changed() { # only_paths_changed REPO RANGE ledger|floor ; prints stray paths
+  local repo="$1" range="$2" kind="$3" f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$kind:$f" in
+      ledger:release.yaml|ledger:release.yaml.asc|ledger:release/yuelink.yaml|ledger:release/yuelink.yaml.asc) ;;
+      floor:tests/fixtures/update-manifest-v*.json) ;;
+      *) echo "$f"; return 1 ;;
+    esac
+  done < <(git -C "$repo" diff --name-only "$range")
   return 0
 }
 
-before="$(readback)" || fail "cannot read the signed ledger before recording"
-[[ "$before" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unparseable ledger version '$before'"
+all_signed() { # all_signed REPO RANGE
+  local s
+  while read -r s; do
+    [ "$s" = G ] || return 1
+  done < <(git -C "$repo" log --format=%G? "$2")
+  return 0
+}
+
+# land REPO LABEL LANE KIND (ledger|floor)
+# Lands REPO HEAD on origin/master via signed yt-push. Ledger-only (yueto) lands
+# directly; yuelink-ci needs its lane push-run checks on the exact SHA first.
+land() {
+  local repo="$1" label="$2" lane="$3"; shift 3
+  local head origin_head stray kind="$1"
+  head="$(git -C "$repo" rev-parse HEAD)"
+  fetch_master "$repo"
+  origin_head="$(git -C "$repo" rev-parse origin/master)"
+  [ "$head" = "$origin_head" ] && return 0
+  git -C "$repo" merge-base --is-ancestor "$origin_head" "$head" ||
+    fail "$label: $repo HEAD ${head:0:12} does not contain origin/master ${origin_head:0:12}; refusing a non-fast-forward land"
+  stray="$(only_paths_changed "$repo" "$origin_head..$head" "$kind")" ||
+    fail "$label: $repo has unlanded changes outside the $label paths ($stray); refusing to land them from a release"
+  all_signed "$repo" "$origin_head..$head" ||
+    fail "$label: an unlanded commit in $repo is not signed"
+  if [ -n "$lane" ] && git -C "$repo" remote get-url origin | grep -qiE '(github\.com[:/])'; then
+    local remote_lane
+    remote_lane="$(git -C "$repo" ls-remote origin "refs/heads/$lane" | awk '{print $1}')"
+    if [ "$remote_lane" != "$head" ]; then
+      [ -z "$remote_lane" ] || git -C "$repo" merge-base --is-ancestor "$remote_lane" "$head" ||
+        fail "$label: remote $lane points at ${remote_lane:0:12}, not an ancestor of ${head:0:12}; refusing"
+      git -C "$repo" push -q origin "$head:refs/heads/$lane" || fail "$label: cannot push $lane"
+    fi
+    wait_lane_checks "$repo" "$lane" "$head" || fail "$label: lane checks on ${head:0:12} did not pass"
+  fi
+  "$yt_push" --worktree "$repo" || fail "$label: signed yt-push of $repo refused"
+  fetch_master "$repo"
+  git -C "$repo" merge-base --is-ancestor "$head" origin/master ||
+    fail "$label: ${head:0:12} is not on origin/master after yt-push"
+}
+
+wait_lane_checks() { # wait_lane_checks REPO LANE SHA
+  local repo_name deadline concl
+  repo_name="$(git -C "$1" remote get-url origin | sed -E 's#\.git$##; s#.*[/:]([^/]+/[^/]+)$#\1#')"
+  deadline=$((SECONDS + ${LANE_CHECK_WAIT_SECONDS:-2700}))
+  while :; do
+    concl="$(gh run list -R "$repo_name" --branch "$2" --commit "$3" --json status,conclusion \
+      --jq '[.[] | select(.status=="completed")] | if length==0 then "pending" elif all(.[]; .conclusion=="success") then "success" else "failure" end' 2>/dev/null || echo pending)"
+    case "$concl" in
+      success) return 0 ;;
+      failure) return 1 ;;
+    esac
+    [ "$SECONDS" -ge "$deadline" ] && return 1
+    sleep "${LANE_CHECK_POLL_SECONDS:-30}"
+  done
+}
+
+# Bring YUETO_ROOT up to origin/master before recording, so the ledger commit
+# is a fast-forward. Only a clean master checkout is moved.
+sync_master() { # sync_master REPO : fast-forward a clean master checkout to origin/master
+  fetch_master "$1"
+  local head origin_head
+  head="$(git -C "$1" rev-parse HEAD)"
+  origin_head="$(git -C "$1" rev-parse origin/master)"
+  [ "$head" = "$origin_head" ] && return 0
+  if git -C "$YUETO_ROOT" merge-base --is-ancestor "$head" "$origin_head"; then
+    [ "$(git -C "$1" symbolic-ref -q --short HEAD || true)" = master ] ||
+      fail "$1 is behind origin/master and not on master; update it first"
+    [ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ] ||
+      fail "$1 is behind origin/master with local changes; clean it first"
+    git -C "$1" merge -q --ff-only origin/master || fail "cannot fast-forward $1"
+  fi
+}
+
+sync_master "$YUETO_ROOT"
+before="$(local_ledger)" || fail "cannot read the signed ledger before recording"
+ver_ok "$before" || fail "unparseable ledger version '$before'"
+origin_before="$(origin_ledger)"
+ver_ok "$origin_before" || fail "unparseable origin ledger version '$origin_before'"
 
 url="${LEDGER_MANIFEST_URL:-$(python3 "$SCRIPT_DIR/brand_literals.py" URL_UPDATE_MANIFEST)}"
 wait_seconds="${LEDGER_WAIT_SECONDS:-5400}"
@@ -91,7 +226,7 @@ while :; do
     live="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$live_manifest" 2>/dev/null || true)"
   fi
   [ "$live" = "$version" ] && break
-  if [[ "$live" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && ! at_least "$version" "$live"; then
+  if ver_ok "$live" && ! at_least "$version" "$live"; then
     fail "live version $live is newer than $version; a superseded release never moves the ledger"
   fi
   if [ "$SECONDS" -ge "$deadline" ]; then
@@ -99,20 +234,59 @@ while :; do
   fi
   sleep "$interval"
 done
-echo "live update.json shows $version; recording the signed ledger (was $before)"
-if ! YUELINK_CI="$CI_ROOT" bash "$recorder"; then
-  fail "ledger recorder failed; the release is not closed (docs/reconcile-yuelink-pin.md)"
-fi
-after="$(readback)" || fail "cannot read the signed ledger after recording"
-[[ "$after" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unparseable ledger version '$after'"
-at_least "$after" "$before" || fail "ledger moved backwards: $before -> $after"
-at_least "$after" "$version" || fail "ledger readback $after is older than released $version"
-echo "ledger readback OK: signed yueto ledger records $after (>= $version)"
-# Replay floor: computed from the exact live root (verified against the pinned
-# key and the current floor), written to this checkout only; lands via yt-push.
-if python3 "$SCRIPT_DIR/advance-replay-floor.py" "$live_manifest"; then
-  echo "replay floor fixtures updated in $CI_ROOT (commit signed, land with yt-push)"
+
+# Ledger: record locally (signed), land on yueto origin/master, read origin back.
+if at_least "$origin_before" "$version"; then
+  echo "yueto origin/master ledger already records $origin_before (>= $version); nothing to record"
 else
-  echo "::warning::advance-replay-floor refused; see its message" >&2
+  echo "live update.json shows $version; recording the signed ledger (local $before, origin $origin_before)"
+  if ! YUELINK_CI="$CI_ROOT" bash "$recorder"; then
+    fail "ledger recorder failed; the release is not closed (docs/reconcile-yuelink-pin.md)"
+  fi
+  after="$(local_ledger)" || fail "cannot read the signed ledger after recording"
+  ver_ok "$after" || fail "unparseable ledger version '$after'"
+  at_least "$after" "$before" || fail "ledger moved backwards: $before -> $after"
+  at_least "$after" "$version" || fail "ledger readback $after is older than released $version"
+  land "$YUETO_ROOT" ledger "" ledger
 fi
+origin_after="$(origin_ledger)"
+ver_ok "$origin_after" || fail "unparseable origin ledger version '$origin_after'"
+at_least "$origin_after" "$origin_before" || fail "origin ledger moved backwards: $origin_before -> $origin_after"
+at_least "$origin_after" "$version" || fail "yueto origin/master ledger reads $origin_after, older than released $version"
+echo "ledger readback OK: signed yueto origin/master ledger records $origin_after (>= $version)"
+
+# Replay floor: advance from the exact live root (verified against the pinned
+# key and the current floor), commit signed, land on yuelink-ci origin/master
+# through the lane checks, and read origin back.
+sync_master "$CI_ROOT"
+floor_origin_before="$(origin_floor)"
+ver_ok "$floor_origin_before" || fail "unparseable origin replay floor '$floor_origin_before'"
+if at_least "$floor_origin_before" "$version" && [ "$floor_origin_before" != "$version" ]; then
+  echo "replay floor on origin/master is $floor_origin_before (> $version); kept forward-only"
+else
+  [ -z "$(git -C "$CI_ROOT" status --porcelain --untracked-files=all -- "${FLOOR_PATHS[@]}")" ] ||
+    fail "replay floor fixtures in $CI_ROOT have uncommitted changes"
+  python3 "$SCRIPT_DIR/advance-replay-floor.py" "$live_manifest" ||
+    fail "advance-replay-floor refused; the release is not closed"
+  floor_local="$(local_floor)"
+  ver_ok "$floor_local" || fail "unparseable local replay floor '$floor_local'"
+  at_least "$floor_local" "$version" || fail "local replay floor $floor_local is older than released $version"
+  if [ -n "$(git -C "$CI_ROOT" status --porcelain --untracked-files=all -- "${FLOOR_PATHS[@]}")" ]; then
+    [ "$(git -C "$CI_ROOT" symbolic-ref -q --short HEAD || true)" = master ] ||
+      fail "yuelink-ci checkout is not on master; cannot commit the replay floor"
+    git -C "$CI_ROOT" add -- "${FLOOR_PATHS[@]}"
+    git -C "$CI_ROOT" commit -q -S -m "Advance the signed updater replay floor to v$floor_local" -- "${FLOOR_PATHS[@]}" ||
+      fail "cannot commit the replay floor"
+  fi
+  land "$CI_ROOT" "replay floor" "lane/replay-floor-v$floor_local" floor
+fi
+floor_origin_after="$(origin_floor)"
+ver_ok "$floor_origin_after" || fail "unparseable origin replay floor '$floor_origin_after'"
+at_least "$floor_origin_after" "$floor_origin_before" || fail "origin replay floor moved backwards: $floor_origin_before -> $floor_origin_after"
+at_least "$floor_origin_after" "$version" || fail "yuelink-ci origin/master replay floor reads $floor_origin_after, older than released $version"
+if [ "$floor_origin_after" = "$version" ]; then
+  git -C "$CI_ROOT" show origin/master:tests/fixtures/update-manifest-v1.json | cmp -s - "$live_manifest" ||
+    fail "origin replay floor $version differs from the live signed root bytes"
+fi
+echo "replay floor readback OK: yuelink-ci origin/master floor is $floor_origin_after (>= $version)"
 exit 0

@@ -62,7 +62,7 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
             '  printf "schema: 2\\nyuelink:\\n  version: %s\\n" "$RECORDER_SETS" > "$YUETO_ROOT/release.yaml"\n'
             '  cp "$YUETO_ROOT/release.yaml" "$YUETO_ROOT/release/yuelink.yaml"\n'
             '  if [ -z "${RECORDER_NOCOMMIT:-}" ]; then\n'
-            '    git -C "$YUETO_ROOT" add -A\n'
+            '    git -C "$YUETO_ROOT" add -- release.yaml release/yuelink.yaml\n'
             '    git -C "$YUETO_ROOT" commit -q -S ${RECORDER_NOSIGN:+--no-gpg-sign} -m ledger\n'
             '  fi\n'
             'fi\n'
@@ -75,6 +75,23 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         self.git("config", "gpg.format", "openpgp")
         self.git("config", "user.signingkey", self.fingerprint)
         self.commit_ledger()
+        self.git("branch", "-M", "master")
+        self.origin_yueto = self.dir / "origin-yueto.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(self.origin_yueto)], check=True)
+        self.git("remote", "add", "origin", str(self.origin_yueto))
+        self.git("push", "-q", "origin", "master")
+        yt = yueto / "scripts/yt-push"
+        # Stand-in for signed yt-push: records the call and fast-forwards origin master.
+        yt.write_text(
+            '#!/bin/bash\nwt=""\nwhile [ $# -gt 0 ]; do [ "$1" = --worktree ] && wt="$2"; shift; done\n'
+            'echo "$wt" >> "$YT_LOG"\n[ -z "${YT_PUSH_REFUSE:-}" ] || { echo REFUSED >&2; exit 1; }\n'
+            '[ -z "${YT_PUSH_NOOP:-}" ] || exit 0\n'
+            'git -C "$wt" push -q origin HEAD:master\n'
+            '[ -z "${YT_PUSH_REWIND:-}" ] || git -C "$wt" push -q origin +HEAD~1:master\n'
+        )
+        yt.chmod(0o755)
+        self.yt_log = self.dir / "yt.log"
+        self.make_ci_clone()
 
     def _restore_env(self) -> None:
         for k, v in self._saved_env.items():
@@ -83,12 +100,49 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
             else:
                 os.environ[k] = v
 
+    def g(self, repo: Path, *args: str, check: bool = True) -> str:
+        return subprocess.run(["git", "-C", str(repo), *args], check=check,
+                              capture_output=True, text=True).stdout.strip()
+
+    def make_ci_clone(self) -> None:
+        """Throwaway yuelink-ci clone on master with a bare origin, floor at 1.3.210."""
+        self.origin_ci = self.dir / "origin-yuelink-ci.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "master", str(self.origin_ci)], check=True)
+        self.ci = self.dir / "ci"
+        subprocess.run(["git", "clone", "-q", str(self.origin_ci), str(self.ci)], check=True, capture_output=True)
+        for k, v in (("user.email", "t@example.invalid"), ("user.name", "t"),
+                     ("gpg.format", "openpgp"), ("user.signingkey", self.fingerprint)):
+            self.g(self.ci, "config", k, v)
+        (self.ci / "scripts/lib").mkdir(parents=True)
+        for rel in ("scripts/record-ledger-after-golive.sh", "scripts/advance-replay-floor.py",
+                    "scripts/verify-update-manifest.py", "scripts/brand_literals.py",
+                    "scripts/lib/client_support_policy.py", "scripts/constants.py"):
+            shutil.copy2(ROOT / rel, self.ci / rel)
+        (self.ci / "tests/fixtures").mkdir(parents=True)
+        for f in (ROOT / "tests/fixtures").glob("update-manifest-v1*.json"):
+            shutil.copy2(f, self.ci / "tests/fixtures" / f.name)
+        fx = self.ci / "tests/fixtures"
+        fx.joinpath("update-manifest-v1.json").write_bytes(
+            (ROOT / "tests/fixtures/update-manifest-v1.3.210.json").read_bytes())
+        self.g(self.ci, "checkout", "-q", "-b", "master")
+        self.g(self.ci, "add", "-A")
+        self.g(self.ci, "commit", "-q", "-S", "-m", "ci base")
+        self.g(self.ci, "push", "-q", "origin", "master")
+        self.script = self.ci / "scripts/record-ledger-after-golive.sh"
+
+    def origin_ledger(self) -> str:
+        out = self.g(self.dir / "yueto", "show", "origin/master:release/yuelink.yaml")
+        return [l.split(":", 1)[1].strip() for l in out.splitlines() if l.strip().startswith("version:")][0]
+
+    def origin_floor(self) -> str:
+        return json.loads(self.g(self.ci, "show", "origin/master:tests/fixtures/update-manifest-v1.json"))["version"]
+
     def git(self, *args: str) -> None:
         subprocess.run(["git", "-C", str(self.dir / "yueto"), *args], check=True,
                        capture_output=True)
 
     def commit_ledger(self, sign: bool = True) -> None:
-        self.git("add", "-A")
+        self.git("add", "--", "release.yaml", "release/yuelink.yaml")
         self.git("commit", "-q", "--allow-empty", "-S" if sign else "--no-gpg-sign", "-m", "ledger")
 
     def set_ledger(self, version: str, commit: bool = True) -> None:
@@ -113,16 +167,17 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
             "LEDGER_POLL_SECONDS": "1",
             "MARKER": str(self.marker),
             "RECORDER_SETS": arg,
+            "YT_LOG": str(self.yt_log),
             **extra,
         }
         return subprocess.run(
-            ["bash", str(SCRIPT), arg], env=env, capture_output=True, text=True, timeout=30
+            ["bash", str(self.script), arg], env=env, capture_output=True, text=True, timeout=30
         )
 
     def test_records_once_live_matches_and_reads_back(self) -> None:
         ran = self.run_script("1.3.205")
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(self.marker.read_text(), str(ROOT))
+        self.assertEqual(self.marker.read_text(), str(self.ci))
         self.assertIn("ledger readback OK", ran.stdout)
 
     def test_stale_live_version_never_records_and_fails_closed(self) -> None:
@@ -180,26 +235,104 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertNotEqual(ran.returncode, 0)
 
-    def test_unsigned_live_root_never_moves_the_floor(self) -> None:
-        fixtures = ROOT / "tests/fixtures"
-        before = {p.name: p.read_bytes() for p in fixtures.glob("update-manifest-v1*.json")}
-        ran = self.run_script("1.3.205")
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertIn("advance-replay-floor refused", ran.stderr)
-        self.assertEqual({p.name: p.read_bytes() for p in fixtures.glob("update-manifest-v1*.json")}, before)
+    def signed(self, version: str) -> bytes:
+        return (ROOT / f"tests/fixtures/update-manifest-v{version}.json").read_bytes()
 
-    def test_signed_newer_live_root_advances_the_floor(self) -> None:
-        fixtures = self.dir / "fixtures"
-        fixtures.mkdir()
-        v210 = (ROOT / "tests/fixtures/update-manifest-v1.3.210.json").read_bytes()
-        v211 = (ROOT / "tests/fixtures/update-manifest-v1.3.211.json").read_bytes()
-        (fixtures / "update-manifest-v1.json").write_bytes(v210)
+    def run_signed(self, version: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        self.set_ledger(".".join(str(int(x) - d) for x, d in zip(version.split("."), (0, 0, 1))))
+        self.git("push", "-q", "origin", "master")
+        return self.run_script(version, raw=self.signed(version), arg=version, **extra)
+
+    def test_unsigned_live_root_never_moves_the_floor_and_fails_closed(self) -> None:
         self.set_ledger("1.3.210")
-        ran = self.run_script("1.3.211", raw=v211, arg="1.3.211",
-                              REPLAY_FLOOR_FIXTURES_DIR=str(fixtures))
+        self.git("push", "-q", "origin", "master")
+        ran = self.run_script("1.3.211", arg="1.3.211")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("advance-replay-floor refused", ran.stderr)
+        self.assertEqual(self.origin_floor(), "1.3.210")
+        # The ledger itself was recorded and landed before the floor refused.
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+
+    def test_signed_newer_live_root_advances_lands_and_reads_back_the_floor(self) -> None:
+        ran = self.run_signed("1.3.211")
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual((fixtures / "update-manifest-v1.json").read_bytes(), v211)
-        self.assertEqual((fixtures / "update-manifest-v1.3.210.json").read_bytes(), v210)
+        self.assertEqual(self.origin_floor(), "1.3.211")
+        self.assertEqual(self.g(self.ci, "show", "origin/master:tests/fixtures/update-manifest-v1.3.210.json"),
+                         self.g(self.ci, "show", "HEAD:tests/fixtures/update-manifest-v1.3.210.json"))
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+        self.assertIn("replay floor readback OK", ran.stdout)
+
+    def test_ledger_commit_lands_on_yueto_origin_master(self) -> None:
+        ran = self.run_signed("1.3.211")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+        self.assertIn("ledger readback OK: signed yueto origin/master ledger records 1.3.211", ran.stdout)
+
+    def test_refused_ledger_land_fails_closed(self) -> None:
+        ran = self.run_signed("1.3.211", YT_PUSH_REFUSE="1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("signed yt-push of", ran.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.210")
+
+    def test_land_that_does_not_reach_origin_fails_the_origin_readback(self) -> None:
+        ran = self.run_signed("1.3.211", YT_PUSH_NOOP="1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("origin/master", ran.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.210")
+
+    def test_origin_ledger_behind_after_land_fails_readback(self) -> None:
+        ran = self.run_signed("1.3.211", YT_PUSH_REWIND="1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("ledger: ", ran.stderr)
+        self.assertIn("is not on origin/master after yt-push", ran.stderr)
+
+    def test_origin_floor_behind_after_land_fails_readback(self) -> None:
+        stub = self.dir / "yueto/scripts/yt-push"
+        text = stub.read_text().replace('"$wt" push -q origin HEAD:master\n',
+                                        '"$wt" push -q origin HEAD:master\ncase "$wt" in */ci) git -C "$wt" push -q origin +HEAD~1:master;; esac\n')
+        stub.write_text(text)
+        ran = self.run_signed("1.3.211")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("replay floor: ", ran.stderr)
+        self.assertIn("is not on origin/master after yt-push", ran.stderr)
+        self.assertEqual(self.origin_floor(), "1.3.210")
+
+    def test_rerun_after_success_is_idempotent(self) -> None:
+        first = self.run_signed("1.3.211")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        heads = (self.g(self.dir / "yueto", "rev-parse", "origin/master"),
+                 self.g(self.ci, "rev-parse", "origin/master"))
+        again = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already records", again.stdout)
+        self.assertEqual(heads, (self.g(self.dir / "yueto", "rev-parse", "origin/master"),
+                                 self.g(self.ci, "rev-parse", "origin/master")))
+
+    def test_rerun_lands_a_recorded_but_unlanded_ledger(self) -> None:
+        failed = self.run_signed("1.3.211", YT_PUSH_REFUSE="1")
+        self.assertNotEqual(failed.returncode, 0)
+        again = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+        self.assertEqual(self.origin_floor(), "1.3.211")
+
+    def test_unlanded_changes_outside_ledger_paths_are_not_landed(self) -> None:
+        (self.dir / "yueto/other.txt").write_text("x")
+        self.git("add", "--", "other.txt")
+        self.git("commit", "-q", "-S", "-m", "unrelated")
+        self.set_ledger("1.3.210")
+        ran = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("outside the ledger paths", ran.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.204")
+
+    def test_origin_ledger_never_moves_backwards_on_rerun_of_older_release(self) -> None:
+        ran = self.run_signed("1.3.211")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        older = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211")
+        self.assertEqual(older.returncode, 0, older.stderr)
+        self.assertEqual(self.origin_ledger(), "1.3.211")
+        self.assertEqual(self.origin_floor(), "1.3.211")
 
     def test_bad_version_is_refused(self) -> None:
         ran = subprocess.run(["bash", str(SCRIPT), "v1.3"], capture_output=True, text=True)

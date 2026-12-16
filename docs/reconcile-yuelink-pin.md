@@ -3,10 +3,14 @@
 Since the ledger root fix, `release.sh` runs this step itself and it is
 mandatory: `YUETO_ROOT` and `YUELINK_CHECKOUT` are required before any tag is
 created, and `scripts/record-ledger-after-golive.sh` fails the release if the
-ledger write or its signed readback fails, or if the ledger would move
-backwards. The ledger commit is local and signed; gate it and land it with
-`scripts/yt-push` (no pull requests). The manual procedure below remains the
-recovery path when that step fails.
+ledger write, its land on yueto origin/master, or its signed origin readback
+fails, or if the ledger would move backwards. The signed ledger commit lands
+through yueto `scripts/yt-push` (fast-forward only, ledger paths only; no pull
+requests). The replay-floor update is committed signed, pushed to
+`lane/replay-floor-vX.Y.Z` for its required checks, landed with `yt-push`, and
+read back from yuelink-ci origin/master; any failure fails the release.
+Re-running `release.sh` for the same tag is idempotent. The manual procedure
+below remains the recovery path when that step fails.
 
 A green public build publishes the stable root. Release completion also requires
 its exact version, sourceCommit and raw update.json SHA-256 in yueto release.yaml.
