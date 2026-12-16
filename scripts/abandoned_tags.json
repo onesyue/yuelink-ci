@@ -24,6 +24,12 @@
       "reason": "The signed public builder tag was placed on builder 4401df2e, but its attestation run 49809861032 was produced on builder 4dca69ea; tag admission requires the attestation proof to name the exact builder, so the tag can never publish. Nothing was published; the stable updater stayed on 1.3.253.",
       "evidence": "onesyue/yuelink-ci Build YueLink run 49832774106, Plan / Bind exact attested source: NOT-READY source_attestation no verified green proof for source f1f7dc6e2ddff50c4761e77f404d790a873d94d2 on builder 4401df2e58282623b1c62f862f35ef908be668c3.",
       "decision": "Owner 2026-12-16 20:39 SGT t1764u: finish and close out every open item and solve problems without asking. Preserve both signed tags and allocate 1.3.255 from verified stable 1.3.253."
+    },
+    {
+      "tag": "v1.3.255",
+      "reason": "The iOS build failed before compiling: the standalone PacketTunnel typecheck (scripts/ci/test_packet_tunnel_config.py --check-ios) did not include the shared ios/Runner/ConnectionStatusShare.swift that PacketTunnelProvider calls. The Android build also failed resolving the Flutter Gradle plugin loader's Kotlin 2.4.0 dependencies from the Gradle Plugin Portal. Nothing was published; the stable updater stayed on 1.3.253.",
+      "evidence": "onesyue/yuelink-ci Build YueLink run 49853052785: Build (ios) job 153631446179 \"cannot find 'ConnectionStatusShare' in scope\"; Build (android) job 153631446012 \"Could not find org.jetbrains.kotlin:kotlin-stdlib:2.4.0\". Fixed in yuelink for v1.3.256.",
+      "decision": "Coordinator 2026-12-17 ~01:37 SGT under owner t1764u: OK to move to v1.3.256, record 1.3.255 as burned. Preserve both signed tags and allocate 1.3.256 from verified stable 1.3.253."
     }
   ]
 }
