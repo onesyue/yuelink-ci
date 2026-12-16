@@ -30,6 +30,20 @@ class ShardSelectionTests(unittest.TestCase):
         cls.runner = load_runner()
         cls.stitch = load_stitch()
 
+    def test_coverage_shard_populates_pub_cache_before_offline_workers(self):
+        # The runner resolves each worker with pub get --offline; the shard job
+        # must resolve the lockfile online first.
+        text = (
+            Path(__file__).resolve().parents[1] / ".github/workflows/validate.yml"
+        ).read_text()
+        shard = text.split("\n  coverage_shard:", 1)[1].split("\n  coverage_join:", 1)[
+            0
+        ]
+        resolve = shard.find("flutter pub get --enforce-lockfile")
+        run = shard.find("bash scripts/ci/run_flutter_coverage.sh")
+        self.assertNotEqual(resolve, -1, "coverage shard must resolve dependencies")
+        self.assertLess(resolve, run)
+
     def test_four_shards_cover_every_group_once(self):
         groups = [[f"test/t{index}_test.dart"] for index in range(10)]
         seen = []
