@@ -1,5 +1,13 @@
 # Final client release step: reconcile the signed ledger
 
+Since the ledger root fix, `release.sh` runs this step itself and it is
+mandatory: `YUETO_ROOT` and `YUELINK_CHECKOUT` are required before any tag is
+created, and `scripts/record-ledger-after-golive.sh` fails the release if the
+ledger write or its signed readback fails, or if the ledger would move
+backwards. The ledger commit is local and signed; gate it and land it with
+`scripts/yt-push` (no pull requests). The manual procedure below remains the
+recovery path when that step fails.
+
 A green public build publishes the stable root. Release completion also requires
 its exact version, sourceCommit and raw update.json SHA-256 in yueto release.yaml.
 Updating the watchdog fixture alone leaves release-state showing DRIFT.

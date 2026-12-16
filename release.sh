@@ -129,6 +129,23 @@ done
   exit 1
 }
 
+# Every stable publish must close with the signed yueto YueLink ledger. Refuse
+# before any tag exists when the ledger checkouts are not available, so a
+# published version can never skip the ledger again (1.3.247/1.3.248 did).
+for ledger_var in YUETO_ROOT YUELINK_CHECKOUT; do
+  ledger_dir="${!ledger_var:-}"
+  if [ -z "$ledger_dir" ] || [ ! -d "$ledger_dir" ]; then
+    echo "::error::${ledger_var} 必须指向本机已有的 checkout；每次稳定版发布都必须记录 yueto 签名账本。未创建任何 tag。"
+    exit 1
+  fi
+done
+for ledger_file in "$YUETO_ROOT/scripts/record-yuelink-ledger.sh" "$YUELINK_CHECKOUT/pubspec.yaml"; do
+  [ -f "$ledger_file" ] || {
+    echo "::error::账本前置检查缺少 ${ledger_file}。未创建任何 tag。"
+    exit 1
+  }
+done
+
 # 私有 tag 必须先存在且为 GitHub 验真的 signed annotated tag。公开 tag 在
 # 最终阶段按远端真相幂等处理；此处不以一次 ls-remote 结果决定创建或覆盖。
 verify_clean_master
@@ -498,10 +515,11 @@ if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
   自动把精确签名根写入 tests/fixtures/update-manifest-v1.json 并归档旧根（不得手改）；提交后用 yt-push 合入。
   最后收敛 yueto 签名发布账本：见 docs/reconcile-yuelink-pin.md，
   用 scripts/reconcile-yuelink-pin.py 生成验签后的 write-yuelink 参数；release-state 的 yuelink 行须为 OK。"
-  # Opt-in: with YUETO_ROOT (and YUELINK_CHECKOUT) set, wait for go-live and
-  # record the signed ledger. Never fails the release; the runbook still applies.
-  if [ -n "${YUETO_ROOT:-}" ] && [ -n "${YUELINK_CHECKOUT:-}" ]; then
-    bash "$SCRIPT_DIR/scripts/record-ledger-after-golive.sh" "${BASH_REMATCH[1]}" ||
-      echo "::warning::post-go-live ledger step failed; use docs/reconcile-yuelink-pin.md" >&2
+  # Mandatory: wait for go-live, record the signed yueto ledger forward-only
+  # and read it back. Any failure fails the release (non-zero); rerun
+  # release.sh for the same tag to retry idempotently.
+  if ! bash "$SCRIPT_DIR/scripts/record-ledger-after-golive.sh" "${BASH_REMATCH[1]}"; then
+    echo "::error::post-go-live ledger step failed; ${TAG} is not closed. Fix the cause and rerun ./release.sh ${TAG} (idempotent), or follow docs/reconcile-yuelink-pin.md" >&2
+    exit 1
   fi
 fi
