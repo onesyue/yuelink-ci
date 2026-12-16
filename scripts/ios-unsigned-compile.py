@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile Runner and PacketTunnel for one booted-capable iOS simulator.
+"""Compile Runner, PacketTunnel and the widget (when present) on an iOS simulator.
 
 The destination comes from `xcrun simctl list -j` on the runner. A device
 SDK destination is not selected. The receipt records only the outcome.
@@ -25,9 +25,20 @@ from constants import (
 )
 
 TARGETS = ("Runner", "PacketTunnel")
+# Sources that ship the home-screen widget must also compile it (fail closed).
+WIDGET_TARGET = "YueLinkWidget"
+WIDGET_SOURCE = Path("ios") / WIDGET_TARGET
 _SWIFT_LINE = re.compile(
-    r"SwiftCompile\b.*(?:/|\\)(?P<target>Runner|PacketTunnel)(?:/|\\)"
+    r"SwiftCompile\b.*(?:/|\\)(?P<target>Runner|PacketTunnel|YueLinkWidget)(?:/|\\)"
 )
+
+
+def required_targets(checkout: Path) -> tuple[str, ...]:
+    """Runner and PacketTunnel always; the widget when the source has it."""
+    if (checkout / WIDGET_SOURCE).is_dir():
+        return TARGETS + (WIDGET_TARGET,)
+    return TARGETS
+
 
 # The candidate Release configuration sets SUPPORTED_PLATFORMS to iphoneos,
 # and Flutter only supports Debug on the simulator. PacketTunnel links
@@ -101,11 +112,11 @@ def compile_argv(destination: str, derived: Path) -> list[str]:
     ]
 
 
-def swift_compile_issues(log: str) -> list[str]:
+def swift_compile_issues(log: str, targets: tuple[str, ...] = TARGETS) -> list[str]:
     seen = {match.group("target") for match in _SWIFT_LINE.finditer(log)}
     issues = [
         f"missing SwiftCompile evidence for {target}"
-        for target in TARGETS
+        for target in targets
         if target not in seen
     ]
     if "** BUILD SUCCEEDED **" not in log:
@@ -189,11 +200,15 @@ def _linked_code(executable: Path) -> Path:
     return library
 
 
-def product_issues(derived: Path) -> list[str]:
+def product_issues(derived: Path, widget: bool = False) -> list[str]:
     product = derived / "Build" / "Products" / PRODUCT_DIRECTORY / "Runner.app"
     extension = product / "PlugIns" / "PacketTunnel.appex"
     if not product.is_dir():
         return ["Runner.app was not produced"]
+    if widget:
+        appex = product / "PlugIns" / f"{WIDGET_TARGET}.appex"
+        if appex.is_symlink() or not appex.is_dir():
+            return [f"{WIDGET_TARGET}.appex was not embedded"]
     path = extension
     while path != derived.parent:
         if path.is_symlink():
@@ -370,7 +385,10 @@ def verify(args: argparse.Namespace) -> int:
                 check=False,
             ).returncode
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
-        issues = swift_compile_issues(log_text) + product_issues(derived)
+        targets = required_targets(source)
+        issues = swift_compile_issues(log_text, targets) + product_issues(
+            derived, widget=WIDGET_TARGET in targets
+        )
         if code != 0 or issues:
             raise ValueError("compile")
         receipt["status"] = "passed"

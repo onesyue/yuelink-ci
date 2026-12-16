@@ -798,17 +798,27 @@ jobs:
         run: |
           set -euo pipefail
           app="build/ios/iphoneos/Runner.app"
-          extension="$app/PlugIns/PacketTunnel.appex"
+          extensions=("$app/PlugIns/PacketTunnel.appex")
+          # A source that ships the home-screen widget must embed it (fail closed).
+          if [ -d ios/YueLinkWidget ]; then
+            extensions+=("$app/PlugIns/YueLinkWidget.appex")
+          fi
           app_version="$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")"
           app_build="$(plutil -extract CFBundleVersion raw "$app/Info.plist")"
-          extension_version="$(plutil -extract CFBundleShortVersionString raw "$extension/Info.plist")"
-          extension_build="$(plutil -extract CFBundleVersion raw "$extension/Info.plist")"
-          if ! { [ "$app_version" = "$extension_version" ] &&
-                 [ "$app_build" = "$extension_build" ]; }; then
-            echo "::error::iOS bundle version mismatch: app=$app_version+$app_build extension=$extension_version+$extension_build"
-            exit 1
-          fi
-          echo "iOS bundle versions match: $app_version+$app_build"
+          for extension in "${extensions[@]}"; do
+            if [ ! -d "$extension" ] || [ -L "$extension" ]; then
+              echo "::error::iOS extension not embedded: ${extension##*/}"
+              exit 1
+            fi
+            extension_version="$(plutil -extract CFBundleShortVersionString raw "$extension/Info.plist")"
+            extension_build="$(plutil -extract CFBundleVersion raw "$extension/Info.plist")"
+            if ! { [ "$app_version" = "$extension_version" ] &&
+                   [ "$app_build" = "$extension_build" ]; }; then
+              echo "::error::iOS bundle version mismatch: app=$app_version+$app_build ${extension##*/}=$extension_version+$extension_build"
+              exit 1
+            fi
+          done
+          echo "iOS bundle versions match: $app_version+$app_build (${#extensions[@]} extensions)"
 
       - name: Sign iOS bundle for TrollStore
         if: matrix.platform == 'ios'
@@ -817,6 +827,11 @@ jobs:
           codesign --force --sign - \
             --entitlements ios/PacketTunnel/PacketTunnel.entitlements \
             build/ios/iphoneos/Runner.app/PlugIns/PacketTunnel.appex
+          if [ -d ios/YueLinkWidget ]; then
+            codesign --force --sign - \
+              --entitlements ios/YueLinkWidget/YueLinkWidget.entitlements \
+              build/ios/iphoneos/Runner.app/PlugIns/YueLinkWidget.appex
+          fi
           for fw in build/ios/iphoneos/Runner.app/Frameworks/*.framework; do
             codesign --force --sign - "$fw"
           done
@@ -856,6 +871,21 @@ jobs:
               exit 1
             fi
           done
+          if [ -d ios/YueLinkWidget ]; then
+            widget="$app/PlugIns/YueLinkWidget.appex"
+            codesign --verify --strict --verbose=2 "$widget"
+            widget_entitlements="$RUNNER_TEMP/yuelink-widget-entitlements.plist"
+            codesign -d --entitlements :- "$widget" \
+              > "$widget_entitlements" 2>/dev/null
+            widget_group=$(/usr/libexec/PlistBuddy \
+              -c 'Print :com.apple.security.application-groups:0' \
+              "$widget_entitlements")
+            if [ "$widget_group" != "group.com.yueto.yuelink" ]; then
+              echo "::error::iOS widget App Group entitlement mismatch"
+              exit 1
+            fi
+            echo "iOS widget signature and App Group entitlement verified"
+          fi
           echo "iOS app + PacketTunnel signatures and VPN entitlements verified"
 
       - name: Package iOS .ipa

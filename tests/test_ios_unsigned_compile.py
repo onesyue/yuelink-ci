@@ -95,6 +95,21 @@ class IosUnsignedCompileTests(unittest.TestCase):
         log = "SwiftCompile normal arm64 Compiling A.swift /src/ios/Runner/A.swift\nSwiftCompile normal arm64 Compiling B.swift /src/ios/PacketTunnel/B.swift\n** BUILD SUCCEEDED **"
         self.assertEqual(compile_mod.swift_compile_issues(log), [])
 
+    def test_widget_source_requires_widget_compile_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            checkout = Path(temp)
+            self.assertEqual(
+                compile_mod.required_targets(checkout), compile_mod.TARGETS
+            )
+            (checkout / "ios" / "YueLinkWidget").mkdir(parents=True)
+            targets = compile_mod.required_targets(checkout)
+        self.assertIn("YueLinkWidget", targets)
+        log = "SwiftCompile normal arm64 Compiling A.swift /src/ios/Runner/A.swift\nSwiftCompile normal arm64 Compiling B.swift /src/ios/PacketTunnel/B.swift\n** BUILD SUCCEEDED **"
+        issues = compile_mod.swift_compile_issues(log, targets)
+        self.assertEqual(issues, ["missing SwiftCompile evidence for YueLinkWidget"])
+        log += "\nSwiftCompile normal arm64 Compiling W.swift /src/ios/YueLinkWidget/W.swift"
+        self.assertEqual(compile_mod.swift_compile_issues(log, targets), [])
+
     def test_device_archive_is_not_a_simulator_binary(self) -> None:
         self.assertTrue(compile_mod.simulator_archive_issues(""))
         self.assertTrue(compile_mod.simulator_archive_issues("platform 2\n"))
@@ -223,6 +238,18 @@ class SimulatorProductTests(unittest.TestCase):
         for debug in (False, True):
             self.install(debug=debug)
             self.assertEqual(compile_mod.product_issues(self.derived), [])
+
+    def test_widget_appex_must_be_embedded_when_required(self):
+        self.install()
+        self.assertEqual(compile_mod.product_issues(self.derived), [])
+        issues = compile_mod.product_issues(self.derived, widget=True)
+        self.assertEqual(issues, ["YueLinkWidget.appex was not embedded"])
+        widget = self.product / "PlugIns" / "YueLinkWidget.appex"
+        widget.symlink_to(self.extension)
+        self.assertTrue(compile_mod.product_issues(self.derived, widget=True))
+        widget.unlink()
+        widget.mkdir()
+        self.assertEqual(compile_mod.product_issues(self.derived, widget=True), [])
 
     def test_redirected_plugin_directory_is_not_embedded(self):
         self.install()
