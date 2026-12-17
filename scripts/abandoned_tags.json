@@ -30,6 +30,12 @@
       "reason": "The iOS build failed before compiling: the standalone PacketTunnel typecheck (scripts/ci/test_packet_tunnel_config.py --check-ios) did not include the shared ios/Runner/ConnectionStatusShare.swift that PacketTunnelProvider calls. The Android build also failed resolving the Flutter Gradle plugin loader's Kotlin 2.4.0 dependencies from the Gradle Plugin Portal. Nothing was published; the stable updater stayed on 1.3.253.",
       "evidence": "onesyue/yuelink-ci Build YueLink run 49853052785: Build (ios) job 153631446179 \"cannot find 'ConnectionStatusShare' in scope\"; Build (android) job 153631446012 \"Could not find org.jetbrains.kotlin:kotlin-stdlib:2.4.0\". Fixed in yuelink for v1.3.256.",
       "decision": "Coordinator 2026-12-17 ~01:37 SGT under owner t1764u: OK to move to v1.3.256, record 1.3.255 as burned. Preserve both signed tags and allocate 1.3.256 from verified stable 1.3.253."
+    },
+    {
+      "tag": "v1.3.257",
+      "reason": "Source attestation failed its format gate: test/core/kernel/config_soft_fail_multiline_flow_20261217_test.dart (from onesyue/yuelink 2240edb6) was not dart-formatted, so the signed private tag on source 5ea7dca8f3135df8d7db1db7243c4232074bf036 can never attest green. No public builder tag was pushed and nothing was published; the stable updater stayed on 1.3.256.",
+      "evidence": "onesyue/yuelink-ci Source attestation run 50005209327 on builder 5a8cc87d: Analyze, tests and release contracts job 154140893446, step Format check for the complete unreleased delta. Fixed by onesyue/yuelink 58180692b8823aafebcc9cb95a7dc07b2c42eb21.",
+      "decision": "Coordinator 2026-12-17 SGT under owner t1764u (finish and close out without asking). Preserve the signed private tag and allocate 1.3.258 from verified stable 1.3.256."
     }
   ]
 }
