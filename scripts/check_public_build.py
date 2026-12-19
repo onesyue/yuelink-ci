@@ -10,6 +10,7 @@ key fails closed.
 
 from __future__ import annotations
 
+import json
 import re
 import runpy
 import sys
@@ -51,6 +52,7 @@ REQUIRED = (
     "value: ${{ jobs.preflight.outputs.tag_kind }}",
 )
 DIAL_PLATFORMS = ("windows", "macos", "linux", "android")
+VERSION_KEYS = ("FLUTTER_VERSION", "GO_VERSION")
 
 
 def build_job_needs(text: str) -> list[str]:
@@ -96,6 +98,13 @@ _LOCAL_USES = re.compile(
 )
 
 
+def version_pins(text: str, name: str) -> set[str]:
+    # Collect even empty or malformed declarations. A valid sibling cannot
+    # supply the missing value for this workflow.
+    declarations = re.findall(rf"(?m)^[ \t]*{name}[ \t]*:(.*)$", text)
+    return {re.split(r"[ \t]+#", value, maxsplit=1)[0].strip() for value in declarations}
+
+
 def composed_workflow(path: Path) -> str:
     """Caller text plus every local reusable workflow it reaches.
 
@@ -103,13 +112,17 @@ def composed_workflow(path: Path) -> str:
     A missing called file fails closed instead of looking like a smaller
     workflow. Remote actions are not workflows and are left unread.
     """
+    return "\n".join(workflow_parts(path).values())
+
+
+def workflow_parts(path: Path) -> dict[Path, str]:
     repo = path.resolve()
     while not (repo / ".github" / "workflows").is_dir():
         if repo.parent == repo:
             raise FileNotFoundError(f"no workflow directory above {path}")
         repo = repo.parent
     seen: set[Path] = set()
-    parts: list[str] = []
+    parts: dict[Path, str] = {}
 
     def add(item: Path) -> None:
         resolved = item.resolve()
@@ -119,19 +132,20 @@ def composed_workflow(path: Path) -> str:
         if not item.is_file():
             raise FileNotFoundError(f"reusable workflow is missing: {item}")
         text = item.read_text(encoding="utf-8")
-        parts.append(text)
+        parts[item] = text
         for name in _LOCAL_USES.findall(text):
             add(repo / ".github" / "workflows" / name)
 
     add(path)
-    joined = "\n".join(parts)
+    joined = "\n".join(parts.values())
     marker = "scripts/pr_platform_scope.py"
     if marker in joined:
         matrix = repo / "scripts" / "dial_platform_matrix.yml"
         if not matrix.is_file():
             raise FileNotFoundError(f"dial platform matrix is missing: {matrix}")
-        parts.append(matrix.read_text(encoding="utf-8"))
-    return "\n".join(parts)
+        parts[matrix] = matrix.read_text(encoding="utf-8")
+    return parts
+
 
 def expected_secret_mappings(job: str) -> list[str]:
     if job == "plan":
@@ -201,9 +215,10 @@ def issues(text: str) -> list[str]:
             "YUELINK_FLUTTER_INSTALLER "
             f"{sorted(envs)} must match setup-flutter {sorted(installers)}"
         )
-    for name in ("FLUTTER_VERSION", "GO_VERSION"):
-        values = set(re.findall(rf"(?m)^\s*{name}:\s*'([0-9.]+)'\s*$", text))
-        if len(values) != 1:
+    for name in VERSION_KEYS:
+        pins = version_pins(text, name)
+        values = {pin[1:-1] for pin in pins if re.fullmatch(r"'[0-9]+\.[0-9]+\.[0-9]+'", pin)}
+        if len(pins) != 1 or len(values) != 1:
             found.append(f"{name} must be one pinned value, found {sorted(values)}")
     if "validate" not in build_job_needs(text):
         found.append("build job must need validate")
@@ -239,25 +254,53 @@ def issues(text: str) -> list[str]:
     return found
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: check_public_build.py <build.yml>", file=sys.stderr)
-        return 2
-    path = Path(argv[1])
+def workflow_issues(path: Path) -> list[str]:
     if not path.is_file():
-        print(f"::error::missing public workflow {path}", file=sys.stderr)
-        return 1
+        return [f"missing public workflow {path}"]
     missing = [name for name in CALLED.values() if not (path.parent / name).is_file()]
     if missing:
-        for name in missing:
-            print(f"::error::missing reusable workflow {name}", file=sys.stderr)
-        return 1
+        return [f"missing reusable workflow {name}" for name in missing]
+    parts = workflow_parts(path)
+    found = issues("\n".join(parts.values()))
+    for item, text in parts.items():
+        if item == path or item.name in CALLED.values() or item.name == "dial-gate.yml":
+            for key in VERSION_KEYS:
+                if not version_pins(text, key):
+                    found.append(f"{key} 在 {item.name} 中缺少版本声明。")
+    return found
+
+
+def report(count: int, errors: list[str]) -> None:
+    print(json.dumps({
+        "check": "public-build", "ok": not errors,
+        "summary": {"issues": count}, "errors": errors,
+    }, ensure_ascii=False, sort_keys=True))
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    diagnostic = "--json" in args
+    if diagnostic:
+        args.remove("--json")
+    if len(args) != 1 or "--json" in args:
+        if diagnostic:
+            report(1, ["请指定一个公开构建工作流文件。"])
+        else:
+            print("usage: check_public_build.py <build.yml>", file=sys.stderr)
+        return 2
     try:
-        text = composed_workflow(path)
-    except FileNotFoundError as exc:
-        print(f"::error::{exc}", file=sys.stderr)
-        return 1
-    found = issues(text)
+        found = workflow_issues(Path(args[0]))
+    except (OSError, ValueError, RuntimeError) as exc:
+        found = [str(exc)]
+    if diagnostic:
+        # The plain diagnostics can contain file names and raw workflow values.
+        errors = []
+        if any(item.startswith(VERSION_KEYS) for item in found):
+            errors.append("请检查各工作流是否固定了相同的 Flutter 和 Go 版本。")
+        if found and not errors:
+            errors.append("请检查公开构建工作流及其引用的文件。")
+        report(len(found), errors)
+        return int(bool(found))
     if found:
         for item in found:
             print(f"::error::{item}", file=sys.stderr)
