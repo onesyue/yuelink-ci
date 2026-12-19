@@ -3,11 +3,11 @@
 import json
 import math
 import os
-from pathlib import Path
 import runpy
 import statistics
 import subprocess
 import sys
+from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
 
@@ -24,13 +24,32 @@ TABLE_HEADER = "| platform | protocol | baseline success | candidate success (mi
 TABLE_DIVIDER = "|---|---|---:|---:|---:|---:|:---:|"
 
 
+def valid_latency(value):
+    return type(value) in (float, int) and 0 <= value <= sys.float_info.max
+
+
 def latency_limit(baseline):
-    if baseline is None or baseline == 0:
+    # A measured zero still has the absolute slack. Only no successes omit the limit.
+    if baseline is None:
         return None
+    if not valid_latency(baseline):
+        raise ValueError("基线延迟无效")
     return max(baseline * LATENCY_GROWTH_FACTOR, baseline + LATENCY_SLACK_MS)
 
 
 def within_thresholds(row):
+    for role in ("baseline", "candidate"):
+        count = row.get(role + "_ok")
+        samples = row.get(role + "_samples", MEASURED_SAMPLES)
+        if type(samples) is not int or samples != MEASURED_SAMPLES:
+            return False
+        if type(count) is not int or not 0 <= count <= samples:
+            return False
+        key = role + "_median_ms"
+        if key not in row or (row[key] is None) != (count == 0):
+            return False
+        if count and not valid_latency(row[key]):
+            return False
     successful = row["candidate_ok"]
     if successful / MEASURED_SAMPLES < MIN_SUCCESS_RATE:
         return False
@@ -38,7 +57,7 @@ def within_thresholds(row):
         return False
     limit = latency_limit(row["baseline_median_ms"])
     candidate = row["candidate_median_ms"]
-    return candidate is not None and (limit is None or candidate <= limit)
+    return limit is None or (math.isfinite(limit) and candidate <= limit)
 
 
 def format_row(platform, row, passed):
@@ -63,9 +82,15 @@ def measured_median(report, row, role):
     observations = report["proxies"][row["protocol"]]["observations"]
     samples = [o for o in observations if o["warmup"] is False]
     successes = [o["latency_ms"] for o in samples if o["ok"] is True]
-    if len(samples) != MEASURED_SAMPLES or len(successes) != row[role + "_ok"]:
-        raise ValueError(f"incomplete {role} samples for {row['protocol']}")
-    if any(type(ms) not in (float, int) or not math.isfinite(ms) or ms < 0 for ms in successes):
+    total = row[role + "_samples"]
+    if (
+        type(total) is not int
+        or total != MEASURED_SAMPLES
+        or len(samples) != total
+        or len(successes) != row[role + "_ok"]
+    ):
+        raise ValueError("拨号样本数量不符")
+    if not all(valid_latency(ms) for ms in successes):
         raise ValueError("invalid measured latency")
     return statistics.median(successes) if successes else None
 
@@ -73,12 +98,17 @@ def measured_median(report, row, role):
 def judge(directory, native_status):
     gate_path = directory / "gate.json"
     gate = json.loads(gate_path.read_text(encoding="utf-8"))
+    platform = gate.get("platform")
+    if not isinstance(platform, str) or not platform.strip():
+        raise ValueError("缺少拨号平台")
     if gate["pass"] is not (native_status == 0) or not gate["rows"]:
         raise ValueError("native status differs from its validated dial verdict")
     if gate["pass"] != all(row["pass"] is True for row in gate["rows"]):
         raise ValueError("platform verdict differs from protocol verdicts")
-    reports = {role: json.loads((directory / (role + ".json")).read_text(encoding="utf-8"))
-               for role in ("baseline", "candidate")}
+    reports = {
+        role: json.loads((directory / (role + ".json")).read_text(encoding="utf-8"))
+        for role in ("baseline", "candidate")
+    }
     for row in gate["rows"]:
         for role, report in reports.items():
             row[role + "_median_ms"] = measured_median(report, row, role)
@@ -86,19 +116,23 @@ def judge(directory, native_status):
         # and the reported totals before writing gate.json. Preserve any
         # non-latency refusal, including future native checks.
         native_ok = row["pass"] is True or row.get("reason") == NATIVE_LATENCY_REASON
-        rounds_ok = len(row["rounds"]) == ROUNDS and all(r["success_pass"] is True for r in row["rounds"])
+        rounds_ok = len(row["rounds"]) == ROUNDS and all(
+            r["success_pass"] is True for r in row["rounds"]
+        )
         row["pass"] = native_ok and rounds_ok and within_thresholds(row)
         if row.get("reason") == NATIVE_LATENCY_REASON:
             del row["reason"]
         if not row["pass"] and not row.get("reason"):
             row["reason"] = "candidate failed dial success or median latency threshold"
     gate["pass"] = all(row["pass"] for row in gate["rows"])
-    gate_path.write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
     lines = [TABLE_HEADER, TABLE_DIVIDER]
-    lines.extend(format_row(gate["platform"], row, row["pass"]) for row in gate["rows"])
+    lines.extend(format_row(platform, row, row["pass"]) for row in gate["rows"])
     table = "\n".join(lines) + "\n"
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    gate_path.write_text(
+        json.dumps(gate, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+    )
+    if reconfigure := getattr(sys.stdout, "reconfigure", None):
+        reconfigure(encoding="utf-8", errors="replace")
     print(table, end="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -141,8 +175,8 @@ def main(command):
         return rc
     try:
         return 0 if judge(directory, rc) else 1
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        sys.exit(f"invalid dial evidence: {exc}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        sys.exit("拨号证据无效或无法读写")
 
 
 if __name__ == "__main__":

@@ -87,6 +87,7 @@ class GitHub:
                 str(release_id),
             ],
             stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             check=True,
         )
 
@@ -162,8 +163,32 @@ def exact_run(run: dict, workflow_id: int, binding: dict, cutoff: datetime) -> N
     positive_id(run.get("run_attempt"))
 
 
+def latest(records, field, cutoff, decision, empty_message):
+    """Apply the same cutoff and total ordering to releases and Build runs."""
+    dated = [(timestamp(item.get(field)), item) for item in records]
+    eligible = [(date, item) for date, item in dated if date <= cutoff]
+    decision["eligible"] = len(eligible)
+    require(bool(eligible), empty_message)
+    date, chosen = max(eligible, key=lambda pair: (pair[0], pair[1]["id"]))
+    tied = sum(when == date for when, _ in eligible)
+    decision.update(
+        id=chosen["id"],
+        time=date.isoformat().replace("+00:00", "Z"),
+        tied=tied,
+        reason="时间相同，选择编号最大的记录"
+        if tied > 1
+        else "选择截止时间前最新的记录",
+    )
+    return chosen
+
+
 def select(
-    api: GitHub, cutoff: datetime, *, event_name: str = "", ref: str = ""
+    api: GitHub,
+    cutoff: datetime,
+    *,
+    event_name: str = "",
+    ref: str = "",
+    diagnostics: dict | None = None,
 ) -> dict:
     # Only the trusted caller event/ref can exclude its own release. In
     # particular, PR refs and dispatch inputs cannot skip an unproven stable.
@@ -172,6 +197,14 @@ def select(
         candidate_tag = ref.removeprefix("refs/tags/")
         if STABLE.fullmatch(candidate_tag):
             excluded_candidate_tag = candidate_tag
+    if diagnostics is None:
+        diagnostics = {}
+    diagnostics.update(
+        selection_cutoff=cutoff.isoformat().replace("+00:00", "Z"),
+        excluded_candidate_tag=excluded_candidate_tag,
+        stage="release",
+        release={},
+    )
     releases = pages(api, "releases")
     eligible = []
     for release in releases:
@@ -188,13 +221,16 @@ def select(
             continue
         if release["tag_name"] == excluded_candidate_tag:
             continue
-        if timestamp(release.get("published_at")) <= cutoff:
-            eligible.append(release)
-    require(bool(eligible), "no published stable release at the selection cutoff")
-    release = max(
-        eligible, key=lambda item: (timestamp(item["published_at"]), item["id"])
+        eligible.append(release)
+    release = latest(
+        eligible,
+        "published_at",
+        cutoff,
+        diagnostics["release"],
+        "no published stable release at the selection cutoff",
     )
     tag = release["tag_name"]
+    diagnostics.update(tag=tag, stage="tag")
     binding = api.tag(tag)
     require(binding.get("tag") == tag, "tag resolver returned a different release")
     for field in ("source", "builder", "tag_object"):
@@ -207,6 +243,7 @@ def select(
         and bool(re.fullmatch(r"[1-9][0-9]*", binding["attestation_run"])),
         "invalid attestation run binding",
     )
+    diagnostics["stage"] = "attestation"
     attestation = api.get(f"actions/runs/{binding['attestation_run']}")
     attestation_attempt = positive_id(attestation.get("run_attempt"))
     require(
@@ -220,6 +257,7 @@ def select(
         == run_identity(attestation),
         "attestation changed during verification",
     )
+    diagnostics.update(stage="build", build={})
     workflow = api.get("actions/workflows/build.yml")
     require(
         workflow.get("name") == "Build YueLink"
@@ -234,9 +272,13 @@ def select(
         "workflow_runs",
     )
     # Never select an older green attempt/run after a newer failed or partial run.
-    runs = [run for run in runs if timestamp(run.get("created_at")) <= cutoff]
-    require(bool(runs), "latest stable release has no Build run")
-    run = max(runs, key=lambda item: (timestamp(item["created_at"]), item["id"]))
+    run = latest(
+        runs,
+        "created_at",
+        cutoff,
+        diagnostics["build"],
+        "latest stable release has no Build run",
+    )
     exact_run(run, workflow_id, binding, cutoff)
     run_id, attempt = run["id"], run["run_attempt"]
     attempt_run = api.get(f"actions/runs/{run_id}/attempts/{attempt}")
@@ -245,6 +287,7 @@ def select(
         attempt_run["id"] == run_id and attempt_run["run_attempt"] == attempt,
         "Build attempt identity mismatch",
     )
+    diagnostics.update(stage="promotion", build_attempt=attempt)
     jobs = pages(api, f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
     matches = []
     for job in jobs:
@@ -273,6 +316,7 @@ def select(
         "promotion is newer than selection cutoff",
     )
     step_number = positive_id(step.get("number"))
+    diagnostics["stage"] = "reread"
     require(
         run_identity(api.get(f"actions/runs/{run_id}")) == run_identity(run),
         "Build run changed during verification",
@@ -303,19 +347,42 @@ def select(
     }
 
 
+def diagnostic(report, code, reason):
+    report.update(exit_code=code, reason=reason)
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    return code
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if "--json" in sys.argv[1:]:
+            raise SystemExit(
+                diagnostic(
+                    {"schema_version": 1, "stage": "arguments"},
+                    2,
+                    "参数无效，请指定 --receipt 文件",
+                )
+            )
+        super().error(message)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出基线选择依据")
     args = parser.parse_args()
     # Freeze time before any GitHub reads; callers cannot supply a historical cutoff.
     cutoff = datetime.now(timezone.utc).replace(microsecond=0)
+    report = {"schema_version": 1, "stage": "release"}
     try:
         receipt = select(
             GitHub(),
             cutoff,
             event_name=os.environ.get("BASELINE_CALLER_EVENT", ""),
             ref=os.environ.get("BASELINE_CALLER_REF", ""),
+            diagnostics=report,
         )
+        report["stage"] = "receipt"
         encoded = (json.dumps(receipt, sort_keys=True, indent=2) + "\n").encode()
         args.receipt.parent.mkdir(parents=True, exist_ok=True)
         with args.receipt.open("xb") as output:
@@ -326,19 +393,40 @@ def main() -> int:
                 output.write(
                     f"baseline_source={receipt['source']}\nbaseline_receipt_sha256={digest}\n"
                 )
+        if args.json:
+            report.update(stage="verified", receipt_sha256=digest)
+            return diagnostic(report, 0, "最新稳定版本的来源、构建和发布证据均已核实")
         print(
             f"Verified dial baseline: {receipt['tag']} source={receipt['source']} receipt_sha256={digest}"
         )
         return 0
     except EvidenceError as exc:
-        print(f"::error::{exc}; no older baseline selected", file=sys.stderr)
-        return 1
-    except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError):
-        print(
-            "::error::latest stable release promotion evidence is incomplete or invalid; no older baseline selected",
-            file=sys.stderr,
-        )
-        return 1
+        error = str(exc)
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        OSError,
+        OverflowError,
+        RecursionError,
+        subprocess.SubprocessError,
+    ):
+        error = "latest stable release promotion evidence is incomplete or invalid"
+    if args.json:
+        # Never serialize arbitrary API payloads, commands, paths or exception text.
+        reason = {
+            "release": "未找到符合条件的稳定版本或版本列表无效",
+            "tag": "版本标签与来源绑定无效",
+            "attestation": "来源证明未通过核验",
+            "build": "未找到符合条件的构建或最新构建未通过核验",
+            "promotion": "发布步骤未通过核验",
+            "reread": "复核时发布证据不一致或无法读取",
+            "receipt": "无法写入回执或工作流输出",
+        }[report["stage"]]
+        return diagnostic(report, 1, reason + "，未回退到旧版")
+    print(f"::error::{error}; no older baseline selected", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
