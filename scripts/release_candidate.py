@@ -28,7 +28,8 @@ def next_tag(version: object) -> str:
 def abandoned_tags(path: Path = ABANDONED) -> frozenset[str]:
     """Tags that can never publish, each recorded with its reason, evidence and owner decision."""
     document = json.loads(path.read_bytes())
-    if not isinstance(document, dict) or document.get("schema") != 1 or not isinstance(document.get("abandoned"), list):
+    if (not isinstance(document, dict) or type(document.get("schema")) is not int
+            or document["schema"] != 1 or not isinstance(document.get("abandoned"), list)):
         raise ValueError("invalid abandoned tag registry")
     tags = []
     for entry in document["abandoned"]:
@@ -96,11 +97,20 @@ def pages(endpoint: str, field: str):
         page += 1
 
 
+def _run_number(run: dict, field: str) -> int:
+    value = run.get(field)
+    if type(value) is not int or value < 1:
+        raise ValueError(f"invalid Actions {field}")
+    return value
+
+
 def require_receipt(tag: str, source: str, builder: str, attestation: str) -> None:
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (source, builder)):
         raise ValueError("invalid receipt commit")
     if not re.fullmatch("[1-9][0-9]*", attestation):
         raise ValueError("invalid attestation run")
+    if not TAG_PATTERN.fullmatch(tag):
+        raise ValueError("release tag must be live + 1 patch (canonical vX.Y.Z)")
     expected = live_tag()
     if tag != expected:
         raise ValueError(f"release tag must be live + 1 patch ({expected})")
@@ -111,7 +121,7 @@ def require_receipt(tag: str, source: str, builder: str, attestation: str) -> No
             and r["path"] == f".github/workflows/{WORKFLOW}" and r["event"] == "workflow_dispatch"
             and r["head_branch"] == "master" and r["head_sha"] == builder
             and r["repository"]["full_name"] == REPOSITORY)
-    run = max(runs, key=lambda r: r["run_number"], default=None)
+    run = max(runs, key=lambda r: _run_number(r, "run_number"), default=None)
     if run is None:
         raise ValueError("missing release dry-run receipt for this source and builder")
     if (run["status"], run["conclusion"]) != ("completed", "success"):
@@ -120,8 +130,10 @@ def require_receipt(tag: str, source: str, builder: str, attestation: str) -> No
     proof_run = github(f"runs/{attestation}")
     if (proof_run["status"], proof_run["conclusion"]) != ("completed", "success"):
         raise ValueError("source attestation is not green")
-    name = f"Pre-tag receipt {tag} {attestation}/{proof_run['run_attempt']}"
-    jobs = pages(f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
+    name = f"Pre-tag receipt {tag} {attestation}/{_run_number(proof_run, 'run_attempt')}"
+    run_id = _run_number(run, "id")
+    attempt = _run_number(run, "run_attempt")
+    jobs = pages(f"runs/{run_id}/attempts/{attempt}/jobs", "jobs")
     if not any(j["name"] == name and j["status"] == "completed" and j["conclusion"] == "success"
                for j in jobs):
         raise ValueError("missing successful receipt job for the intended tag and attestation attempt")

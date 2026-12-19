@@ -84,6 +84,10 @@ class ReleasePlanTests(unittest.TestCase):
     def test_refuse_mutations_and_restore_stable_release(self):
         mutations = [
             ("tag_not_annotated", dict(ref_json=json.dumps({"object": {"type": "commit", "sha": bindings.BUILDER}}))),
+            ("tag_not_annotated", dict(ref_json=json.dumps(
+                {"object": {"type": "tag", "sha": bindings.TAG_OBJECT + "\n"}}))),
+            ("tag_not_annotated", dict(ref_json=json.dumps(
+                {"object": {"type": "tag", "sha": "junk\n" + bindings.TAG_OBJECT}}))),
             ("stable_tag", dict(ref_name=self.TAG + "-rc.1")),
             ("tag_binding", dict(tag=bindings.tag_json(builder="e" * 40))),
             ("source_attestation", dict(run=bindings.source_run(conclusion="failure"))),
@@ -108,6 +112,52 @@ class ReleasePlanTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, "argv", ["release_preflight.py", *args]), redirect_stdout(output):
             return preflight.main(), output.getvalue()
+
+    def test_malformed_duplicate_signed_fields_are_not_ignored(self):
+        message = f"ATTESTED_SOURCE_COMMIT={bindings.SOURCE}\nSOURCE_ATTESTATION_RUN_ID=12345"
+        for extra in ("ATTESTED_SOURCE_COMMIT=short", "SOURCE_ATTESTATION_RUN_ID="):
+            with self.subTest(extra=extra):
+                tag = bindings.tag_json(message=message + "\n" + extra).replace("v9.8.7", self.TAG)
+                result, output = self.binding(tag=tag)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("NOT-READY tag_binding", result.stdout)
+                self.assertEqual(output, "")
+                self.assertNotIn("attestation verify", result.gh_log)
+
+    def test_invalid_release_coordinates_stop_before_resolution(self):
+        for tag, builder in (("v1.3.0203", bindings.BUILDER), (self.TAG, ""), (self.TAG, "HEAD")):
+            with self.subTest(tag=tag, builder=builder), patch.object(preflight.subprocess, "run") as run:
+                run.return_value.returncode = 1
+                rc, _ = self.cli("release", "--tag", tag, "--builder", builder,
+                                 "--resolver", "resolve", "--verifier", "verify")
+                self.assertEqual(rc, 1)
+                run.assert_not_called()
+
+    def test_bad_resolver_output_cannot_reach_proof_or_actions_output(self):
+        binding = dict(tag=self.TAG, builder=bindings.BUILDER, source=bindings.SOURCE,
+                       attestation_run="12345", tag_object=bindings.TAG_OBJECT)
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, "output")
+            malformed = ["{", "[]", "{}"]
+            for field, value in (
+                ("tag", "v1.3.204"), ("builder", bindings.SOURCE), ("source", "A" * 40),
+                ("source", bindings.SOURCE + "\nx=y"), ("attestation_run", "012345"),
+                ("attestation_run", 12345), ("tag_object", "short"),
+            ):
+                malformed.append(json.dumps({**binding, field: value}))
+            for bad in malformed:
+                with (
+                    self.subTest(bad=bad),
+                    patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
+                    patch.object(preflight.subprocess, "run") as run,
+                ):
+                    run.return_value = subprocess.CompletedProcess([], 0, stdout=bad)
+                    rc, log = self.cli("release", "--tag", self.TAG, "--builder", bindings.BUILDER,
+                                       "--resolver", "resolve", "--verifier", "verify")
+                    self.assertEqual(rc, 1)
+                    self.assertIn("NOT-READY tag_binding", log)
+                    run.assert_called_once()
+                    self.assertFalse(output.exists())
 
     def test_coverage_mutation_and_restore(self):
         for sha, expected in [(bindings.SOURCE, 1), (bindings.BUILDER, 0)]:

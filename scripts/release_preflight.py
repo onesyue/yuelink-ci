@@ -12,7 +12,8 @@ import sys
 from coverage_tools import coverage_tools_ready
 
 
-STABLE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+STABLE_TAG = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+GIT_SHA = re.compile(r"[0-9a-f]{40}")
 XCODE_DEVELOPER_DIR = Path("/Applications/Xcode_26.6.app/Contents/Developer")
 XCODE_VERSION = "Xcode 26.6"
 KVM_DEVICE = Path("/dev/kvm")
@@ -51,17 +52,30 @@ def check_capability(name: str) -> bool:
 
 
 def release_binding(args: argparse.Namespace) -> bool:
-    if not check("stable_tag", bool(STABLE_TAG.fullmatch(args.tag)),
-                 "stable vX.Y.Z" if STABLE_TAG.fullmatch(args.tag) else "prerelease is retired"):
-        return False
+    if not STABLE_TAG.fullmatch(args.tag):
+        return check("stable_tag", False, "expected canonical stable vX.Y.Z; prerelease is retired")
+    check("stable_tag", True, "stable vX.Y.Z")
+    if not GIT_SHA.fullmatch(args.builder):
+        return check("tag_binding", False, "expected an exact builder commit")
     resolved = subprocess.run(["bash", args.resolver, args.tag, args.builder],
                               capture_output=True, text=True)
     if resolved.returncode:
         lightweight = "public release ref must be an annotated tag" in resolved.stdout
         name = "tag_not_annotated" if lightweight else "tag_binding"
         return check(name, False, "expected verified annotated tag on the exact builder")
-    binding = json.loads(resolved.stdout)
-    source, run_id = binding["source"], binding["attestation_run"]
+    try:
+        binding = json.loads(resolved.stdout)
+    except json.JSONDecodeError:
+        return check("tag_binding", False, "invalid tag resolver JSON")
+    if (not isinstance(binding, dict) or binding.get("tag") != args.tag
+            or binding.get("builder") != args.builder):
+        return check("tag_binding", False, "resolver returned a different tag or builder")
+    source, run_id = binding.get("source"), binding.get("attestation_run")
+    tag_object = binding.get("tag_object")
+    if (not isinstance(source, str) or not GIT_SHA.fullmatch(source)
+            or not isinstance(tag_object, str) or not GIT_SHA.fullmatch(tag_object)
+            or not isinstance(run_id, str) or not re.fullmatch("[1-9][0-9]*", run_id)):
+        return check("tag_binding", False, "invalid signed tag coordinates")
     check("tag_binding", True, f"verified annotated {args.tag} on {args.builder}")
     if args.dispatch_source is not None and args.dispatch_source != source:
         return check("dispatch_source", False, "source_sha differs from the signed annotation")

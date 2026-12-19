@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -64,6 +65,8 @@ def check_packaging_assets() -> None:
 
 def main() -> int:
     tag = os.environ["RELEASE_TAG"]
+    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag):
+        raise ValueError("expected a canonical stable tag vX.Y.Z")
     ref = os.environ["GITHUB_REF"]
     tag_ref = f"refs/tags/{tag}"
     env = os.environ.copy()

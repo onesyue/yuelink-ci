@@ -96,6 +96,26 @@ class CandidateTests(unittest.TestCase):
                 self.runs[:] = [self.dry_run, {**self.dry_run, "run_number": 6, "status": status, "conclusion": result}]
                 self.require()
 
+    def test_receipt_numbers_must_be_positive_integers(self):
+        # Lexical ordering would let the older green run "9" beat failed "10".
+        self.runs[:] = [
+            {**self.dry_run, "run_number": "9"},
+            {**self.dry_run, "run_number": "10", "conclusion": "failure"},
+        ]
+        with self.assertRaisesRegex(ValueError, "run_number"):
+            self.require()
+        self.runs[:] = [self.dry_run]
+        for record, field, value in (
+            (self.dry_run, "run_number", True),
+            (self.dry_run, "id", "17"),
+            (self.dry_run, "run_attempt", "2"),
+            (self.proof, "run_attempt", "3"),
+            (self.proof, "run_attempt", 0),
+        ):
+            with self.subTest(field=field, value=value), patch.dict(record, {field: value}):
+                with self.assertRaisesRegex(ValueError, field):
+                    self.require()
+
     def test_job_must_cover_tag_and_exact_green_attestation_attempt(self):
         for field, value in (("name", "Pre-tag receipt v1.3.213 41/3"),
                              ("name", f"Pre-tag receipt {TAG} 43/3"),
@@ -110,6 +130,10 @@ class CandidateTests(unittest.TestCase):
             self.require()
 
     def test_bad_coordinates_are_rejected(self):
+        with patch.object(candidate, "live_tag") as live_tag:
+            with self.assertRaisesRegex(ValueError, "canonical"):
+                self.require(TAG + "-pre")
+            live_tag.assert_not_called()
         for source, run_id, reason in (("HEAD", "41", "invalid receipt commit"),
                                        (SOURCE, "latest", "invalid attestation run")):
             with self.assertRaisesRegex(ValueError, reason):
@@ -161,7 +185,8 @@ class AbandonedTagTests(unittest.TestCase):
                 with self.subTest(entry=entry), self.assertRaises(ValueError):
                     path.write_text(json.dumps({"schema": 1, "abandoned": [entry]}))
                     candidate.abandoned_tags(path)
-            for document in ({"schema": 2, "abandoned": []}, {"schema": 1}, []):
+            for document in ({"schema": 2, "abandoned": []}, {"schema": True, "abandoned": []},
+                             {"schema": 1.0, "abandoned": []}, {"schema": 1}, []):
                 with self.subTest(document=document), self.assertRaises(ValueError):
                     path.write_text(json.dumps(document))
                     candidate.abandoned_tags(path)
@@ -283,6 +308,14 @@ class PreflightTests(unittest.TestCase):
             ):
                 stable_preflight.main()
             self.execute.assert_not_called()
+
+    def test_invalid_stable_tag_never_starts_source_gates(self):
+        for tag in ("", "pre", TAG + "-pre", "v1.3.0212", TAG + "\n"):
+            for ref in ("refs/heads/master", f"refs/tags/{tag}"):
+                with self.subTest(tag=tag, ref=ref), patch.dict(os.environ, RELEASE_TAG=tag, GITHUB_REF=ref):
+                    with self.assertRaisesRegex(ValueError, "stable tag"):
+                        stable_preflight.main()
+                    self.execute.assert_not_called()
 
     def test_missing_packaging_input_or_catalog_entry_blocks_preflight(self):
         icon = self.iconset / "app_icon_512.png"
