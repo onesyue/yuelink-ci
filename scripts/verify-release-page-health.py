@@ -19,6 +19,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -104,7 +105,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ReleaseHealthError(f"duplicate JSON key: {key}")
+            raise ReleaseHealthError("duplicate JSON key")
         result[key] = value
     return result
 
@@ -115,9 +116,8 @@ def _exact_keys(value: Any, expected: set[str], label: str) -> dict[str, Any]:
     present = set(value)
     if present != expected:
         missing = sorted(expected - present)
-        unknown = sorted(present - expected)
         raise ReleaseHealthError(
-            f"{label} keys are not exact (missing={missing}, unknown={unknown})"
+            f"{label} keys are not exact (missing={missing}, unknown={len(present - expected)})"
         )
     return value
 
@@ -140,16 +140,15 @@ def _run(command: list[str], *, input_bytes: bytes | None = None) -> bytes:
     except FileNotFoundError as exc:
         raise ReleaseHealthError(f"required verifier unavailable: {command[0]}") from exc
     if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip()
         raise ReleaseHealthError(
-            f"verifier command failed ({command[0]}): {detail or completed.returncode}"
+            f"verifier command failed ({command[0]}): {completed.returncode}"
         )
     return completed.stdout
 
 
 def _public_key_fingerprint(public_key: Path) -> str:
     if not public_key.is_file():
-        raise ReleaseHealthError(f"pinned public key is unavailable: {public_key}")
+        raise ReleaseHealthError("pinned public key is unavailable")
     der = _run(
         [
             "openssl",
@@ -262,16 +261,46 @@ def _validate_policy(payload: dict[str, Any], *, now_unix: int) -> None:
         raise ReleaseHealthError("every reviewed release-page identity check must pass")
 
 
+def _check(name: str, status: str = "passed", **details) -> dict:
+    return dict(name=name, status=status, ok=status == "passed", **details)
+
+
+def _health_checks(payload: dict, passed: bool) -> list[dict]:
+    # 只报告验签后的固定检查名和状态，不能透传 errorCode、地址或签名。
+    status = "passed" if passed else "invalid"
+    http = payload["httpStatus"]
+    details = {}
+    if type(http) is int and 100 <= http <= 599:
+        details["http_status"] = http
+        if http != 200:
+            status = "http_error"
+    if payload["errorCode"] == "timeout":
+        status = "timeout"
+    return [
+        _check("policy", status, **details),
+        *(
+            _check(
+                name,
+                "passed" if payload["checks"][name] is True else "failed",
+                source="probe",
+            )
+            for name in sorted(CHECK_KEYS)
+        ),
+    ]
+
+
 def verify(
     envelope_path: Path,
     *,
     public_key: Path = DEFAULT_PUBLIC_KEY,
     now_unix: int | None = None,
+    checks: list[dict] | None = None,
 ) -> dict[str, Any]:
     try:
-        raw = envelope_path.read_bytes()
+        with envelope_path.open("rb") as source:
+            raw = source.read(MAX_ENVELOPE_BYTES + 1)
     except OSError as exc:
-        raise ReleaseHealthError(f"cannot read health envelope: {exc}") from exc
+        raise ReleaseHealthError("cannot read health envelope") from exc
     if not 1 <= len(raw) <= MAX_ENVELOPE_BYTES:
         raise ReleaseHealthError("health envelope size is outside reviewed bounds")
     try:
@@ -280,7 +309,9 @@ def verify(
         )
     except UnicodeDecodeError as exc:
         raise ReleaseHealthError("health envelope is not UTF-8") from exc
-    except json.JSONDecodeError as exc:
+    except ReleaseHealthError:
+        raise
+    except (ValueError, RecursionError) as exc:
         raise ReleaseHealthError("health envelope is not valid JSON") from exc
     envelope = _exact_keys(envelope, TOP_LEVEL_KEYS, "envelope")
     payload = _exact_keys(envelope["payload"], PAYLOAD_KEYS, "payload")
@@ -313,26 +344,66 @@ def verify(
         raise ReleaseHealthError("health envelope signature is not canonical Ed25519 base64")
     _verify_signature(canonical, signature, public_key)
 
+    if checks is not None:
+        checks.append(_check("envelope"))
     if now_unix is None:
         now_unix = int(datetime.now(timezone.utc).timestamp())
-    _validate_policy(payload, now_unix=_integer(now_unix, "now_unix"))
+    try:
+        _validate_policy(payload, now_unix=_integer(now_unix, "now_unix"))
+    except ReleaseHealthError:
+        if checks is not None:
+            checks.extend(_health_checks(payload, False))
+        raise
+    if checks is not None:
+        checks.extend(_health_checks(payload, True))
     return payload
 
 
+def _emit(checks: list[dict], code: int) -> int:
+    print(
+        json.dumps(
+            {
+                "ok": code == 0,
+                "checks": checks,
+                "missing_artifacts": [],
+                "status_counts": Counter(item["status"] for item in checks),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return code
+
+
 def main() -> int:
-    if len(sys.argv) not in (2, 3):
+    args = sys.argv[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    if len(args) not in (1, 2) or "--json" in args:
+        if as_json:
+            return _emit([_check("arguments", "usage")], 2)
         print(
-            f"usage: {Path(sys.argv[0]).name} ENVELOPE.json [PUBLIC-KEY.pem]",
+            f"用法：{Path(sys.argv[0]).name} [--json] 健康检查.json [公钥.pem]",
             file=sys.stderr,
         )
         return 2
-    envelope_path = Path(sys.argv[1])
-    public_key = Path(sys.argv[2]) if len(sys.argv) == 3 else DEFAULT_PUBLIC_KEY
+    envelope_path = Path(args[0])
+    public_key = Path(args[1]) if len(args) == 2 else DEFAULT_PUBLIC_KEY
+    checks = [] if as_json else None
     try:
-        payload = verify(envelope_path, public_key=public_key)
+        payload = verify(envelope_path, public_key=public_key, checks=checks)
     except ReleaseHealthError as exc:
+        if checks is not None:
+            return _emit(checks or [_check("envelope", "invalid")], 1)
         print(f"FATAL: untrusted release-page health: {exc}", file=sys.stderr)
         return 1
+    except (OSError, ValueError, OverflowError):
+        if checks is not None:
+            return _emit([_check("envelope", "invalid")], 1)
+        print("FATAL: 发布页健康文件校验失败", file=sys.stderr)
+        return 1
+    if checks is not None:
+        return _emit(checks, 0)
     print(
         "verified signed release-page health "
         f"probeId={payload['probeId']} checkedAt={payload['checkedAt']} "
