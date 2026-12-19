@@ -8,8 +8,9 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import runpy
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -75,7 +76,7 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
         ),
         0,
     )
-    for line in log.read_text(errors="replace").splitlines():
+    for line in log.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         try:
@@ -203,7 +204,12 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
 
 
 def capture(
-    command: list[str], cwd: Path, destination: Path, *, env: dict, timeout: int = _LIMITS["AUTH_STORAGE_COMMAND_TIMEOUT_SECONDS"]
+    command: list[str],
+    cwd: Path,
+    destination: Path,
+    *,
+    env: dict,
+    timeout: int = _LIMITS["AUTH_STORAGE_COMMAND_TIMEOUT_SECONDS"],
 ) -> int:
     with destination.open("wb") as output:
         return subprocess.run(
@@ -217,13 +223,16 @@ def capture(
         ).returncode
 
 
-def verify(args: argparse.Namespace) -> int:
+def _verify(args: argparse.Namespace) -> dict:
     source_sha, builder_sha = (
         exact_sha(args.expected_source),
         exact_sha(args.expected_builder),
     )
     source, builder = args.checkout.resolve(), Path(__file__).resolve().parents[1]
-    temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if not runner_temp:
+        raise ValueError("runner temp")
+    temp = Path(runner_temp).resolve()
     output = args.receipt.resolve()
     if not output.is_relative_to(temp) or output.exists():
         raise ValueError("receipt location")
@@ -240,7 +249,6 @@ def verify(args: argparse.Namespace) -> int:
         "stage": "identity",
         "exit_code": None,
     }
-    result = 1
     env = dict(os.environ, TZ="UTC")
     try:
         with tempfile.TemporaryDirectory(prefix="auth-raw-", dir=temp) as directory:
@@ -265,11 +273,10 @@ def verify(args: argparse.Namespace) -> int:
             receipt["exit_code"] = capture(
                 ["flutter", "--version", "--machine"], source, raw / "sdk", env=env
             )
-            if (
-                receipt["exit_code"] != 0
-                or json.loads((raw / "sdk").read_text()).get("frameworkVersion")
-                != "3.47.8"
-            ):
+            if receipt["exit_code"] != 0:
+                raise ValueError("sdk")
+            sdk = json.loads((raw / "sdk").read_text())
+            if not isinstance(sdk, dict) or sdk.get("frameworkVersion") != "3.47.8":
                 raise ValueError("sdk")
             receipt["stage"] = "dependencies"
             receipt["exit_code"] = capture(
@@ -304,27 +311,56 @@ def verify(args: argparse.Namespace) -> int:
                 env=env,
             )
             receipt.update(summarize(raw / "machine", source, receipt["exit_code"]))
-            result = 0 if receipt["status"] == "passed" else 1
     except subprocess.TimeoutExpired:
         receipt["outcome"] = "timeout"
     except KeyboardInterrupt:
         receipt["outcome"] = "cancelled"
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         receipt["outcome"] = "verification_failed"
     finally:
         output.write_text(json.dumps(receipt, indent=2) + "\n")
-    return result
+    return receipt
+
+
+def _summary(counts: dict, finding: str | None = None) -> None:
+    # Only closed counters and stage codes belong on stdout, never the receipt.
+    result = {
+        "check": "auth-storage-verify",
+        "ok": finding is None,
+        "counts": counts,
+        "findings": [finding] if finding else [],
+    }
+    print(json.dumps(result))
+
+
+def verify(args: argparse.Namespace) -> int:
+    receipt = _verify(args)
+    passed = receipt["status"] == "passed"
+    if getattr(args, "json", False):
+        _summary(
+            receipt.get("counts", {}), None if passed else receipt["stage"] + "_failed"
+        )
+    return 0 if passed else 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    as_json = "--json" in sys.argv[1:]
+    parser = argparse.ArgumentParser(description=__doc__, exit_on_error=not as_json)
     parser.add_argument("--checkout", type=Path, required=True)
     parser.add_argument("--expected-source", required=True)
     parser.add_argument("--expected-builder", required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument(
+        "--json", action="store_true", help="print a verification summary"
+    )
     try:
         return verify(parser.parse_args())
+    except argparse.ArgumentError:
+        _summary({}, "invalid_arguments")
+        return 2
     except (OSError, ValueError):
+        if as_json:
+            _summary({}, "invalid_input")
         return 1  # Never emit exception text, paths, configuration or environment.
 
 
