@@ -70,19 +70,21 @@ def parse_force_platforms(raw: str | None) -> list[str] | None:
 FORCE_POLICY_KEYS = {"version", "force", "forceReason"}
 
 
-def load_force_policy(path: Path | None) -> dict | None:
+def load_force_policy(path: Path | None, *, verifier=None) -> dict | None:
     if path is None or not path.exists():
         return None
-    value = json.loads(path.read_bytes())
+    if verifier is None:
+        verifier = load_verifier(Path(__file__).with_name("verify-update-manifest.py"))
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=verifier._reject_duplicate_keys)
     if not isinstance(value, dict) or set(value) != FORCE_POLICY_KEYS:
         raise ValueError("force policy must have exactly version, force, forceReason")
-    if not isinstance(value["version"], str) or re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", value["version"]
-    ) is None:
-        raise ValueError("force policy version must be X.Y.Z")
-    if value["force"] not in {"soft", "hard"}:
+    try:
+        verifier._stable_version(value["version"])
+    except ValueError as exc:
+        raise ValueError("force policy version must be canonical X.Y.Z") from exc
+    if value["force"] not in ("soft", "hard"):
         raise ValueError("force policy force must be soft or hard")
-    if value["forceReason"] not in {"security", "incompatible"}:
+    if value["forceReason"] not in ("security", "incompatible"):
         raise ValueError("force policy forceReason must be security or incompatible")
     return value
 
@@ -148,30 +150,34 @@ def main() -> int:
     )
     args = parser.parse_args()
     verifier = load_verifier(args.verifier)
-    manifest = json.loads(args.manifest.read_bytes())
+    manifest = json.loads(
+        args.manifest.read_text(encoding="utf-8"), object_pairs_hook=verifier._reject_duplicate_keys
+    )
     if not isinstance(manifest, dict):
         raise ValueError("manifest must be a JSON object")
+    verifier._stable_version(manifest.get("version"))
     changed = apply_rollout(
         manifest,
         salt=args.salt,
         percent=args.percent,
         force_platforms=parse_force_platforms(args.force_platforms),
     )
-    changed = apply_force_policy(manifest, load_force_policy(args.force_policy)) or changed
+    policy = load_force_policy(args.force_policy, verifier=verifier)
+    changed = apply_force_policy(manifest, policy) or changed
     # Shape only. The unsigned candidate does not yet carry promotionEvidence,
     # so the full signed-manifest policy must not run here.
     verifier._validate_rollout_extension(manifest)
     if not changed:
         return 0
     encoded = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False
     )
-    args.manifest.write_text(encoded + "\n", encoding="utf-8")
+    args.manifest.write_bytes((encoded + "\n").encode("utf-8"))
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except ValueError as exc:
+    except (ValueError, OSError, RecursionError) as exc:
         raise SystemExit(str(exc)) from exc

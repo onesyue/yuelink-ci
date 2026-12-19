@@ -42,12 +42,47 @@ class AdvanceReplayFloor(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "different bytes"):
             tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
 
+    def test_reused_archive_is_checked_again_before_advancing(self) -> None:
+        archive = self.tmp / "update-manifest-v1.3.210.json"
+        floor = self.tmp / tool.FLOOR.name
+        floor.write_bytes(V210)
+        archive.write_bytes(V210)
+        writes = tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
+        archive.write_bytes(b"conflict")
+        with self.assertRaisesRegex(ValueError, "changed while planning"):
+            tool.apply_plan(writes, V210)
+        self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()},
+                         {floor.name: V210, archive.name: b"conflict"})
+
     def test_same_root_is_noop(self) -> None:
         self.assertEqual(tool.plan(CURRENT, floor_raw=CURRENT, fixtures=self.tmp), [])
 
     def test_older_root_refused(self) -> None:
         with self.assertRaisesRegex(SystemExit, "REFUSED"):
             tool.plan(V210, floor_raw=V211, fixtures=self.tmp)
+
+    def test_stale_plan_cannot_replace_a_newer_floor(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        floor.write_bytes(V210)
+        writes = tool.plan(V211, floor_raw=floor.read_bytes(), fixtures=self.tmp)
+        floor.write_bytes(CURRENT)
+        with self.assertRaisesRegex(ValueError, "floor changed"):
+            tool.apply_plan(writes, V210)
+        self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()}, {floor.name: CURRENT})
+
+    def test_concurrent_writer_or_archive_creation_is_not_overwritten(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        floor.write_bytes(V210)
+        writes = tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
+        for path in (floor.with_suffix(".json.pending"), writes[0][0]):
+            with self.subTest(path=path):
+                path.write_bytes(b"other writer")
+                with self.assertRaises(FileExistsError):
+                    tool.apply_plan(writes, V210)
+                self.assertEqual(path.read_bytes(), b"other writer")
+                self.assertEqual(floor.read_bytes(), V210)
+                path.unlink()
+                self.assertEqual(list(self.tmp.iterdir()), [floor])
 
     def test_same_version_different_bytes_refused(self) -> None:
         with self.assertRaisesRegex(SystemExit, "same version with different bytes"):
@@ -59,8 +94,12 @@ class AdvanceReplayFloor(unittest.TestCase):
 
     def test_newest_archive_is_derived(self) -> None:
         for name in ("update-manifest-v1.3.9.json", "update-manifest-v1.3.24.json",
-                     "update-manifest-v1.3.211.json", "update-manifest-v1.json"):
+                     "update-manifest-v1.3.211.json", "update-manifest-v1.json",
+                     "update-manifest-v02.0.0.json", "update-manifest-v９.0.0.json",
+                     "update-manifest-v3.0.0.json\n", "update-manifest-v4.0.0-rc1.json"):
             (self.tmp / name).write_bytes(b"{}")
+        (self.tmp / "update-manifest-v5.0.0.json").mkdir()
+        self.assertEqual(tool.archived_versions(self.tmp), [(1, 3, 9), (1, 3, 24), (1, 3, 211)])
         self.assertEqual(tool.newest_archive(self.tmp).name, "update-manifest-v1.3.211.json")
 
     def test_repo_archive_is_older_than_floor(self) -> None:

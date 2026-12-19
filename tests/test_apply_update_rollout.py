@@ -18,6 +18,7 @@ SCRIPT = ROOT / "scripts/apply-update-rollout.py"
 
 def load():
     spec = importlib.util.spec_from_file_location("apply_update_rollout", SCRIPT)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -183,6 +184,25 @@ class ForcePolicyTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         APPLY.load_force_policy(self.write_policy(directory, value))
 
+    def test_policy_requires_unambiguous_json_and_canonical_versions(self) -> None:
+        policy = {"version": "1.0.0", "force": "hard", "forceReason": "security"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.write_policy(directory, policy)
+            for invalid in (
+                b'{"version":"2.0.0","version":"1.0.0","force":"soft","forceReason":"security"}',
+                b'{', b'null', b'\xff',
+            ):
+                with self.subTest(raw=invalid), self.assertRaises(ValueError):
+                    path.write_bytes(invalid)
+                    APPLY.load_force_policy(path)
+            for field, value in (
+                ("version", "01.0.0"), ("version", "1.00.0"), ("version", "1.0.01"),
+                ("version", "1.0.0-rc.1"), ("version", "1.0.0+1"), ("version", "１.0.0"),
+                ("version", True), ("force", []), ("forceReason", {}),
+            ):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    APPLY.load_force_policy(self.write_policy(directory, {**policy, field: value}))
+
     def test_existing_force_keys_are_not_overwritten(self) -> None:
         manifest = self.manifest("1.3.176")
         manifest["force"] = "soft"
@@ -226,4 +246,11 @@ class ForcePolicyTest(unittest.TestCase):
             "1.3.176", {"version": "1.3.176", "force": "hard", "forceReason": "x"}
         )
         self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(before, after)
+
+    def test_invalid_candidate_version_is_not_a_policy_mismatch(self) -> None:
+        policy = {"version": "1.0.0", "force": "soft", "forceReason": "security"}
+        completed, before, after = self.run_cli("1.0.00", policy)
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("canonical X.Y.Z", completed.stderr)
         self.assertEqual(before, after)

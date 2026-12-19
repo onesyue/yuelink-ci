@@ -57,6 +57,7 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
         completed = self.run_attach()
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn(reason, completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
         self.assertFalse(self.output.exists())
 
     def test_attaches_exact_policy_bytes_without_mutating_inputs(self) -> None:
@@ -100,6 +101,35 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
         previous["notes"] += " Synthetic edit after signing."
         self.previous.write_text(json.dumps(previous), encoding="utf-8")
         self.assert_rejected("manifest signature is invalid")
+
+    def test_invalid_policy_json_leaves_no_output(self) -> None:
+        for raw, reason in (
+            (b'{', "Expecting property name"),
+            (b'\xff', "utf-8"),
+            (b'null', "source shape"),
+            (b'{"releases":[{"version":"1.0.0","version":"2.0.0"}]}', "duplicate JSON key"),
+        ):
+            with self.subTest(raw=raw):
+                self.source.write_bytes(raw)
+                self.assert_rejected(reason)
+
+    def test_rejects_noncanonical_release_in_new_policy(self) -> None:
+        value = json.loads(SOURCE.read_bytes())
+        value["policyRevision"] += 1
+        value["releases"].append({**value["releases"][0], "version": "01.0.0"})
+        self.source.write_text(json.dumps(value))
+        self.assert_rejected("canonical X.Y.Z")
+
+    def test_candidate_must_respect_the_signed_floor(self) -> None:
+        for fields, reason in (
+            ({"version": "99.00.0"}, "canonical X.Y.Z"),
+            ({"version": "1.0.0"}, "version is below"),
+            ({"publishedAt": None}, "timestamp"),
+            ({"notes": float("nan")}, "not JSON compliant"),
+        ):
+            with self.subTest(fields=fields):
+                self.candidate.write_text(json.dumps({**self.candidate_value, **fields}))
+                self.assert_rejected(reason)
 
     def test_rejects_signed_previous_manifest_below_reviewed_floor(self) -> None:
         prior = OLDER.read_bytes()

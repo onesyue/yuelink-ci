@@ -14,6 +14,8 @@ from pathlib import Path
 
 def load_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f'cannot load module at {path}')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -36,14 +38,19 @@ def attach(candidate, source, previous, verifier):
     old = verifier._verify_signed_manifest(previous)
     floor = verifier._verify_signed_manifest(verifier.MINIMUM_MANIFEST.read_bytes())
     verifier._enforce_minimum(old, floor)
-    if 'compatibility' in old:
-        policy.validate(old['compatibility'], published_at=old['publishedAt'])
-    source_value = json.loads(source, object_pairs_hook=no_duplicates)
+    source_value = json.loads(source.decode('utf-8'), object_pairs_hook=no_duplicates)
     policy.shape(source_value, policy.POLICY_KEYS - {'policySourceSha256'}, 'source')
     result = {**source_value, 'policySourceSha256': hashlib.sha256(source).hexdigest()}
-    policy.validate(result, published_at=candidate['publishedAt'])
-    policy.validate_transition(result, old.get('compatibility'))
-    return {**candidate, 'compatibility': result}
+    policy.validate(result, published_at=candidate.get('publishedAt'))
+    for release in result['releases']:
+        verifier._stable_version(release['version'])
+        for certificate in release['certifications']:
+            if certificate['core'] is not None:
+                verifier._stable_version(certificate['core']['version'])
+    attached = {**candidate, 'compatibility': result}
+    # Check the policy transition and the candidate version/date against the same signed root.
+    verifier._enforce_minimum(attached, old)
+    return attached
 
 
 def main():
@@ -55,13 +62,16 @@ def main():
     parser.add_argument('--verifier', type=Path, default=Path(__file__).with_name('verify-update-manifest.py'))
     args = parser.parse_args()
     verifier = load_module('existing_manifest_verifier', args.verifier)
-    candidate = json.loads(args.candidate.read_bytes(), object_pairs_hook=no_duplicates)
+    candidate = json.loads(args.candidate.read_text(encoding='utf-8'), object_pairs_hook=no_duplicates)
     result = attach(candidate, args.policy.read_bytes(), args.previous_manifest.read_bytes(), verifier)
+    encoded = (json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode('utf-8')
     # Do not overwrite an input, a signed root or a previous result.
-    with args.output.open('x') as stream:
-        json.dump(result, stream, ensure_ascii=False, indent=2)
-        stream.write('\n')
+    with args.output.open('xb') as stream:
+        stream.write(encoded)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (ValueError, RecursionError) as exc:
+        raise SystemExit(str(exc)) from None

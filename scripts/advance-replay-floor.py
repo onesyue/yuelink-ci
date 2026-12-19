@@ -19,6 +19,7 @@ Exit: 0 advanced / already current, 2 refused.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -28,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Override only for tests of the release hook; real runs edit this checkout.
 FIXTURES = Path(os.environ.get("REPLAY_FLOOR_FIXTURES_DIR") or ROOT / "tests/fixtures")
 FLOOR = FIXTURES / "update-manifest-v1.json"
-ARCHIVE_RE = re.compile(r"^update-manifest-v(\d+)\.(\d+)\.(\d+)\.json$")
+ARCHIVE_RE = re.compile(r"update-manifest-v([0-9]+\.[0-9]+\.[0-9]+)\.json")
 
 _SPEC = importlib.util.spec_from_file_location(
     "verify_update_manifest_for_floor", ROOT / "scripts/verify-update-manifest.py"
@@ -41,9 +42,12 @@ _SPEC.loader.exec_module(verifier)
 def archived_versions(fixtures: Path = FIXTURES) -> list[tuple[int, int, int]]:
     out = []
     for path in fixtures.iterdir():
-        match = ARCHIVE_RE.match(path.name)
-        if match:
-            out.append(tuple(int(part) for part in match.groups()))
+        match = ARCHIVE_RE.fullmatch(path.name)
+        if match and path.is_file():
+            try:
+                out.append(verifier._stable_version(match[1]))
+            except verifier.ManifestError:
+                continue  # Noncanonical names cannot round-trip through newest_archive.
     return sorted(out)
 
 
@@ -60,7 +64,7 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
     try:
         floor = verifier.verify_historical_archive(floor_raw)
         manifest = verifier.verify(new_raw, minimum_raw=floor_raw)
-    except verifier.ManifestError as exc:
+    except ValueError as exc:
         raise SystemExit(f"REFUSED: {exc}") from None
     if new_raw == floor_raw:
         return []
@@ -82,6 +86,31 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
     return writes
 
 
+def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
+    """Claim the pending root exclusively, then reject a stale plan before any archive write."""
+    floor, new_raw = writes[-1]
+    pending = floor.with_suffix(".json.pending")
+    stream = pending.open("xb")
+    try:
+        with stream:
+            stream.write(new_raw)
+        if floor.read_bytes() != floor_raw:
+            raise ValueError("replay floor changed while planning")
+        if len(writes) == 1:
+            # The plan relied on an identical archive already being present.
+            archive = floor.with_name(f"update-manifest-v{json.loads(floor_raw)['version']}.json")
+            if archive.read_bytes() != floor_raw:
+                raise ValueError(f"{archive.name} changed while planning")
+        else:
+            archive, raw = writes[0]
+            with archive.open("xb") as output:
+                output.write(raw)
+        pending.replace(floor)
+    except BaseException:
+        pending.unlink(missing_ok=True)
+        raise
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
     args = [a for a in argv if a != "--check"]
@@ -92,16 +121,19 @@ def main(argv: list[str]) -> int:
         new_raw = Path(args[0]).read_bytes()
         floor_raw = FLOOR.read_bytes()
         writes = plan(new_raw, floor_raw=floor_raw, fixtures=FIXTURES)
+        if writes and not check:
+            apply_plan(writes, floor_raw)
     except SystemExit as exc:
         print(exc, file=sys.stderr)
+        return 2
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
     if not writes:
         print("OK: replay floor already at this exact root (no change)")
         return 0
     for path, raw in writes:
         print(f"{'would write' if check else 'write'} {path} ({len(raw)} bytes)")
-        if not check:
-            path.write_bytes(raw)
     print("OK: commit these as 'Advance the signed updater replay floor to v<version>' and land with yt-push")
     return 0
 
