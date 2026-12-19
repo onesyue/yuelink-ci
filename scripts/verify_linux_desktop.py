@@ -7,6 +7,7 @@ import os
 import platform
 import runpy
 import subprocess
+import sys
 import time
 from collections import Counter
 from pathlib import Path
@@ -49,13 +50,13 @@ def owned_window(pid: int, pids: list[int], title: str, can_close: bool) -> bool
     return pids == [pid] and title == "YueLink" and can_close
 
 
-def mapped(binary: Path, paths: set[str]) -> bool:
+def packaged_files(binary: Path) -> tuple[Path, ...]:
     library = binary.parent / "lib"
-    return {
-        str(binary),
-        str(library / "libapp.so"),
-        str(library / "libflutter_linux_gtk.so"),
-    } <= paths
+    return binary, library / "libapp.so", library / "libflutter_linux_gtk.so"
+
+
+def mapped(binary: Path, paths: set[str]) -> bool:
+    return all(str(path) in paths for path in packaged_files(binary))
 
 
 def check_exit(code: int, visible: bool, children: list[int]) -> None:
@@ -177,8 +178,38 @@ def measure(process: subprocess.Popen, appdir: Path) -> None:
     )
 
 
-def main() -> None:
-    appdir = Path(os.environ["APPDIR"]).resolve(strict=True)
+def main() -> int:
+    # 只读模式仅检查解包后的文件，不启动 AppRun 或连接显示服务器。
+    as_json = "--json" in sys.argv[1:]
+    if as_json and sys.argv[1:] != ["--json"]:
+        print(json.dumps({"ok": False, "error": "请仅使用 --json 参数"}, ensure_ascii=False))
+        return 2
+    try:
+        root = os.environ.get("APPDIR")
+        if not root:
+            raise ValueError("未设置 APPDIR")
+        appdir = Path(root).resolve(strict=True)
+        launcher = appdir / "AppRun"
+        binary = appdir / "usr/bin/yuelink"
+        files = (launcher, *packaged_files(binary))
+        for path in files:
+            if not path.resolve().is_relative_to(appdir):
+                raise ValueError(f"文件指向桌面包外部：{path.name}")
+            if not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"桌面包文件缺失或为空：{path.name}")
+            if path in (launcher, binary) and not os.access(path, os.X_OK):
+                raise ValueError(f"桌面包文件不可执行：{path.name}")
+    except (OSError, RuntimeError, ValueError) as exc:
+        message = str(exc) if isinstance(exc, ValueError) else "无法读取 APPDIR 下的桌面包"
+        if as_json:
+            print(json.dumps({"ok": False, "error": message}, ensure_ascii=False))
+        else:
+            print(message, file=sys.stderr)
+        return 1
+    if as_json:
+        report = {"ok": True, "stage": "桌面包文件", "checked": len(files)}
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
     if platform.machine() != "x86_64" or os.geteuid() == 0:
         raise RuntimeError("expected a non-root amd64 guest")
     names = [
@@ -188,7 +219,7 @@ def main() -> None:
     if names != ["lo"]:
         raise RuntimeError("expected only the private loopback interface")
     with subprocess.Popen(
-        [str(appdir / "AppRun")],
+        [str(launcher)],
         start_new_session=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -198,7 +229,8 @@ def main() -> None:
         finally:
             if process.poll() is None:
                 process.kill()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -100,11 +100,17 @@ class ReleaseHealthError(ValueError):
     """The release-page health envelope is untrusted or unhealthy."""
 
 
+class ReleaseHTTPError(ReleaseHealthError):
+    def __init__(self, status: int):
+        super().__init__("release-page health did not observe HTTP 200")
+        self.status = status
+
+
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ReleaseHealthError(f"duplicate JSON key: {key}")
+            raise ReleaseHealthError("duplicate JSON key")
         result[key] = value
     return result
 
@@ -115,7 +121,7 @@ def _exact_keys(value: Any, expected: set[str], label: str) -> dict[str, Any]:
     present = set(value)
     if present != expected:
         missing = sorted(expected - present)
-        unknown = sorted(present - expected)
+        unknown = len(present - expected)
         raise ReleaseHealthError(
             f"{label} keys are not exact (missing={missing}, unknown={unknown})"
         )
@@ -140,16 +146,15 @@ def _run(command: list[str], *, input_bytes: bytes | None = None) -> bytes:
     except FileNotFoundError as exc:
         raise ReleaseHealthError(f"required verifier unavailable: {command[0]}") from exc
     if completed.returncode != 0:
-        detail = completed.stderr.decode("utf-8", "replace").strip()
         raise ReleaseHealthError(
-            f"verifier command failed ({command[0]}): {detail or completed.returncode}"
+            f"verifier command failed ({command[0]}): {completed.returncode}"
         )
     return completed.stdout
 
 
 def _public_key_fingerprint(public_key: Path) -> str:
     if not public_key.is_file():
-        raise ReleaseHealthError(f"pinned public key is unavailable: {public_key}")
+        raise ReleaseHealthError("pinned public key is unavailable")
     der = _run(
         [
             "openssl",
@@ -241,8 +246,9 @@ def _validate_policy(payload: dict[str, Any], *, now_unix: int) -> None:
     if age < -MAX_FUTURE_SKEW_SECONDS:
         raise ReleaseHealthError(f"signed release-page health is too far in the future ({age}s)")
 
-    if _integer(payload["httpStatus"], "httpStatus") != 200:
-        raise ReleaseHealthError("release-page health did not observe HTTP 200")
+    status = _integer(payload["httpStatus"], "httpStatus")
+    if status != 200:
+        raise ReleaseHTTPError(status)
     body_bytes = _integer(payload["bytes"], "bytes")
     if not MIN_BODY_BYTES <= body_bytes <= MAX_BODY_BYTES:
         raise ReleaseHealthError("release-page body size is outside reviewed bounds")
@@ -269,9 +275,10 @@ def verify(
     now_unix: int | None = None,
 ) -> dict[str, Any]:
     try:
-        raw = envelope_path.read_bytes()
+        with envelope_path.open("rb") as stream:
+            raw = stream.read(MAX_ENVELOPE_BYTES + 1)
     except OSError as exc:
-        raise ReleaseHealthError(f"cannot read health envelope: {exc}") from exc
+        raise ReleaseHealthError("cannot read health envelope") from exc
     if not 1 <= len(raw) <= MAX_ENVELOPE_BYTES:
         raise ReleaseHealthError("health envelope size is outside reviewed bounds")
     try:
@@ -280,7 +287,9 @@ def verify(
         )
     except UnicodeDecodeError as exc:
         raise ReleaseHealthError("health envelope is not UTF-8") from exc
-    except json.JSONDecodeError as exc:
+    except ReleaseHealthError:
+        raise
+    except (ValueError, RecursionError) as exc:
         raise ReleaseHealthError("health envelope is not valid JSON") from exc
     envelope = _exact_keys(envelope, TOP_LEVEL_KEYS, "envelope")
     payload = _exact_keys(envelope["payload"], PAYLOAD_KEYS, "payload")
@@ -320,19 +329,44 @@ def verify(
 
 
 def main() -> int:
-    if len(sys.argv) not in (2, 3):
+    args = sys.argv[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    if len(args) not in (1, 2) or "--json" in args:
+        if as_json:
+            usage = {"ok": False, "error": "请指定健康报告和可选的公钥文件"}
+            print(json.dumps(usage, ensure_ascii=False))
+            return 2
         print(
             f"usage: {Path(sys.argv[0]).name} ENVELOPE.json [PUBLIC-KEY.pem]",
             file=sys.stderr,
         )
         return 2
-    envelope_path = Path(sys.argv[1])
-    public_key = Path(sys.argv[2]) if len(sys.argv) == 3 else DEFAULT_PUBLIC_KEY
+    envelope_path = Path(args[0])
+    public_key = Path(args[1]) if len(args) == 2 else DEFAULT_PUBLIC_KEY
     try:
         payload = verify(envelope_path, public_key=public_key)
-    except ReleaseHealthError as exc:
-        print(f"FATAL: untrusted release-page health: {exc}", file=sys.stderr)
+    except (ReleaseHealthError, OSError) as exc:
+        if as_json:
+            report = {"ok": False, "error": "页面健康报告校验失败"}
+            if isinstance(exc, ReleaseHTTPError) and 100 <= exc.status <= 599:
+                report.update(http_status=exc.status, error="页面未返回 HTTP 200")
+            print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        else:
+            reason = str(exc) if isinstance(exc, ReleaseHealthError) else "无法读取校验文件"
+            print(f"FATAL: untrusted release-page health: {reason}", file=sys.stderr)
         return 1
+    if as_json:
+        # 只输出已验签、经策略校验的数值，不透传报告或子进程输出。
+        report = {
+            "ok": True,
+            "http_status": payload["httpStatus"],
+            "bytes": payload["bytes"],
+            "latency_ms": payload["latencyMs"],
+        }
+        print(json.dumps(report, sort_keys=True))
+        return 0
     print(
         "verified signed release-page health "
         f"probeId={payload['probeId']} checkedAt={payload['checkedAt']} "
