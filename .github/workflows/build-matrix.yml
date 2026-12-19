@@ -1273,19 +1273,27 @@ jobs:
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $version = $env:APP_VERSION
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          iscc "/DMyAppVersion=$version" "/DMyAppArch=amd64" windows\installer.iss
-          if ($env:WINDOWS_CERT_PATH -and (Test-Path $env:WINDOWS_CERT_PATH)) {
-            $installer = Get-ChildItem windows\YueLink-*.exe | Select-Object -First 1
-            if ($installer) {
-              & signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
-                /f $env:WINDOWS_CERT_PATH /p $env:WINDOWS_CERT_PASSWORD $installer.FullName
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              & signtool verify /pa /v $installer.FullName
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
+          $installerDir = Join-Path $env:RUNNER_TEMP 'yuelink-installer'
+          $installer = Join-Path $installerDir "YueLink-$version-windows-amd64-setup.exe"
+          # Compile into a fresh directory so a stale installer cannot satisfy the build.
+          New-Item -ItemType Directory -Path $installerDir | Out-Null
+          iscc "/O$installerDir" "/DMyAppVersion=$version" "/DMyAppArch=amd64" windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "Windows installer missing: $installer"
           }
-          Get-ChildItem windows\YueLink-*.exe | Copy-Item -Destination dist\
+          if ($env:WINDOWS_SIGNING_MODE -eq "authenticode") {
+            if (-not $env:WINDOWS_CERT_PATH -or -not (Test-Path -LiteralPath $env:WINDOWS_CERT_PATH -PathType Leaf)) {
+              throw "Windows signing certificate file is missing"
+            }
+            & signtool sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+              /f $env:WINDOWS_CERT_PATH /p $env:WINDOWS_CERT_PASSWORD $installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & signtool verify /pa /v $installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $installer -Destination dist\
           $releaseDir = "build\windows\x64\runner\Release"
           $zipName = "dist\YueLink-$version-windows-amd64-portable.zip"
           Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipName -Force
@@ -1295,21 +1303,25 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
+          switch ($env:WINDOWS_SIGNING_MODE) {
+            "authenticode" { $expectedStatus = "Valid" }
+            "unsigned" { $expectedStatus = "NotSigned" }
+            default { throw "Windows signing mode is missing or unsupported" }
+          }
           $releaseDir = "build\windows\x64\runner\Release"
           $targets = @(
             "$releaseDir\yuelink.exe",
             "$releaseDir\yuelink-service-helper.exe",
-            "$releaseDir\yuelink-mihomo.exe"
+            "$releaseDir\yuelink-mihomo.exe",
+            "dist\YueLink-$($env:APP_VERSION)-windows-amd64-setup.exe"
           )
-          $installer = Get-ChildItem dist\YueLink-*-windows-amd64-setup.exe | Select-Object -First 1
-          if ($installer) { $targets += $installer.FullName }
           foreach ($target in $targets) {
-            if (-not (Test-Path $target)) { Write-Error "signing target missing: $target"; exit 1 }
-            $status = (Get-AuthenticodeSignature $target).Status
-            if ($env:WINDOWS_SIGNING_MODE -eq "authenticode") {
-              if ($status -ne "Valid") { Write-Error "$target Authenticode status is $status, expected Valid"; exit 1 }
-            } elseif ($status -ne "NotSigned") {
-              Write-Error "$target is reported unsigned but Authenticode status is $status"; exit 1
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+              throw "Windows signing target missing: $target"
+            }
+            $status = (Get-AuthenticodeSignature -LiteralPath $target).Status
+            if ($status -ne $expectedStatus) {
+              throw "$target Authenticode status is $status, expected $expectedStatus"
             }
           }
           Write-Host "Windows signing mode verified: $env:WINDOWS_SIGNING_MODE"
