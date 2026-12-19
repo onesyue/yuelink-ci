@@ -45,6 +45,13 @@ class PlanError(RuntimeError):
     pass
 
 
+class DiagnosticParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse may include arbitrary option values in its error message.
+        print(json.dumps({"error": "请检查缓存计划的子命令和参数"}, ensure_ascii=False))
+        self.exit(2)
+
+
 def steps(text: str) -> list[tuple[str, str]]:
     """(name, block) for every `      - name:` step, in order."""
     marker = re.compile(r"(?m)^      - name: (.+)$")
@@ -140,7 +147,7 @@ def toolchain(text: str) -> dict[str, str]:
 def platform_matrix(plan_text: str) -> list[dict[str, str]]:
     literal = one_value(r"(?m)^\s*ALL='(\[.*\])'\s*$", plan_text, "plan ALL matrix")
     rows = json.loads(literal)
-    if not rows or any(set(row) != {"platform", "os"} for row in rows):
+    if not rows or any(not isinstance(row, dict) or set(row) != {"platform", "os"} for row in rows):
         raise PlanError("plan matrix rows must be exactly {platform, os}")
     return rows
 
@@ -225,7 +232,10 @@ def write_outputs(values: dict[str, str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    parser_type = DiagnosticParser if "--json" in argv else argparse.ArgumentParser
+    parser = parser_type(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="仅输出缓存计划或缓存键的 JSON 诊断")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan", help="source sha, platform matrix and toolchain pins")
     p.add_argument("--title", default="")
@@ -238,18 +248,33 @@ def main(argv: list[str] | None = None) -> int:
     k = sub.add_parser("keys", help="evaluate build-matrix cache paths/keys for this runner")
     k.add_argument("--platform", required=True)
     k.add_argument("--workspace", type=Path, default=Path.cwd())
+    for command in (p, k):
+        command.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                             help="输出 JSON 诊断，不写入工作流")
     args = parser.parse_args(argv)
-    text = BUILD_MATRIX.read_text(encoding="utf-8")
+    if args.json and args.command not in ("plan", "keys"):
+        parser.error("仅 plan 和 keys 支持 JSON 诊断")
     try:
+        text = BUILD_MATRIX.read_text(encoding="utf-8")
         if args.command == "plan":
             rows = platform_matrix(PLAN.read_text(encoding="utf-8"))
             if args.platform is not None:
                 rows = [row for row in rows if row["platform"] == args.platform]
                 if len(rows) != 1:
                     raise PlanError(f"expected one release runner for {args.platform!r}, found {len(rows)}")
-            values = {"source_sha": source_sha(args.title, args.source_sha),
+            sha = source_sha(args.title, args.source_sha)
+            pins = toolchain(text)
+            if args.json:
+                if (any(not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", pin) for pin in pins.values())
+                        or any(not re.fullmatch(r"[a-z0-9.-]+", value)
+                               for row in rows for value in row.values())):
+                    raise PlanError("平台或工具链版本格式无效")
+                print(json.dumps({"source_sha": sha, "matrix": rows, "toolchain": pins},
+                                 sort_keys=True))
+                return 0
+            values = {"source_sha": sha,
                       "matrix": json.dumps(rows, separators=(",", ":"))}
-            values.update(toolchain(text))
+            values.update(pins)
             write_outputs(values)
             return 0
         if args.command in ("identity-script", "step-script"):
@@ -269,14 +294,42 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.platform == "linux" and not re.fullmatch(r"[0-9a-f]{40}", ctx["env.LINUX_MEDIA_INPUTS_SHA"]):
             raise PlanError("run the canonical Linux media identity script first")
+        if args.json:
+            # Only canonical runner inputs may be interpolated into public keys.
+            rows = platform_matrix(PLAN.read_text(encoding="utf-8"))
+            if (args.platform not in {row["platform"] for row in rows}
+                    or ctx["runner.os"] not in {"Linux", "Windows", "macOS"}
+                    or ctx["runner.arch"] not in {"X86", "X64", "ARM", "ARM64"}
+                    or not re.fullmatch(r"[0-9a-f]{40}", ctx["github.sha"])):
+                raise PlanError("请检查平台、运行器和提交号")
         plan = cache_plan(text, ctx, workspace)
+        if args.json:
+            # Fail closed on unexpected fields such as URLs or credential assignments.
+            keys = {name: entry["key"] for name, entry in plan.items()}
+            restore = {name: entry["restore-keys"].splitlines()
+                       for name, entry in plan.items() if "restore-keys" in entry}
+            if any(not re.fullmatch(r"[A-Za-z0-9.-]+", key)
+                   for group in (keys.values(), *restore.values()) for key in group):
+                raise PlanError("缓存键格式无效")
+            print(json.dumps({
+                "platform": args.platform,
+                "keys": keys,
+                "restore_keys": restore,
+            }, sort_keys=True))
+            return 0
         values = dict(identity)
         for logical, entry in plan.items():
             for name, value in entry.items():
                 values[f"{logical}_{name.replace('-', '_')}"] = value
         write_outputs(values)
         return 0
-    except PlanError as error:
+    except (PlanError, OSError, KeyError, ValueError, TypeError) as error:
+        if args.json:
+            print(json.dumps({"error": "无法生成缓存计划，请检查工作流、源码提交号和运行器环境"},
+                             ensure_ascii=False))
+            return 1
+        if not isinstance(error, PlanError):
+            raise
         print(f"::error::{error}", file=sys.stderr)
         return 1
 

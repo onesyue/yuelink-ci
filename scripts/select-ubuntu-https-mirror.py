@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prefer a reachable official HTTPS archive in the hosted Ubuntu mirror list."""
 
+import json
 import re
 import subprocess
 import sys
@@ -9,37 +10,67 @@ from pathlib import Path
 # The Ubuntu jobs check out this script on its own.
 MIRROR_LIST_PATH = Path("/etc/apt/apt-mirrors.txt")
 PROBE_TIMEOUT_SECONDS = "8"
+# Match a complete archive URL, leaving the trailing slash and apt fields intact.
+ARCHIVE_PATH = r"/ubuntu(?=/?(?:[ \t]|\r?$))"
 HTTP_ARCHIVE = re.compile(
-    r"^([ \t]*)http://(?:[a-z0-9.-]+\.)?(?:archive|security)\.ubuntu\.com"
-    r"/ubuntu(?=/|[ \t\r\n]|$)", re.MULTILINE,
+    r"^([ \t]*)http://(?=[a-z0-9.-]{1,253}/)"
+    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*"
+    r"(?:archive|security)\.ubuntu\.com" + ARCHIVE_PATH, re.MULTILINE,
 )
 ARCHIVES = ("azure.archive.ubuntu.com", "archive.ubuntu.com")
 HTTPS_ARCHIVE = re.compile(
-    r"^([ \t]*)https://(?:azure\.)?archive\.ubuntu\.com/ubuntu(?=/|[ \t\r\n]|$)",
+    r"^([ \t]*)https://((?:azure\.)?archive\.ubuntu\.com)" + ARCHIVE_PATH,
     re.MULTILINE,
 )
 
 
-def configure(path=MIRROR_LIST_PATH):
+def _read_list(path):
     if path.is_symlink() or not path.is_file():
-        return
-    original = path.read_bytes().decode("utf-8")
-    if not HTTP_ARCHIVE.search(original):
-        return
-    for host in ARCHIVES:
-        base = f"https://{host}/ubuntu"
-        # Both affected jobs run on ubuntu-24.04. apt verifies signed metadata
-        # against the runner keyring after the ordinary update.
+        return ""
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
+    return "" if "\x00" in text else text
+
+
+def _select(path, *, rotating, diagnostic=False):
+    pattern = HTTPS_ARCHIVE if rotating else HTTP_ARCHIVE
+    original = _read_list(path)
+    match = pattern.search(original)
+    current = match[2] if rotating and match else None
+    ranking = [{"url": f"https://{host}/ubuntu", "reachable": None}
+               for host in ARCHIVES if match and host != current]
+    selected = None
+    for candidate in ranking:
+        base = candidate["url"]
+        # Keep the fixed preference order and stop at the first reachable archive.
         probe = subprocess.run(["curl", "--fail", "--silent", "--show-error",
                                 "--max-time", PROBE_TIMEOUT_SECONDS, "--output", "/dev/null",
-                                f"{base}/dists/noble/InRelease"])
-        if probe.returncode:
-            continue
-        updated = HTTP_ARCHIVE.sub(lambda match: match[1] + base, original)
+                                f"{base}/dists/noble/InRelease"],
+                               stdout=subprocess.DEVNULL if diagnostic else None,
+                               stderr=subprocess.DEVNULL if diagnostic else None, check=False)
+        candidate["reachable"] = probe.returncode == 0
+        if candidate["reachable"]:
+            selected = base
+            break
+    if diagnostic:
+        print(json.dumps({"rotate": rotating, "matched": bool(match),
+                          "current": current, "ranking": ranking, "selected": selected},
+                         sort_keys=True))
+    elif selected:
+        updated = pattern.sub(lambda m: m[1] + selected, original)
         subprocess.run(["sudo", "tee", str(path)], input=updated.encode("utf-8"),
                        stdout=subprocess.DEVNULL, check=True)
-        print(f"Selected {base} for Ubuntu package downloads")
-        return
+        if rotating:
+            print(f"Rotated Ubuntu package downloads to {selected}")
+        else:
+            print(f"Selected {selected} for Ubuntu package downloads")
+    return selected is not None
+
+
+def configure(path=MIRROR_LIST_PATH):
+    _select(path, rotating=False)
 
 
 def rotate(path=MIRROR_LIST_PATH):
@@ -50,33 +81,28 @@ def rotate(path=MIRROR_LIST_PATH):
     retry moves to the other official archive. Only a probe-verified host is
     written; if the other host does not answer the list stays untouched.
     """
-    if path.is_symlink() or not path.is_file():
-        return False
-    original = path.read_bytes().decode("utf-8")
-    current = next((host for host in ARCHIVES if f"https://{host}/ubuntu" in original), None)
-    if current is None or not HTTPS_ARCHIVE.search(original):
-        return False
-    for host in ARCHIVES:
-        if host == current:
-            continue
-        base = f"https://{host}/ubuntu"
-        probe = subprocess.run(["curl", "--fail", "--silent", "--show-error",
-                                "--max-time", PROBE_TIMEOUT_SECONDS, "--output", "/dev/null",
-                                f"{base}/dists/noble/InRelease"])
-        if probe.returncode:
-            continue
-        updated = HTTPS_ARCHIVE.sub(lambda match: match[1] + base, original)
-        subprocess.run(["sudo", "tee", str(path)], input=updated.encode("utf-8"),
-                       stdout=subprocess.DEVNULL, check=True)
-        print(f"Rotated Ubuntu package downloads to {base}")
-        return True
-    return False
+    return _select(path, rotating=True)
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    diagnostic = "--json" in args
+    if diagnostic:
+        args.remove("--json")
+    if args not in ([], ["--rotate"]):
+        if diagnostic:
+            print(json.dumps({"error": "仅支持 --rotate 和 --json 参数"}, ensure_ascii=False))
+            return 1
+        raise SystemExit("usage: select-ubuntu-https-mirror.py [--rotate]")
+    try:
+        _select(MIRROR_LIST_PATH, rotating=bool(args), diagnostic=diagnostic)
+    except OSError:
+        if not diagnostic:
+            raise
+        print(json.dumps({"error": "无法读取镜像列表或运行探测"}, ensure_ascii=False))
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--rotate"]:
-        rotate()
-    elif sys.argv[1:]:
-        raise SystemExit("usage: select-ubuntu-https-mirror.py [--rotate]")
-    else:
-        configure()
+    raise SystemExit(main())

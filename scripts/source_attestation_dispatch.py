@@ -52,6 +52,27 @@ class AttestationDispatchError(RuntimeError):
     """Raised when workflow metadata, API reads, or inputs fail closed."""
 
 
+def _json_error(message: str, code: int) -> int:
+    print(json.dumps({"error": message}, ensure_ascii=False))
+    return code
+
+
+class DiagnosticParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(_json_error("请检查源码证明的子命令和参数", 2))
+
+
+def _plan(args: argparse.Namespace, action: str, run_id: str = "") -> int:
+    # Only validated identifiers belong here. Never include gh output or its environment.
+    print(json.dumps({
+        "command": args.command, "repository": REPOSITORY, "workflow": WORKFLOW_FILE,
+        "ref": "master", "source_sha": args.source_sha, "builder_sha": args.builder_sha,
+        "tag": getattr(args, "tag", ""), "action": action, "run_id": run_id or None,
+        "dry_run": True,
+    }, sort_keys=True))
+    return 1 if args.command == "find-green" and not run_id else 0
+
+
 def _gh_env() -> dict[str, str]:
     env = os.environ.copy()
     env["GH_PROMPT_DISABLED"] = "1"
@@ -79,6 +100,8 @@ def active_workflow_id() -> str:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise AttestationDispatchError("invalid workflow metadata JSON") from exc
+    if not isinstance(data, dict):
+        raise AttestationDispatchError("工作流信息格式无效")
     workflow_id = str(data.get("id", ""))
     if (
         data.get("name") != WORKFLOW_NAME
@@ -114,7 +137,7 @@ def list_matching_runs(
             payload = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise AttestationDispatchError("invalid workflow runs page JSON") from exc
-        runs = payload.get("workflow_runs")
+        runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
         if not isinstance(runs, list):
             raise AttestationDispatchError("invalid Source attestation run page")
         for item in runs:
@@ -227,12 +250,24 @@ def _write_github_output(key: str, value: str) -> None:
             handle.write(f"{key}={value}\n")
 
 
-def cmd_find_green(args: argparse.Namespace) -> int:
+def _valid_target(args: argparse.Namespace) -> bool:
     if not HEX_40.fullmatch(args.source_sha) or not HEX_40.fullmatch(args.builder_sha):
-        print("::error::source_sha and builder_sha must be 40 lowercase hex", file=sys.stderr)
-        return 2
+        if args.json:
+            _json_error("源码和构建器提交号必须是 40 位小写十六进制字符串", 2)
+        else:
+            print("::error::source_sha and builder_sha must be 40 lowercase hex", file=sys.stderr)
+        return False
     if args.tag and not STABLE_TAG.fullmatch(args.tag):
-        print("::error::tag must be stable vX.Y.Z", file=sys.stderr)
+        if args.json:
+            _json_error("标签必须是 vX.Y.Z 格式的稳定版本", 2)
+        else:
+            print("::error::tag must be stable vX.Y.Z", file=sys.stderr)
+        return False
+    return True
+
+
+def cmd_find_green(args: argparse.Namespace) -> int:
+    if not _valid_target(args):
         return 2
     workflow_id = active_workflow_id()
     runs = list_matching_runs(
@@ -241,6 +276,8 @@ def cmd_find_green(args: argparse.Namespace) -> int:
     reusable = find_verified_green_run(
         runs, args.source_sha, args.builder_sha, explicit_tag=args.tag
     )
+    if args.json:
+        return _plan(args, "reuse" if reusable else "none", reusable)
     if not reusable:
         return 1
     print(reusable)
@@ -249,9 +286,13 @@ def cmd_find_green(args: argparse.Namespace) -> int:
 
 def cmd_check_existing(args: argparse.Namespace) -> int:
     if not HEX_40.fullmatch(args.source_sha) or not HEX_40.fullmatch(args.builder_sha):
+        if args.json:
+            return _json_error("提交号无效，跳过复用检查", 0)
         _write_github_output("reusable_run_id", "")
         return 0
     if args.exclude_run_id and not RUN_ID_RE.fullmatch(args.exclude_run_id):
+        if args.json:
+            return _json_error("要排除的运行编号必须是正整数", 2)
         print("::error::exclude_run_id must be a positive integer", file=sys.stderr)
         return 2
     workflow_id = active_workflow_id()
@@ -263,6 +304,8 @@ def cmd_check_existing(args: argparse.Namespace) -> int:
         status_filter="success",
     )
     reusable = find_verified_green_run(runs, args.source_sha, args.builder_sha)
+    if args.json:
+        return _plan(args, "reuse" if reusable else "none", reusable)
     _write_github_output("reusable_run_id", reusable)
     if reusable:
         print(
@@ -273,11 +316,7 @@ def cmd_check_existing(args: argparse.Namespace) -> int:
 
 
 def cmd_ensure(args: argparse.Namespace) -> int:
-    if not HEX_40.fullmatch(args.source_sha) or not HEX_40.fullmatch(args.builder_sha):
-        print("::error::source_sha and builder_sha must be 40 lowercase hex", file=sys.stderr)
-        return 2
-    if args.tag and not STABLE_TAG.fullmatch(args.tag):
-        print("::error::tag must be stable vX.Y.Z", file=sys.stderr)
+    if not _valid_target(args):
         return 2
     workflow_id = active_workflow_id()
     runs = list_matching_runs(args.source_sha, args.builder_sha, workflow_id)
@@ -285,6 +324,8 @@ def cmd_ensure(args: argparse.Namespace) -> int:
         runs, args.source_sha, args.builder_sha, explicit_tag=args.tag
     )
     if reusable:
+        if args.json:
+            return _plan(args, "reuse", reusable)
         print(
             f"✓ reusing verified green Source attestation run {reusable} "
             f"for source={args.source_sha} builder={args.builder_sha}"
@@ -292,8 +333,12 @@ def cmd_ensure(args: argparse.Namespace) -> int:
         print(f"REUSED_GREEN_RUN_ID={reusable}")
         return 0
     for item in runs:
+        if not isinstance(item.get("status"), str):
+            raise AttestationDispatchError("源码证明运行状态格式无效")
         if item.get("status") in ACTIVE_STATUSES:
             active_id = str(item["id"])
+            if args.json:
+                return _plan(args, "join", active_id)
             print(
                 f"::notice::Source attestation run {active_id} is already "
                 f"{item.get('status')} for source={args.source_sha} "
@@ -301,6 +346,8 @@ def cmd_ensure(args: argparse.Namespace) -> int:
             )
             print(f"JOINED_ACTIVE_RUN_ID={active_id}")
             return 0
+    if args.json:
+        return _plan(args, "dispatch")
     dispatched = subprocess.run(
         [
             "gh",
@@ -331,8 +378,10 @@ def cmd_ensure(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser(*, diagnostic: bool = False) -> argparse.ArgumentParser:
+    parser_type = DiagnosticParser if diagnostic else argparse.ArgumentParser
+    parser = parser_type(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="只读查询源码证明并输出 JSON 计划")
     sub = parser.add_subparsers(dest="command", required=True)
 
     ensure = sub.add_parser("ensure", help="reuse green/active run or dispatch once")
@@ -353,18 +402,26 @@ def build_parser() -> argparse.ArgumentParser:
     find_green.add_argument("--source-sha", required=True)
     find_green.add_argument("--builder-sha", required=True)
     find_green.add_argument("--tag", default="")
+    for command in (ensure, check, find_green):
+        command.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
+                             help="输出 JSON 计划，不触发工作流")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = sys.argv[1:] if argv is None else argv
+    args = build_parser(diagnostic="--json" in argv).parse_args(argv)
     try:
-        if args.command == "ensure":
-            return cmd_ensure(args)
         if args.command == "check-existing":
             return cmd_check_existing(args)
+        if args.command == "ensure":
+            return cmd_ensure(args)
         return cmd_find_green(args)
-    except AttestationDispatchError as exc:
+    except (AttestationDispatchError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        if args.json:
+            return _json_error("无法核验源码证明，请检查工作流状态和读取权限", 1)
+        if not isinstance(exc, AttestationDispatchError):
+            raise
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 
