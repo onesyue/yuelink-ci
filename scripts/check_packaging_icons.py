@@ -925,8 +925,32 @@ def run_compare_artifacts(
     return staged
 
 
+def _repair_hint(problem: str) -> str:
+    code = problem.partition(":")[0]
+    if code.startswith("BRAND-MANIFEST"):
+        return "Restore brand/brand-assets.manifest.json with non-empty targets, sizes and SHA-256 digests."
+    if code == "BRAND-ARTIFACT-MISMATCH":
+        return "Regenerate the named PNG or ICO from the brand source and rerun --compare-artifacts."
+    if code == "COMPARE-ARTIFACTS-EMPTY":
+        return "Include a PNG or embedded ICO PNG frame at least 32 pixels wide and tall."
+    if code == "COMPARE-ARTIFACTS-WIRING":
+        return "Restore macOS and Linux --compare-artifacts steps using <platform>__<name>.png samples."
+    if code == "PACKAGING-CATALOG-INVALID":
+        return "Restore Contents.json with a non-empty images list and the generated icon filenames."
+    if code == "BRAND-CHECKER-MISSING":
+        return "Restore scripts/check_brand_parity.py in the source checkout."
+    if code == "UNVERSIONED-ICON-URL":
+        return "Add ?v= followed by 8 to 64 lowercase hexadecimal digits to the icon URL."
+    if code.startswith("BUILDER-") or code == "PACKAGING-SCAN-EMPTY":
+        return "Check the builder root and restore the listed workflow and script files without symlinks."
+    if code == "PACKAGING-ICON-FAIL-OPEN":
+        return "Require the icon file in build-matrix.yml and fail the step if it is missing."
+    return "Restore the listed assets from the current brand source and regenerate the manifest."
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Print an offline JSON report with repair hints")
     parser.add_argument(
         "--builder-root",
         type=Path,
@@ -946,35 +970,49 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    audit = audit_builder_surfaces(args.builder_root.resolve())
-    if audit.problems:
-        print("\n".join(audit.problems), file=sys.stderr)
-        return 1
-
-    if args.source_root is not None:
-        source_root = args.source_root.resolve()
-        try:
+    summary = {}
+    errors = []
+    try:
+        builder_root = args.builder_root.resolve()
+        audit = audit_builder_surfaces(builder_root)
+        summary.update(scanned_files=audit.scanned_files, packaging_paths=len(audit.packaging_paths),
+                       compare_wiring=len(audit.compare_filenames))
+        errors.extend(audit.problems)
+        if not errors and args.source_root is not None:
+            source_root = args.source_root.resolve()
             report, manifest = verify_packaging_inputs(
                 source_root,
-                builder_root=args.builder_root.resolve(),
+                builder_root=builder_root,
                 require_all_manifest_targets=args.require_all_targets,
             )
+            summary.update(inputs=len(report.checked_paths), manifest_targets=report.manifest_targets)
             staged = run_compare_artifacts(source_root, manifest)
-        except PackagingIconError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(
-            f"packaging-icons gate: builder={audit.scanned_files} files, "
-            f"inputs={len(report.checked_paths)}, manifest_targets={report.manifest_targets}, "
-            f"compare_samples={len(staged)}"
-        )
-        return 0
+            summary["compare_samples"] = len(staged)
+    except PackagingIconError as exc:
+        errors.append(str(exc))
+    except (OSError, UnicodeError) as exc:
+        if not args.json:
+            raise
+        errors.append(str(exc))
 
-    print(
-        f"packaging-icons builder gate: scanned {audit.scanned_files} files, "
-        f"packaging_paths={len(audit.packaging_paths)}, "
-        f"compare_wiring={len(audit.compare_filenames)}"
-    )
+    if args.json:
+        print(json.dumps({
+            "check": "packaging-icons",
+            "ok": not errors,
+            "summary": summary,
+            "errors": sorted(errors),
+            "hints": sorted({_repair_hint(error) for error in errors}),
+        }, sort_keys=True))
+        return int(bool(errors))
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    if args.source_root is not None:
+        print("packaging-icons gate: builder={scanned_files} files, inputs={inputs}, "
+              "manifest_targets={manifest_targets}, compare_samples={compare_samples}".format(**summary))
+    else:
+        print("packaging-icons builder gate: scanned {scanned_files} files, "
+              "packaging_paths={packaging_paths}, compare_wiring={compare_wiring}".format(**summary))
     return 0
 
 

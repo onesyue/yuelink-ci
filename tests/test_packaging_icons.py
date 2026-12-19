@@ -320,6 +320,13 @@ class SourcePackagingManifestGateTests(unittest.TestCase):
             )
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn("compare_samples=", cli.stdout)
+            result = subprocess.run(
+                [*cli.args, "--json"], cwd=ROOT, capture_output=True, text=True, check=True
+            )
+            summary = json.loads(result.stdout)["summary"]
+            self.assertEqual(summary["manifest_targets"], len(manifest["targets"]))
+            self.assertEqual(summary["inputs"], len(report.checked_paths))
+            self.assertEqual(summary["compare_samples"], len(staged))
 
     def test_unmanaged_packaging_inputs_fail_across_all_descriptors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

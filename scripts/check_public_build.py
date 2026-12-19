@@ -10,6 +10,7 @@ key fails closed.
 
 from __future__ import annotations
 
+import json
 import re
 import runpy
 import sys
@@ -239,25 +240,54 @@ def issues(text: str) -> list[str]:
     return found
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: check_public_build.py <build.yml>", file=sys.stderr)
-        return 2
-    path = Path(argv[1])
+def _check_workflow(path: Path) -> tuple[list[str], list[str]]:
     if not path.is_file():
-        print(f"::error::missing public workflow {path}", file=sys.stderr)
-        return 1
+        return [f"missing public workflow {path}"], ["Pass the path to .github/workflows/build.yml."]
     missing = [name for name in CALLED.values() if not (path.parent / name).is_file()]
     if missing:
-        for name in missing:
-            print(f"::error::missing reusable workflow {name}", file=sys.stderr)
-        return 1
+        return (
+            [f"missing reusable workflow {name}" for name in missing],
+            ["Restore the listed reusable workflows next to build.yml."],
+        )
     try:
         text = composed_workflow(path)
     except FileNotFoundError as exc:
-        print(f"::error::{exc}", file=sys.stderr)
-        return 1
+        return [str(exc)], ["Restore the referenced workflow or dial platform matrix in the checkout."]
     found = issues(text)
+    hints = []
+    if found:
+        hints.append("Compare build.yml and its called workflows with the reviewed versions and restore the listed requirements.")
+    if any("SRC_DEPLOY_KEY" in item or "secrets mapping" in item for item in found):
+        hints.append("Check each job's explicit secret mappings and use SRC_DEPLOY_KEY for private checkouts.")
+    if any("setup-flutter" in item or "pinned value" in item for item in found):
+        hints.append("Use the same pinned SDK versions and setup-flutter commit across all jobs.")
+    return found, hints
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    if len(args) != 1 or "--json" in args:
+        print("usage: check_public_build.py <build.yml>", file=sys.stderr)
+        return 2
+    path = Path(args[0])
+    try:
+        found, hints = _check_workflow(path)
+    except (OSError, UnicodeError) as exc:
+        if not as_json:
+            raise
+        found, hints = [str(exc)], ["Restore readable UTF-8 workflow files and retry."]
+    if as_json:
+        print(json.dumps({
+            "check": "public-build",
+            "ok": not found,
+            "summary": {"workflow": str(path), "issues": len(found)},
+            "errors": sorted(found),
+            "hints": sorted(hints),
+        }, sort_keys=True))
+        return int(bool(found))
     if found:
         for item in found:
             print(f"::error::{item}", file=sys.stderr)

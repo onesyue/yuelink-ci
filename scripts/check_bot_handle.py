@@ -14,6 +14,7 @@ A missing root, an empty walk, an unreadable file, or a symlink fails closed.
 
 from __future__ import annotations
 
+import json
 import runpy
 import sys
 from dataclasses import dataclass
@@ -138,13 +139,33 @@ def evaluate(result: ScanResult, *, min_files: int = MIN_FILES) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv if argv is None else argv)
-    if len(args) > 2:
+    args = (sys.argv if argv is None else argv)[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    if len(args) > 1 or "--json" in args:
         print("usage: check_bot_handle.py [root]", file=sys.stderr)
         return 2
-    root = Path(args[1]) if len(args) == 2 else ROOT
+    root = Path(args[0]) if args else ROOT
     result = scan(root)
     problems = evaluate(result)
+    if as_json:
+        hints = []
+        if result.count < MIN_FILES:
+            hints.append("Point the scan at a complete yuelink-ci checkout.")
+        if result.errors:
+            hints.append("Restore the listed paths as readable UTF-8 files without symlinks.")
+        if result.hits:
+            hints.append("Replace retired bot references with @yuetoo_bot or https://t.me/yuetoo_bot.")
+        print(json.dumps({
+            "check": "bot-handle",
+            "ok": not problems,
+            "summary": {"scanned_files": result.count, "hits": len(result.hits),
+                        "read_errors": len(result.errors), "min_files": MIN_FILES},
+            "errors": sorted(problems),
+            "hints": sorted(hints),
+        }, sort_keys=True))
+        return int(bool(problems))
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
