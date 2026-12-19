@@ -33,7 +33,7 @@ import re
 from pathlib import Path
 from typing import Final
 
-
+DEFAULT_VERIFIER: Final = Path(__file__).with_name("verify-update-manifest.py")
 ROLLOUT_SALT_DEFAULT: Final = None
 ROLLOUT_PERCENT_DEFAULT: Final = None
 FORCE_PLATFORMS_DEFAULT: Final = ""
@@ -70,19 +70,21 @@ def parse_force_platforms(raw: str | None) -> list[str] | None:
 FORCE_POLICY_KEYS = {"version", "force", "forceReason"}
 
 
-def load_force_policy(path: Path | None) -> dict | None:
+def load_force_policy(path: Path | None, *, verifier=None) -> dict | None:
     if path is None or not path.exists():
         return None
-    value = json.loads(path.read_bytes())
+    if verifier is None:
+        verifier = load_verifier(DEFAULT_VERIFIER)
+    value = json.loads(path.read_bytes(), object_pairs_hook=verifier._reject_duplicate_keys)
     if not isinstance(value, dict) or set(value) != FORCE_POLICY_KEYS:
         raise ValueError("force policy must have exactly version, force, forceReason")
-    if not isinstance(value["version"], str) or re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", value["version"]
-    ) is None:
-        raise ValueError("force policy version must be X.Y.Z")
-    if value["force"] not in {"soft", "hard"}:
+    try:
+        verifier._stable_version(value["version"])
+    except ValueError as exc:
+        raise ValueError("force policy version must be X.Y.Z") from exc
+    if value["force"] not in ("soft", "hard"):
         raise ValueError("force policy force must be soft or hard")
-    if value["forceReason"] not in {"security", "incompatible"}:
+    if value["forceReason"] not in ("security", "incompatible"):
         raise ValueError("force policy forceReason must be security or incompatible")
     return value
 
@@ -108,6 +110,8 @@ def apply_rollout(
     """Merge the optional keys. Returns whether the object changed."""
     changed = False
     salt_text = _present(salt)
+    if percent is not None and not isinstance(percent, str):
+        raise ValueError("rollout percent must be an integer from 0 to 100")
     percent_text = _present(percent)
     if (salt_text is None) != (percent_text is None):
         raise ValueError("rollout salt and percent must be set together")
@@ -124,12 +128,9 @@ def apply_rollout(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="validate offline and print JSON without writing")
     parser.add_argument("--manifest", required=True, type=Path)
-    parser.add_argument(
-        "--verifier",
-        type=Path,
-        default=Path(__file__).with_name("verify-update-manifest.py"),
-    )
+    parser.add_argument("--verifier", type=Path, default=DEFAULT_VERIFIER)
     parser.add_argument(
         "--salt", default=os.environ.get("YUELINK_UPDATE_ROLLOUT_SALT", ROLLOUT_SALT_DEFAULT)
     )
@@ -147,20 +148,57 @@ def main() -> int:
         default=Path(__file__).resolve().parents[1] / "policy/update-force.json",
     )
     args = parser.parse_args()
-    verifier = load_verifier(args.verifier)
-    manifest = json.loads(args.manifest.read_bytes())
-    if not isinstance(manifest, dict):
-        raise ValueError("manifest must be a JSON object")
-    changed = apply_rollout(
-        manifest,
-        salt=args.salt,
-        percent=args.percent,
-        force_platforms=parse_force_platforms(args.force_platforms),
-    )
-    changed = apply_force_policy(manifest, load_force_policy(args.force_policy)) or changed
-    # Shape only. The unsigned candidate does not yet carry promotionEvidence,
-    # so the full signed-manifest policy must not run here.
-    verifier._validate_rollout_extension(manifest)
+    checks = {}
+    check = "manifest"
+    try:
+        verifier = load_verifier(args.verifier)
+        manifest = json.loads(args.manifest.read_bytes(), object_pairs_hook=verifier._reject_duplicate_keys)
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest must be a JSON object")
+        if "version" in manifest:
+            verifier._stable_version(manifest["version"])
+        checks[check] = "passed"
+
+        check = "rollout"
+        changed = apply_rollout(
+            manifest,
+            salt=args.salt,
+            percent=args.percent,
+            force_platforms=parse_force_platforms(args.force_platforms),
+        )
+        checks[check] = "passed"
+
+        check = "force_policy"
+        policy = load_force_policy(args.force_policy, verifier=verifier)
+        applied = apply_force_policy(manifest, policy)
+        checks[check] = "absent" if policy is None else "applied" if applied else "version_mismatch"
+        changed = changed or applied
+
+        # Shape only. Unsigned candidates do not yet carry promotionEvidence.
+        check = "extension"
+        verifier._validate_rollout_extension(manifest)
+        checks[check] = "passed"
+    except (ValueError, OSError, RuntimeError) as exc:
+        if not args.json:
+            raise
+        checks[check] = "failed"
+        hints = {
+            "manifest": "Use a JSON object with unique keys and a canonical X.Y.Z version.",
+            "rollout": "Pair salt with an integer percent (0-100) and use distinct platform names.",
+            "force_policy": "Check the exact X.Y.Z version, force and forceReason in the reviewed policy.",
+            "extension": "Check the salt token, integer percent (0-100), force reason and manifest platforms.",
+        }
+        print(json.dumps({"ok": False, "dry_run": True, "checks": checks,
+                          "error": str(exc), "hints": [hints[check]]}))
+        return 1
+    if args.json:
+        print(json.dumps({
+            "ok": True, "dry_run": True, "checks": checks, "would_write": changed,
+            "percent": manifest.get("rollout", {}).get("percent", 100),
+            "force": manifest.get("force"), "forcePlatforms": manifest.get("forcePlatforms"),
+            "hints": [],
+        }))
+        return 0
     if not changed:
         return 0
     encoded = json.dumps(
