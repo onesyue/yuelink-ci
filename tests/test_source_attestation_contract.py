@@ -384,8 +384,10 @@ def source_snapshot_issues(release: str) -> list[str]:
     version_path = ROOT / "scripts/verify-source-version.sh"
     version_text = version_path.read_text(encoding="utf-8") if version_path.is_file() else ""
     for marker in (
-        'git -C "$repo" -c gpg.minTrustLevel=fully verify-tag "$tag"',
-        'rev-parse "refs/tags/${tag}^{commit}"',
+        'tag_object="$(git -C "$repo" rev-parse --verify "refs/tags/$tag")"',
+        'git -C "$repo" -c gpg.minTrustLevel=fully verify-tag "$tag_object"',
+        'tagged_commit="$(git -C "$repo" rev-parse --verify "${tag_object}^{commit}")"',
+        'show "${tagged_commit}:pubspec.yaml"',
     ):
         if marker not in version_text:
             issues.append(f"verify-source-version.sh missing {marker!r}")

@@ -37,13 +37,48 @@ class SourceTagTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.repo, stderr=subprocess.PIPE).decode().strip()
 
-    def verify(self, tag, sha=None):
+    def verify(self, tag, sha=None, env=None):
         return subprocess.run(['bash', str(ROOT / 'scripts/verify-source-version.sh'),
-                               str(self.repo), tag, sha or self.sha], text=True, capture_output=True)
+                               str(self.repo), tag, sha or self.sha], text=True,
+                              capture_output=True, env=env)
 
     def test_signed_matching_tag_passes(self):
         self.git('tag', '-s', 'v1.2.3', '-m', 'release')
         self.assertEqual(self.verify('v1.2.3').returncode, 0)
+
+    def test_duplicate_version_declaration_is_rejected(self):
+        (self.repo / 'pubspec.yaml').write_text('version: 1.2.3+4\nversion: invalid\n')
+        self.git('commit', '-qam', 'ambiguous fixture')
+        self.git('tag', '-s', 'v1.2.3', '-m', 'release')
+        result = self.verify('v1.2.3', self.git('rev-parse', 'HEAD'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('multiple version declarations', result.stderr)
+
+    def test_failed_pubspec_read_cannot_accept_stdout(self):
+        self.git('tag', '-s', 'v1.2.3', '-m', 'release')
+        bin_dir = self.repo / 'bin'
+        bin_dir.mkdir()
+        git = bin_dir / 'git'
+        git.write_text('''#!/bin/sh
+for arg do
+    if [ "$arg" = show ]; then
+        "$REAL_GIT" "$@"
+        exit 1
+    fi
+done
+exec "$REAL_GIT" "$@"
+''')
+        sleep = bin_dir / 'sleep'
+        sleep.write_text('#!/bin/sh\nexit 0\n')
+        for stub in (git, sleep):
+            stub.chmod(0o755)
+        real_git = shutil.which('git')
+        assert real_git is not None
+        env = dict(os.environ, PATH=f'{bin_dir}{os.pathsep}{os.environ["PATH"]}',
+                   REAL_GIT=real_git)
+        result = self.verify('v1.2.3', env=env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot read pubspec.yaml', result.stderr)
 
     def test_signed_wrong_version_and_wrong_sha_fail(self):
         self.git('tag', '-s', 'v1.2.4', '-m', 'release')
