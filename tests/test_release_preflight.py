@@ -17,7 +17,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-import release_preflight as preflight
+from scripts import release_preflight as preflight
 from tests import test_release_source_binding_behavior as bindings
 
 DIAL_WORKFLOW = ROOT / ".github/workflows/dial-gate.yml"
@@ -108,6 +108,40 @@ class ReleasePlanTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, "argv", ["release_preflight.py", *args]), redirect_stdout(output):
             return preflight.main(), output.getvalue()
+
+    def release_cli(self, tag, builder=bindings.BUILDER):
+        return self.cli("release", "--tag", tag, "--builder", builder,
+                        "--resolver", "resolver", "--verifier", "verifier")
+
+    def test_noncanonical_tags_and_builder_stop_before_lookup(self):
+        with patch.object(subprocess, "run") as run:
+            for tag in ("v01.2.3", "v1.02.3", "v1.2.03", "v1.2.3+4", "v1.2.３", "v1.2.3\n", "1.2.3"):
+                with self.subTest(tag=tag):
+                    code, message = self.release_cli(tag)
+                    self.assertEqual(code, 1)
+                    self.assertIn("NOT-READY stable_tag", message)
+            self.assertEqual(self.release_cli(self.TAG, "invalid")[0], 1)
+            run.assert_not_called()
+
+    def test_invalid_resolver_output_never_reaches_proof_or_output(self):
+        binding = dict(tag=self.TAG, builder=bindings.BUILDER, source=bindings.SOURCE, attestation_run="12")
+        invalid = ["{", "null", "{}", json.dumps(binding)[:-1] + ', "attestation_run":"14"}']
+        for key, value in (("tag", "v1.2.3"), ("builder", bindings.SOURCE),
+                           ("source", "private-marker\n"), ("attestation_run", "01"),
+                           ("attestation_run", True)):
+            invalid.append(json.dumps({**binding, key: value}))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, "output")
+            for index, raw in enumerate(invalid):
+                with (self.subTest(index=index),
+                      patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
+                      patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, raw)) as run):
+                    code, message = self.release_cli(self.TAG)
+                    self.assertEqual(code, 1)
+                    self.assertIn("NOT-READY tag_binding", message)
+                    self.assertNotIn("private-marker", message)
+                    run.assert_called_once()
+                    self.assertFalse(output.exists())
 
     def test_coverage_mutation_and_restore(self):
         for sha, expected in [(bindings.SOURCE, 1), (bindings.BUILDER, 0)]:

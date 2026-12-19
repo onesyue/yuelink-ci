@@ -1,25 +1,29 @@
 """Compute the next stable tag and require its hosted pre-tag receipt."""
 
 import argparse
-import json
-from pathlib import Path
 import re
 import runpy
 import subprocess
 import sys
+from pathlib import Path
 
 from brand_literals import URL_UPDATE_MANIFEST
-from constants import CHANNEL_FETCH_TIMEOUT_SECONDS, CURL_CONNECT_TIMEOUT_SECONDS, MAX_UPDATE_MANIFEST_BYTES
+from constants import (
+    CHANNEL_FETCH_TIMEOUT_SECONDS,
+    CURL_CONNECT_TIMEOUT_SECONDS,
+    MAX_UPDATE_MANIFEST_BYTES,
+)
+from release_drift import STABLE_TAG as TAG_PATTERN
+from release_drift import STABLE_VERSION, parse_object
 from source_attestation_dispatch import PAGE_SIZE, REPOSITORY
 
 SCRIPTS = Path(__file__).resolve().parent
 WORKFLOW = "release-dry-run.yml"
 ABANDONED = SCRIPTS / "abandoned_tags.json"
-TAG_PATTERN = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 
 
 def next_tag(version: object) -> str:
-    if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
+    if not isinstance(version, str) or not STABLE_VERSION.fullmatch(version):
         raise ValueError("invalid live stable version")
     major, minor, patch = version.split(".")
     return f"v{major}.{minor}.{int(patch) + 1}"
@@ -27,8 +31,9 @@ def next_tag(version: object) -> str:
 
 def abandoned_tags(path: Path = ABANDONED) -> frozenset[str]:
     """Tags that can never publish, each recorded with its reason, evidence and owner decision."""
-    document = json.loads(path.read_bytes())
-    if not isinstance(document, dict) or document.get("schema") != 1 or not isinstance(document.get("abandoned"), list):
+    document = parse_object(path.read_bytes())
+    if (type(document.get("schema")) is not int or document["schema"] != 1
+            or not isinstance(document.get("abandoned"), list)):
         raise ValueError("invalid abandoned tag registry")
     tags = []
     for entry in document["abandoned"]:
@@ -80,7 +85,7 @@ def github(endpoint: str) -> dict:
          f"repos/{REPOSITORY}/actions/{endpoint}"],
         check=True, capture_output=True, text=True,
     )
-    return json.loads(result.stdout)
+    return parse_object(result.stdout)
 
 
 def pages(endpoint: str, field: str):
@@ -96,14 +101,26 @@ def pages(endpoint: str, field: str):
         page += 1
 
 
+class ReceiptError(ValueError):
+    """A local admission decision safe to show without echoing external evidence."""
+
+
+def _positive_integer(value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise ReceiptError("演练或证明记录的序号无效")
+    return value
+
+
 def require_receipt(tag: str, source: str, builder: str, attestation: str) -> None:
+    if not isinstance(tag, str) or not TAG_PATTERN.fullmatch(tag):
+        raise ReceiptError("release tag must be live + 1 patch")
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (source, builder)):
-        raise ValueError("invalid receipt commit")
+        raise ReceiptError("invalid receipt commit")
     if not re.fullmatch("[1-9][0-9]*", attestation):
-        raise ValueError("invalid attestation run")
+        raise ReceiptError("invalid attestation run")
     expected = live_tag()
     if tag != expected:
-        raise ValueError(f"release tag must be live + 1 patch ({expected})")
+        raise ReceiptError(f"release tag must be live + 1 patch ({expected})")
 
     endpoint = f"workflows/{WORKFLOW}/runs?event=workflow_dispatch&branch=master&head_sha={builder}"
     runs = (r for r in pages(endpoint, "workflow_runs")
@@ -111,20 +128,31 @@ def require_receipt(tag: str, source: str, builder: str, attestation: str) -> No
             and r["path"] == f".github/workflows/{WORKFLOW}" and r["event"] == "workflow_dispatch"
             and r["head_branch"] == "master" and r["head_sha"] == builder
             and r["repository"]["full_name"] == REPOSITORY)
-    run = max(runs, key=lambda r: r["run_number"], default=None)
+    run = None
+    seen = set()
+    for record in runs:
+        number = _positive_integer(record["run_number"])
+        if number in seen:
+            raise ReceiptError("演练记录序号重复")
+        seen.add(number)
+        if run is None or number > run["run_number"]:
+            run = record
     if run is None:
-        raise ValueError("missing release dry-run receipt for this source and builder")
+        raise ReceiptError("missing release dry-run receipt for this source and builder")
     if (run["status"], run["conclusion"]) != ("completed", "success"):
-        raise ValueError("latest release dry run is not green")
+        raise ReceiptError("latest release dry run is not green")
 
+    run_id = _positive_integer(run["id"])
+    attempt = _positive_integer(run["run_attempt"])
     proof_run = github(f"runs/{attestation}")
     if (proof_run["status"], proof_run["conclusion"]) != ("completed", "success"):
-        raise ValueError("source attestation is not green")
-    name = f"Pre-tag receipt {tag} {attestation}/{proof_run['run_attempt']}"
-    jobs = pages(f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs", "jobs")
+        raise ReceiptError("source attestation is not green")
+    proof_attempt = _positive_integer(proof_run["run_attempt"])
+    name = f"Pre-tag receipt {tag} {attestation}/{proof_attempt}"
+    jobs = pages(f"runs/{run_id}/attempts/{attempt}/jobs", "jobs")
     if not any(j["name"] == name and j["status"] == "completed" and j["conclusion"] == "success"
                for j in jobs):
-        raise ValueError("missing successful receipt job for the intended tag and attestation attempt")
+        raise ReceiptError("missing successful receipt job for the intended tag and attestation attempt")
 
 
 def main() -> int:
@@ -140,12 +168,11 @@ def main() -> int:
             print(live_tag())
         else:
             require_receipt(args.tag, args.source, args.builder, args.attestation)
-    except (OSError, subprocess.SubprocessError, KeyError, TypeError, json.JSONDecodeError):
-        print("NOT-READY release candidate: unable to read verified live root or Actions evidence",
-              file=sys.stderr)
-        return 1
-    except ValueError as exc:
+    except ReceiptError as exc:
         print(f"NOT-READY release candidate: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, RecursionError):
+        print("NOT-READY release candidate: 无法确认签名清单、候选版本或演练回执", file=sys.stderr)
         return 1
     return 0
 
