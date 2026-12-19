@@ -225,6 +225,35 @@ class AntifreezeCliTests(unittest.TestCase):
         git("update-ref", "refs/remotes/origin/master", "HEAD")
         return baseline
 
+    def test_blank_root_does_not_scan_cwd(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "target"
+            self.make_repository(root)
+            for blank in ("", "   "):
+                self.assertEqual(self.invoke(root, "--root", blank).returncode, 2)
+
+    def test_moved_baseline_cannot_hide_growth(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "target"
+            original = self.make_repository(root)
+            moved = root / "test" / original.name
+            moved.parent.mkdir()
+            original.rename(moved)
+            pin = "workflow.yml" + ":123"
+            (root / "tests/test_case_0.py").write_text(f"# {pin}\n")
+            moved.write_text(f"file-line tests/test_case_0.py {pin}\n")
+            result = self.invoke(root, "--root", ".")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("anti-freeze baseline grew", result.stderr)
+
+    def test_bad_baseline_encoding_is_a_controlled_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "target"
+            self.make_repository(root).write_bytes(b"\xff")
+            result = self.invoke(root, "--root", ".")
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("Traceback", result.stderr)
+
     def test_explicit_repository_is_scanned_from_an_unrelated_cwd(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             cwd = Path(directory)

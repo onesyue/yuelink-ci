@@ -58,22 +58,32 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise CompatError(f"duplicate JSON key: {key}")
+            raise CompatError("JSON 字段重复")
         result[key] = value
     return result
 
 
-def load_ledger(path: Path) -> dict[str, Any]:
+def _reject_constant(_: str) -> None:
+    raise CompatError("JSON 包含非标准数值")
+
+
+def _load_document(path: Path, unreadable: str) -> dict[str, Any]:
     try:
         raw = path.read_text(encoding="utf-8")
-        value = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+        value = json.loads(raw, object_pairs_hook=_reject_duplicate_keys, parse_constant=_reject_constant)
+    except CompatError:
+        raise
     except OSError as exc:
-        raise CompatError(f"ledger is unreadable: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise CompatError("ledger is not valid JSON") from exc
+        raise CompatError(unreadable) from exc
+    except (ValueError, RecursionError) as exc:
+        raise CompatError("兼容性检查输入必须是有效的 UTF-8 JSON") from exc
     if not isinstance(value, dict):
-        raise CompatError("ledger must be a JSON object")
+        raise CompatError("兼容性检查输入必须是 JSON 对象")
     return value
+
+
+def load_ledger(path: Path) -> dict[str, Any]:
+    return _load_document(path, "ledger is unreadable")
 
 
 def _require(condition: bool, message: str) -> None:
@@ -126,7 +136,7 @@ def classified_intents(ledger: dict[str, Any]) -> dict[str, str]:
 def inspect(ledger: dict[str, Any]) -> None:
     for key in REQUIRED_TOP:
         _require(key in ledger, f"missing {key}")
-    _require(ledger.get("schema") == 1, "unsupported ledger schema")
+    _require(type(ledger["schema"]) is int and ledger["schema"] == 1, "unsupported ledger schema")
     upstream = _mapping(ledger.get("upstream"), "upstream")
     fork = _mapping(ledger.get("fork"), "fork")
     for key in REQUIRED_UPSTREAM:
@@ -151,7 +161,8 @@ def inspect(ledger: dict[str, Any]) -> None:
     _require(type(behind) is int and behind >= 0, "behind_by must be a non-negative integer")
     _require(behind == 0, "fork is behind its declared base")
     order = ledger.get("commit_order")
-    _require(isinstance(order, list) and all(isinstance(item, str) for item in order), "commit_order must be SHA strings")
+    if not isinstance(order, list) or not all(isinstance(item, str) for item in order):
+        raise CompatError("commit_order must be SHA strings")
     commits = classified_intents(ledger)
     _require(ahead == len(order), "ahead_by must match commit_order")
     _require(len(order) == len(set(order)), "commit_order contains duplicate SHAs")
@@ -197,8 +208,8 @@ def mihomo_repository(source_root: Path) -> Path:
             "mihomo history unavailable: core/mihomo is not checked out; "
             "cannot verify declared base ancestry or the patch-id floor"
         )
-    probe = git(path, "rev-parse", "--is-inside-work-tree", check=False)
-    if probe.returncode != 0 or probe.stdout.strip() != "true":
+    probe = git(path, "rev-parse", "--show-toplevel", check=False)
+    if probe.returncode != 0 or Path(probe.stdout.rstrip("\n")).resolve() != path.resolve():
         raise CompatError(
             "mihomo history unavailable: core/mihomo is not a git repository; "
             "cannot verify declared base ancestry or the patch-id floor"
@@ -277,16 +288,11 @@ def non_merge_patch_ids(repo: Path, base: str, pin: str) -> dict[str, str]:
 
 
 def load_floor(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys)
-    except OSError as exc:
-        raise CompatError(f"reviewed patch floor is unreadable: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise CompatError("reviewed patch floor is not valid JSON") from exc
-    _require(isinstance(value, dict), "reviewed patch floor must be an object")
-    _require(value.get("schema") == 1, "unsupported patch floor schema")
+    value = _load_document(path, "reviewed patch floor is unreadable")
+    _require(type(value.get("schema")) is int and value["schema"] == 1, "unsupported patch floor schema")
     ids = value.get("patch_ids")
-    _require(isinstance(ids, list) and ids, "reviewed patch floor has no patch_ids")
+    if not isinstance(ids, list) or not ids:
+        raise CompatError("reviewed patch floor has no patch_ids")
     cleaned: list[str] = []
     for item in ids:
         digest = _sha(item, "floor patch_id")
@@ -295,6 +301,18 @@ def load_floor(path: Path) -> dict[str, Any]:
     value = dict(value)
     value["patch_ids"] = cleaned
     return value
+
+
+def diagnostic_counts(ledger_path: Path | None) -> dict[str, Any]:
+    """Count only locally inspected records. No history fetch or admission."""
+    counts = None
+    if ledger_path is not None:
+        ledger = load_ledger(ledger_path)
+        inspect(ledger)
+        counts = {key: len(ledger[key]) for key in (
+            "runtime_commits", "assurance_commits", "backport_commits", "commit_order"
+        )}
+    return {"floor_patches": len(load_floor(DEFAULT_FLOOR)["patch_ids"]), "ledger": counts}
 
 
 def enforce_floor(computed: dict[str, str], floor: dict[str, Any]) -> None:
@@ -369,7 +387,7 @@ def check_source_root(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source-root", type=Path, help="YueLink checkout containing the ledger and gitlink")
+    parser.add_argument("--source-root", help="YueLink checkout containing the ledger and gitlink")
     parser.add_argument(
         "--fetch-ci-history",
         action="store_true",
@@ -389,6 +407,10 @@ def main(argv: list[str] | None = None) -> int:
         help="reviewed patch-id floor (default: the shipped fixture when using --source-root)",
     )
     args = parser.parse_args(argv)
+    if args.source_root is not None and (
+        not args.source_root.strip() or args.ledger is not None or args.gitlink is not None
+    ):
+        parser.error("--source-root 不能为空，也不能与 --ledger 或 --gitlink 同用")
     if args.fetch_ci_history and args.source_root is None:
         parser.error("--fetch-ci-history requires --source-root")
     if args.source_root is None and args.ledger is None:
@@ -398,12 +420,12 @@ def main(argv: list[str] | None = None) -> int:
         previous = load_ledger(args.previous_ledger) if args.previous_ledger else None
         if args.source_root is not None:
             floor = args.floor if args.floor is not None else DEFAULT_FLOOR
-            check_source_root(args.source_root, previous, floor_path=floor, fetch_ci_history=args.fetch_ci_history)
+            check_source_root(Path(args.source_root), previous, floor_path=floor, fetch_ci_history=args.fetch_ci_history)
         else:
             assert args.ledger is not None
             ledger = load_ledger(args.ledger)
             inspect(ledger)
-            if args.gitlink:
+            if args.gitlink is not None:
                 _require(
                     args.gitlink == ledger["fork"]["pinned_head"],
                     "client gitlink differs from governed pinned_head",

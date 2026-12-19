@@ -42,6 +42,7 @@ SKIP_PREFIXES = ("core/mihomo/", ".git/", "build/", ".dart_tool/")
 MIN_TEST_FILES = _LIMITS["MIN_TEST_FILES"]
 MIN_HASHED_FILES = _LIMITS["MIN_HASHED_FILES"]
 BASELINE_NAME = "tests/antifreeze_baseline.txt"
+BASELINE_PATHS = (BASELINE_NAME, "test/antifreeze_baseline.txt")
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -49,7 +50,7 @@ def _rel(path: Path, root: Path) -> str:
 
 
 def _skipped(rel: str) -> bool:
-    if rel == BASELINE_NAME or "/fixtures/" in f"/{rel}" or rel.startswith("fixtures/"):
+    if rel in BASELINE_PATHS or "/fixtures/" in f"/{rel}" or rel.startswith("fixtures/"):
         return True
     return rel.startswith(SKIP_PREFIXES)
 
@@ -171,10 +172,7 @@ def scan(root: Path) -> set[str]:
 
 
 def baseline_path(root: Path) -> Path:
-    candidates = (
-        root / "tests/antifreeze_baseline.txt",
-        root / "test/antifreeze_baseline.txt",
-    )
+    candidates = [root / name for name in BASELINE_PATHS]
     for path in candidates:
         if path.is_file():
             return path
@@ -208,22 +206,21 @@ def ancestor_baseline(root: Path) -> set[str] | None:
     )
     if base.returncode != 0 or not base.stdout.strip():
         raise RuntimeError("cannot read merge-base with origin/master")
-    rel = baseline_path(root).relative_to(root).as_posix()
-    spec = f"{base.stdout.strip()}:{rel}"
-    exists = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-e", spec],
+    # Resolve the ancestor's own path even when the current baseline moved.
+    revision = base.stdout.strip()
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", "-z", "--name-only", revision, "--", *BASELINE_PATHS],
         check=False,
         capture_output=True,
         text=True,
     )
-    if exists.returncode != 0:
-        detail = exists.stderr
-        introduced = (
-            "does not exist" in detail or "exists on disk, but not in" in detail
-        )
-        if introduced:
-            return None
-        raise RuntimeError(f"cannot read {spec}: {detail.strip()}")
+    if listed.returncode != 0:
+        raise RuntimeError("无法读取共同祖先的防冻结基线目录")
+    paths = listed.stdout.split("\0")
+    rel = next((name for name in BASELINE_PATHS if name in paths), None)
+    if rel is None:
+        return None
+    spec = f"{revision}:{rel}"
     shown = subprocess.run(
         ["git", "-C", str(root), "show", spec],
         check=False,
@@ -259,16 +256,27 @@ def compare(
     return found
 
 
+def diagnostic_counts(root: Path) -> dict[str, int | None]:
+    current = scan(root)
+    baseline = read_baseline(root)
+    ancestor = ancestor_baseline(root)
+    return {
+        "hits": len(current),
+        "added": len(current - baseline),
+        "stale": len(baseline - current),
+        "grown": None if ancestor is None else len(baseline - ancestor),
+    }
+
+
 def issues(root: Path) -> list[str]:
     try:
         current = scan(root)
         baseline = read_baseline(root)
-    except (FileNotFoundError, RuntimeError) as exc:
-        return [str(exc)]
-    try:
         ancestor = ancestor_baseline(root)
     except RuntimeError as exc:
         return [str(exc)]
+    except (OSError, UnicodeError):
+        return ["无法读取防冻结检查输入，请检查文件和 UTF-8 编码"]
     return compare(current, baseline, ancestor)
 
 
@@ -344,7 +352,7 @@ def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--root", type=Path, default=Path(__file__).resolve().parents[1],
+        "--root", default=str(Path(__file__).resolve().parents[1]),
         help="repository to scan (default: this policy repository)",
     )
     parser.add_argument(
@@ -352,7 +360,9 @@ def main() -> int:
         help="scan tracked and non-ignored current files in a private Git snapshot",
     )
     args = parser.parse_args()
-    root = args.root.resolve()
+    if not args.root.strip():
+        parser.error("--root 不能为空")
+    root = Path(args.root).resolve()
     if args.git_owned:
         # Git hook selectors must not redirect either repository. This only
         # changes the isolated CLI process, never the caller's environment.

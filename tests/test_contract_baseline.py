@@ -80,6 +80,26 @@ class ContractBaselineTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual((self.root / "worker.log").read_text().strip(), self.baseline)
 
+    def test_rejects_parent_checkout_and_non_commit_arguments(self):
+        self.candidate()
+        nested = self.root / "empty"
+        nested.mkdir()
+        with self.assertRaises(ValueError):
+            BASELINE.validate_baseline(nested, self.baseline)
+        for revision in ("", "HEAD", "--help", self.baseline + "\n"):
+            with self.assertRaises(ValueError):
+                BASELINE.validate_baseline(self.root, revision)
+
+    def test_source_usage_and_validation_exit_codes(self):
+        for source, code in [("", 2), ("  ", 2), ("missing", 1)]:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/contract-baseline.py"), "--source", source],
+                cwd=self.root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, code)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("Traceback", result.stderr)
+
     def test_missing_baseline_object_fails(self):
         self.candidate()
         with self.assertRaises(subprocess.CalledProcessError):

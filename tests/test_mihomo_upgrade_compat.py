@@ -253,6 +253,44 @@ class MihomoUpgradeCompatTests(unittest.TestCase):
         self.temps.append(path)
         return path
 
+    def test_schema_is_an_integer_in_both_documents(self) -> None:
+        path = self.scratch() / "floor.json"
+        for version in (True, 1.0):
+            with self.subTest(version=version):
+                with self.assertRaisesRegex(self.checker.CompatError, "schema"):
+                    self.checker.inspect(dict(self.ledger, schema=version))
+                write_json(path, {"schema": version, "patch_ids": [sha(1)]})
+                with self.assertRaisesRegex(self.checker.CompatError, "schema"):
+                    self.checker.load_floor(path)
+
+    def test_strict_json_for_ledger_and_floor(self) -> None:
+        path = self.scratch() / "data.json"
+        for raw in (b"\xff", b'{"schema":1,"patch_ids":[],"extra":NaN}', b'{"x":1,"x":2}', b""):
+            path.write_bytes(raw)
+            for load in (self.checker.load_floor, self.checker.load_ledger):
+                with self.assertRaises(self.checker.CompatError):
+                    load(path)
+
+    def test_compat_cli_rejects_blank_or_ignored_inputs(self) -> None:
+        path = self.scratch() / "ledger.json"
+        write_json(path, self.ledger)
+        for args, code in [
+            (["--ledger", str(path), "--gitlink", ""], 1),
+            (["--source-root", ""], 2),
+            (["--source-root", str(path.parent), "--ledger", str(path)], 2),
+            (["--source-root", str(path.parent), "--gitlink", sha(1)], 2),
+        ]:
+            with self.subTest(args=args):
+                result = subprocess.run(["python3", str(SCRIPT), *args], capture_output=True, check=False)
+                self.assertEqual(result.returncode, code)
+                self.assertNotIn(b"Traceback", result.stderr)
+
+    def test_empty_submodule_does_not_resolve_to_parent_repository(self) -> None:
+        source = init_repo(self.scratch() / "source")
+        (source / "core/mihomo").mkdir(parents=True)
+        with self.assertRaisesRegex(self.checker.CompatError, "history unavailable"):
+            self.checker.mihomo_repository(source)
+
     def test_ahead_count_must_match_commit_order(self) -> None:
         self.ledger["fork"]["ahead_by"] = 99
         with self.assertRaisesRegex(self.checker.CompatError, "ahead_by"):
