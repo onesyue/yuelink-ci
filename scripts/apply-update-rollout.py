@@ -30,13 +30,14 @@ import importlib.util
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Final
-
 
 ROLLOUT_SALT_DEFAULT: Final = None
 ROLLOUT_PERCENT_DEFAULT: Final = None
 FORCE_PLATFORMS_DEFAULT: Final = ""
+DEFAULT_VERIFIER = Path(__file__).with_name("verify-update-manifest.py")
 
 
 def load_verifier(path: Path):
@@ -70,19 +71,18 @@ def parse_force_platforms(raw: str | None) -> list[str] | None:
 FORCE_POLICY_KEYS = {"version", "force", "forceReason"}
 
 
-def load_force_policy(path: Path | None) -> dict | None:
+def load_force_policy(path: Path | None, *, verifier=None) -> dict | None:
     if path is None or not path.exists():
         return None
-    value = json.loads(path.read_bytes())
-    if not isinstance(value, dict) or set(value) != FORCE_POLICY_KEYS:
+    if verifier is None:
+        verifier = load_verifier(DEFAULT_VERIFIER)
+    value = verifier._load_json_object(path.read_bytes())
+    if set(value) != FORCE_POLICY_KEYS:
         raise ValueError("force policy must have exactly version, force, forceReason")
-    if not isinstance(value["version"], str) or re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", value["version"]
-    ) is None:
-        raise ValueError("force policy version must be X.Y.Z")
-    if value["force"] not in {"soft", "hard"}:
+    verifier._stable_version(value["version"])
+    if value["force"] not in ("soft", "hard"):
         raise ValueError("force policy force must be soft or hard")
-    if value["forceReason"] not in {"security", "incompatible"}:
+    if value["forceReason"] not in ("security", "incompatible"):
         raise ValueError("force policy forceReason must be security or incompatible")
     return value
 
@@ -122,24 +122,44 @@ def apply_rollout(
     return changed
 
 
+def _report(**result: object) -> None:
+    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str):
+        if "--json" in sys.argv[1:]:
+            _report(ok=False, error="命令行参数无效")
+            self.exit(2)
+        super().error(message)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _Parser(description=__doc__)
+    parser.add_argument(
+        "--json", action="store_true", help="以 JSON 输出灰度阶段和比例"
+    )
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument(
         "--verifier",
         type=Path,
-        default=Path(__file__).with_name("verify-update-manifest.py"),
+        default=DEFAULT_VERIFIER,
     )
     parser.add_argument(
-        "--salt", default=os.environ.get("YUELINK_UPDATE_ROLLOUT_SALT", ROLLOUT_SALT_DEFAULT)
+        "--salt",
+        default=os.environ.get("YUELINK_UPDATE_ROLLOUT_SALT", ROLLOUT_SALT_DEFAULT),
     )
     parser.add_argument(
         "--percent",
-        default=os.environ.get("YUELINK_UPDATE_ROLLOUT_PERCENT", ROLLOUT_PERCENT_DEFAULT),
+        default=os.environ.get(
+            "YUELINK_UPDATE_ROLLOUT_PERCENT", ROLLOUT_PERCENT_DEFAULT
+        ),
     )
     parser.add_argument(
         "--force-platforms",
-        default=os.environ.get("YUELINK_UPDATE_FORCE_PLATFORMS", FORCE_PLATFORMS_DEFAULT),
+        default=os.environ.get(
+            "YUELINK_UPDATE_FORCE_PLATFORMS", FORCE_PLATFORMS_DEFAULT
+        ),
     )
     parser.add_argument(
         "--force-policy",
@@ -147,31 +167,67 @@ def main() -> int:
         default=Path(__file__).resolve().parents[1] / "policy/update-force.json",
     )
     args = parser.parse_args()
-    verifier = load_verifier(args.verifier)
-    manifest = json.loads(args.manifest.read_bytes())
-    if not isinstance(manifest, dict):
-        raise ValueError("manifest must be a JSON object")
-    changed = apply_rollout(
-        manifest,
-        salt=args.salt,
-        percent=args.percent,
-        force_platforms=parse_force_platforms(args.force_platforms),
-    )
-    changed = apply_force_policy(manifest, load_force_policy(args.force_policy)) or changed
-    # Shape only. The unsigned candidate does not yet carry promotionEvidence,
-    # so the full signed-manifest policy must not run here.
-    verifier._validate_rollout_extension(manifest)
-    if not changed:
-        return 0
-    encoded = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-    )
-    args.manifest.write_text(encoded + "\n", encoding="utf-8")
+    error = "无法加载清单校验脚本"
+    try:
+        verifier = load_verifier(args.verifier)
+        # 旧版自定义校验器只提供灰度校验，读取和版本检查仍使用本地规则。
+        reader = (
+            verifier
+            if hasattr(verifier, "_load_json_object")
+            else load_verifier(DEFAULT_VERIFIER)
+        )
+        error = "候选清单格式或版本号无效"
+        raw = args.manifest.read_bytes()
+        manifest = reader._load_json_object(raw)
+        reader._stable_version(manifest.get("version"))
+        error = "灰度配置无效，比例须为 0 到 100 的整数"
+        # 即使本次提供了覆盖值，也不能掩盖候选中已有的非法比例。
+        if "rollout" in manifest:
+            reader._validate_rollout_extension({"rollout": manifest["rollout"]})
+        changed = apply_rollout(
+            manifest,
+            salt=args.salt,
+            percent=args.percent,
+            force_platforms=parse_force_platforms(args.force_platforms),
+        )
+        error = "强制更新策略无效"
+        policy = load_force_policy(args.force_policy, verifier=reader)
+        changed = apply_force_policy(manifest, policy) or changed
+        # 未签名候选还没有晋级证据，只校验灰度和强制更新字段。
+        error = "灰度或强制更新配置无效"
+        verifier._validate_rollout_extension(manifest)
+        if changed:
+            error = "候选清单无法编码为有效的 JSON"
+            encoded = json.dumps(
+                manifest,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                sort_keys=True,
+                allow_nan=False,
+            )
+            data = (encoded + os.linesep).encode("utf-8")
+            args.manifest.write_bytes(data)
+            changed = data != raw
+    except (ValueError, OSError, RuntimeError) as exc:
+        if isinstance(exc, OSError):
+            error = "无法读写清单、策略或校验脚本"
+        if args.json:
+            _report(ok=False, error=error)
+        else:
+            print(exc if isinstance(exc, ValueError) else error, file=sys.stderr)
+        return 1
+    if args.json:
+        percent = manifest.get("rollout", {}).get("percent", 100)
+        stage = "暂停" if percent == 0 else "全量" if percent == 100 else "灰度"
+        _report(
+            ok=True,
+            version=manifest["version"],
+            stage=stage,
+            percent=percent,
+            changed=changed,
+        )
     return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from exc
+    raise SystemExit(main())

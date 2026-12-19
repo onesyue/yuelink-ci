@@ -14,10 +14,11 @@ import importlib.util
 import json
 import re
 import runpy
-import urllib.parse
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 _POLICY_SPEC = importlib.util.spec_from_file_location(
     "manifest_client_support_policy", Path(__file__).parent / "lib/client_support_policy.py"
 )
+assert _POLICY_SPEC and _POLICY_SPEC.loader
 _COMPATIBILITY = importlib.util.module_from_spec(_POLICY_SPEC)
 _POLICY_SPEC.loader.exec_module(_COMPATIBILITY)
 
@@ -138,11 +140,21 @@ class ManifestError(ValueError):
     """The manifest is ambiguous or is not signed by the pinned key."""
 
 
+@contextmanager
+def _check(checks: dict[str, bool | None] | None, name: str):
+    """未执行的检查保留为 null，只有正常返回才记为通过。"""
+    if checks is not None:
+        checks[name] = False
+    yield
+    if checks is not None:
+        checks[name] = True
+
+
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ManifestError(f"duplicate JSON key: {key}")
+            raise ManifestError("duplicate JSON key")
         result[key] = value
     return result
 
@@ -166,16 +178,30 @@ def _canonical_json(value: Any) -> str:
     raise ManifestError(f"unsupported canonical JSON value: {type(value).__name__}")
 
 
-def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
+def _reject_constant(_: str) -> None:
+    raise ManifestError("JSON 数值无效")
+
+
+def _load_json_object(raw: bytes) -> dict[str, Any]:
     try:
-        decoded = raw.decode("utf-8")
-        manifest = json.loads(decoded, object_pairs_hook=_reject_duplicate_keys)
+        manifest = json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_constant,
+        )
     except UnicodeDecodeError as exc:
         raise ManifestError("manifest is not valid UTF-8") from exc
-    except json.JSONDecodeError as exc:
+    except ManifestError:
+        raise
+    except (ValueError, RecursionError) as exc:
         raise ManifestError("manifest is not valid JSON") from exc
     if not isinstance(manifest, dict):
         raise ManifestError("manifest must be a JSON object")
+    return manifest
+
+
+def _parse_manifest(raw: bytes) -> dict[str, Any]:
+    manifest = _load_json_object(raw)
     present = set(manifest)
     missing = REQUIRED_TOP_LEVEL_KEYS - present
     if missing:
@@ -185,9 +211,11 @@ def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
         )
     unknown = present - TOP_LEVEL_KEYS
     if unknown:
-        raise ManifestError(
-            "manifest has unknown top-level keys: " + ", ".join(sorted(unknown))
-        )
+        raise ManifestError("manifest has unknown top-level keys")
+    return manifest
+
+
+def _verify_signature(manifest: dict[str, Any]) -> None:
     if manifest.get("keyId") != CURRENT_KEY_ID:
         raise ManifestError("manifest signing key is not trusted")
 
@@ -208,7 +236,10 @@ def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
 
     payload = dict(manifest)
     payload.pop("sig")
-    signed_bytes = SIGNATURE_DOMAIN + _canonical_json(payload).encode("utf-8")
+    try:
+        signed_bytes = SIGNATURE_DOMAIN + _canonical_json(payload).encode("utf-8")
+    except (UnicodeEncodeError, RecursionError) as exc:
+        raise ManifestError("清单无法编码为规范的 JSON") from exc
     with tempfile.TemporaryDirectory(prefix="yuelink-manifest-") as tmp:
         tmp_path = Path(tmp)
         public_path = tmp_path / "public.der"
@@ -239,6 +270,15 @@ def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
         )
     if completed.returncode != 0:
         raise ManifestError("manifest signature is invalid")
+
+
+def _verify_signed_manifest(
+    raw: bytes, *, checks: dict[str, bool | None] | None = None
+) -> dict[str, Any]:
+    with _check(checks, "schema"):
+        manifest = _parse_manifest(raw)
+    with _check(checks, "signature"):
+        _verify_signature(manifest)
     return manifest
 
 
@@ -252,7 +292,10 @@ def _stable_version(raw: Any) -> tuple[int, int, int]:
         or any(len(part) > 1 and part.startswith("0") for part in parts)
     ):
         raise ManifestError("stable manifest version must be canonical X.Y.Z")
-    return tuple(int(part) for part in parts)  # type: ignore[return-value]
+    try:
+        return int(parts[0]), int(parts[1]), int(parts[2])
+    except ValueError as exc:
+        raise ManifestError("版本号中的数字过长") from exc
 
 
 def _utc_timestamp(raw: Any, field: str) -> datetime:
@@ -506,7 +549,11 @@ def _enforce_minimum(manifest: dict[str, Any], floor: dict[str, Any]) -> None:
 
 
 def verify(
-    raw: bytes, *, minimum_raw: bytes | None = None, valid_at: datetime | None = None
+    raw: bytes,
+    *,
+    minimum_raw: bytes | None = None,
+    valid_at: datetime | None = None,
+    checks: dict[str, bool | None] | None = None,
 ) -> dict[str, Any]:
     """Verify signature/schema and reject roots older than the reviewed floor.
 
@@ -519,20 +566,30 @@ def verify(
     version and floor when preparing its successor.
     """
 
-    manifest = _verify_signed_manifest(raw)
-    _validate_manifest_policy(manifest, now=valid_at)
-    if valid_at is not None and _utc_timestamp(manifest["expiresAt"], "expiresAt") <= valid_at:
-        raise ManifestError("live update manifest has expired")
-    try:
-        floor_raw = minimum_raw if minimum_raw is not None else MINIMUM_MANIFEST.read_bytes()
-    except OSError as exc:
-        raise ManifestError("reviewed minimum manifest is unavailable") from exc
-    floor = _verify_signed_manifest(floor_raw)
-    _enforce_minimum(manifest, floor)
+    manifest = _verify_signed_manifest(raw, checks=checks)
+    with _check(checks, "policy"):
+        _validate_manifest_policy(manifest, now=valid_at)
+    if valid_at is not None:
+        with _check(checks, "expiry"):
+            if _utc_timestamp(manifest["expiresAt"], "expiresAt") <= valid_at:
+                raise ManifestError("live update manifest has expired")
+    with _check(checks, "floor"):
+        try:
+            floor_raw = (
+                minimum_raw
+                if minimum_raw is not None
+                else MINIMUM_MANIFEST.read_bytes()
+            )
+        except OSError as exc:
+            raise ManifestError("reviewed minimum manifest is unavailable") from exc
+        floor = _verify_signed_manifest(floor_raw)
+        _enforce_minimum(manifest, floor)
     return manifest
 
 
-def verify_historical_archive(raw: bytes) -> dict[str, Any]:
+def verify_historical_archive(
+    raw: bytes, *, checks: dict[str, bool | None] | None = None
+) -> dict[str, Any]:
     """Verify an immutable archived root without applying today's replay floor.
 
     Rollback archives are expected to become older than the live updater's
@@ -541,33 +598,66 @@ def verify_historical_archive(raw: bytes) -> dict[str, Any]:
     decision may treat their installer prefix as recoverable.
     """
 
-    manifest = _verify_signed_manifest(raw)
-    _validate_manifest_policy(manifest)
+    manifest = _verify_signed_manifest(raw, checks=checks)
+    with _check(checks, "policy"):
+        _validate_manifest_policy(manifest)
     return manifest
 
 
 def main() -> int:
-    args = sys.argv[1:]
+    as_json = "--json" in sys.argv[1:]
+    args = [arg for arg in sys.argv[1:] if arg != "--json"]
     historical_archive = False
     if args[:1] == ["--historical-archive"]:
         historical_archive = True
         args = args[1:]
     if len(args) != 1:
+        if as_json:
+            print(
+                json.dumps(
+                    {"ok": False, "error": "请指定一个清单文件"},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            )
+            return 2
         print(
             f"usage: {Path(sys.argv[0]).name} [--historical-archive] MANIFEST",
             file=sys.stderr,
         )
         return 2
+    checks: dict[str, bool | None] = dict.fromkeys(
+        ("schema", "signature", "policy", "expiry", "floor")
+    )
+    report: dict[str, Any] = {
+        "checks": checks,
+        "historical_archive": historical_archive,
+    }
     try:
         raw = Path(args[0]).read_bytes()
         manifest = (
-            verify_historical_archive(raw)
+            verify_historical_archive(raw, checks=checks)
             if historical_archive
-            else verify(raw, valid_at=datetime.now(timezone.utc))
+            else verify(raw, valid_at=datetime.now(timezone.utc), checks=checks)
         )
     except (OSError, ManifestError) as exc:
-        print(f"FATAL: untrusted YueLink update manifest: {exc}", file=sys.stderr)
+        if as_json:
+            report.update(
+                ok=False,
+                error="无法读取清单" if isinstance(exc, OSError) else "清单校验失败",
+            )
+            print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        else:
+            print(f"FATAL: untrusted YueLink update manifest: {exc}", file=sys.stderr)
         return 2
+    if as_json:
+        report.update(
+            ok=True,
+            version=manifest["version"],
+            platforms=sorted(manifest["platforms"]),
+        )
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return 0
     policy = (
         "historical-archive"
         if historical_archive
