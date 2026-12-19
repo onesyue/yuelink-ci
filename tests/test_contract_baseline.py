@@ -85,6 +85,24 @@ class ContractBaselineTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             BASELINE.validate_baseline(self.root, "a" * 40)
 
+    def test_non_exact_baseline_is_refused_before_git(self):
+        for bad in ("HEAD", "--help", "", "a" * 39, "A" * 40, self.baseline + "\n", None):
+            with self.subTest(bad=bad), patch.object(subprocess, "check_output") as git:
+                with self.assertRaisesRegex(ValueError, "SHA"):
+                    BASELINE.validate_baseline(self.root, bad)
+                git.assert_not_called()
+
+    def test_cli_bad_source_fails_without_exposing_path_or_traceback(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/contract-baseline.py"),
+             "--source", str(self.root / "private-input")],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("private-input", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_candidate_itself_fails(self):
         with self.assertRaisesRegex(ValueError, "candidate itself"):
             BASELINE.validate_baseline(self.root, self.baseline)

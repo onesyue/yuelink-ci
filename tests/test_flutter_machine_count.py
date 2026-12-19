@@ -78,6 +78,42 @@ class FlutterMachineCountTests(unittest.TestCase):
         with self.assertRaisesRegex(counter.ProtocolError, "observed 2043"):
             counter.enforce_floor(2043, 2044)
 
+    def test_zero_starts_is_reportable_but_does_not_meet_a_positive_floor(self):
+        count = counter.count_test_starts(['{"type":"start"}', '{"type":"done","success":true}'])
+        self.assertEqual(count, 0)
+        with self.assertRaises(counter.ProtocolError):
+            counter.enforce_floor(count, 1)
+        with self.assertRaises(counter.ProtocolError):
+            counter.count_test_starts([])
+
+    def test_invalid_numbers_cannot_satisfy_the_floor(self):
+        for count, floor in ((True, 1), (1, False), (1.5, 1), (0, -1), (float("nan"), 1)):
+            with self.subTest(count=count, floor=floor), self.assertRaises(counter.ProtocolError):
+                counter.enforce_floor(count, floor)
+
+    def test_invalid_test_identities_cannot_inflate_the_count(self):
+        start = '{"type":"testStart","test":{"id":0}}'
+        for record in (
+            '{"type":"testStart"}',
+            '{"type":"testStart","test":null}',
+            '{"type":"testStart","test":{"id":false}}',
+            '{"type":"testStart","test":{"id":-1}}',
+            '{"type":"testStart","test":{"id":0,"id":1}}',
+            start,
+        ):
+            with self.subTest(record=record), self.assertRaises(counter.ProtocolError):
+                counter.count_test_starts([
+                    '{"type":"start"}', start, record, '{"type":"done","success":true}'
+                ])
+
+    def test_ambiguous_or_non_event_records_fail_closed(self):
+        for record in ('null', '42', '{}', '{"type":1}', '{"type":"log","time":NaN}',
+                       '{"type":"done","success":false,"success":true}'):
+            with self.subTest(record=record), self.assertRaises(counter.ProtocolError):
+                records = ['{"type":"start"}', record]
+                if '"done"' not in record:
+                    records.append('{"type":"done","success":true}')
+                counter.count_test_starts(records)
 
     def test_cli_reports_the_count_and_ignores_a_floor(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -117,8 +153,24 @@ class FlutterMachineCountTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(completed.returncode, 1)
+        self.assertNotIn("Traceback", completed.stderr)
         self.assertIn("malformed Flutter machine JSON", completed.stderr)
+
+    def test_invalid_encoding_and_missing_file_are_quiet_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private-input"
+            for data in (None, b"\xff"):
+                if data:
+                    path.write_bytes(data)
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/count-flutter-machine-tests.py"), str(path)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn(path.name, result.stderr)
 
 
 if __name__ == "__main__":

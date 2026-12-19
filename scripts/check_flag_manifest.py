@@ -9,7 +9,6 @@ from pathlib import Path
 
 import yaml
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SWITCH_VALUES = {"0", "1", "true", "false", "yes", "no"}
 SWITCH_NAME = re.compile(r"ENABLE|DISABLE|REQUIRE|SKIP|FORCE|_MODE", re.IGNORECASE)
@@ -97,33 +96,75 @@ def script_defaults(path, rows):
             yield f"{row['script']} {name}: argument default must use {constant}"
 
 
-def check(root):
-    manifest = json.loads((root / "policy/flags.json").read_text(encoding="utf-8"))
+class WorkflowLoader(yaml.BaseLoader):
+    """Preserve literal spelling without letting later keys hide earlier ones."""
+
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError("工作流字段重复")
+        return mapping
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("开关清单字段重复")
+    return fields
+
+
+def read_manifest(root):
+    manifest = json.loads(
+        (root / "policy/flags.json").read_text(encoding="utf-8"), object_pairs_hook=unique_fields
+    )
     expected = {
         (workflow, source, name): value
         for workflow, sources in manifest["workflows"].items()
         for source, settings in sources.items()
         for name, value in settings.items()
     }
+    if any(not isinstance(value, str) for value in expected.values()):
+        raise ValueError("工作流设置必须是字符串")
     variables = manifest["variables"]
     scripts = defaultdict(dict)
     for name, row in variables.items():
-        for workflow in row["env_workflows"]:
+        workflows = row["env_workflows"]
+        if (not isinstance(workflows, list) or not all(isinstance(w, str) for w in workflows)
+                or not isinstance(row["workflow_default"], str)):
+            raise ValueError("变量绑定无效")
+        for workflow in workflows:
+            if (workflow, "var_env", name) in expected:
+                raise ValueError("变量绑定重复")
             expected[workflow, "var_env", name] = row["workflow_default"]
         if "script" in row:
+            if not isinstance(row["constant"], str) or "script_default" not in row:
+                raise ValueError("脚本默认值缺失")
+            if not (root / row["script"]).resolve().is_relative_to(root.resolve()):
+                raise ValueError("脚本路径越界")
             scripts[row["script"]][name] = row
+    return expected, variables, scripts
+
+
+def check(root):
+    try:
+        expected, variables, scripts = read_manifest(root)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return ["开关清单无效或无法读取"]
 
     seen = set()
     used_vars = set()
     errors = []
-    paths = sorted((root / ".github/workflows").glob("*.yml"))
+    directory = root / ".github/workflows"
+    paths = sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")])
     if not paths:
         errors.append("no workflow YAML files found")
     for path in paths:
         # BaseLoader preserves literal spelling, including YES, false and quoted 1.
         try:
-            document = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-        except yaml.YAMLError:
+            document = yaml.load(path.read_text(encoding="utf-8"), Loader=WorkflowLoader)
+            if not isinstance(document, dict) or not document:
+                raise yaml.YAMLError("工作流必须是非空映射")
+        except (OSError, UnicodeError, yaml.YAMLError, RecursionError):
             errors.append(f"{path.name}: invalid workflow YAML")
             continue
         references = set()
@@ -148,8 +189,11 @@ def check(root):
     for name in sorted(variables.keys() - used_vars):
         errors.append(f"vars.{name}: reviewed variable has no workflow reference")
     for script, rows in scripts.items():
-        errors.extend(script_defaults(root / script, rows))
-    return errors
+        try:
+            errors.extend(script_defaults(root / script, rows))
+        except (OSError, ValueError, SyntaxError, RecursionError):
+            errors.append("无法读取或解析开关清单指定的脚本")
+    return sorted(errors)
 
 
 if __name__ == "__main__":
