@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import struct
 import subprocess
 import sys
 import tempfile
@@ -19,6 +18,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from scripts import check_packaging_icons as packaging_icons
 from scripts import release_candidate as candidate
 from scripts import stable_preflight
+from tests.test_packaging_icons import make_png
 
 SOURCE = "a" * 40
 BUILDER = "b" * 40
@@ -194,10 +194,6 @@ class LiveRootTests(unittest.TestCase):
 
 
 class PreflightTests(unittest.TestCase):
-    @staticmethod
-    def _png_header(width: int, height: int) -> bytes:
-        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height)
-
     def _write_manifest(self, entries: list[tuple[str, str, object]]) -> None:
         Path("brand").mkdir(exist_ok=True)
         targets = []
@@ -224,9 +220,10 @@ class PreflightTests(unittest.TestCase):
         images = [{"filename": f"app_icon_{size}.png"} for size in (16, 32, 64, 128, 256, 512, 1024)]
         (self.iconset / "Contents.json").write_text(json.dumps({"images": images}))
         Path("assets").mkdir()
-        Path("assets/icon.png").write_bytes(self._png_header(1024, 1024))
-        Path("assets/icon_desktop.png").write_bytes(self._png_header(1024, 1024))
-        Path("assets/dmg_background.png").write_bytes(self._png_header(660, 400))
+        icon = make_png(1024, 1024)
+        Path("assets/icon.png").write_bytes(icon)
+        Path("assets/icon_desktop.png").write_bytes(icon)
+        Path("assets/dmg_background.png").write_bytes(make_png(660, 400))
         manifest_entries: list[tuple[str, str, object]] = [
             ("assets/dmg_background.png", "dmg", [660, 400]),
             ("assets/icon.png", "full", 1024),
@@ -235,7 +232,7 @@ class PreflightTests(unittest.TestCase):
         for image in images:
             path = self.iconset / image["filename"]
             size = int(path.stem.removeprefix("app_icon_"))
-            path.write_bytes(self._png_header(size, size))
+            path.write_bytes(make_png(size, size))
             manifest_entries.append((path.as_posix(), "squircle", size))
         self._write_manifest(manifest_entries)
         self.manifest_entries = manifest_entries

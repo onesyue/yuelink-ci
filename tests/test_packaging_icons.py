@@ -186,6 +186,96 @@ class BuilderPackagingSurfaceTests(unittest.TestCase):
             self.assertIn("BUILDER-SURFACE-SYMLINK: docs/linked.md", linked.problems)
 
 
+class IconBoundaryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.manifest = self.root / gate.BRAND_MANIFEST_REL
+        self.manifest.parent.mkdir()
+        self.png = {"path": "icon.png", "variant": "full", "size": 32, "sha256": "a" * 64}
+
+    def write_targets(self, targets: list[dict]) -> None:
+        self.manifest.write_text(json.dumps({"schema": 1, "repo": "yuelink", "targets": targets}))
+
+    def test_empty_targets_and_invalid_dimensions(self) -> None:
+        missing = {k: v for k, v in self.png.items() if k != "size"}
+        ico = dict(missing, path="icon.ico")
+        for targets in (
+            [], [missing], [ico], [dict(ico, sizes=[])], [dict(ico, sizes=[32, 0])],
+            *([dict(self.png, size=size)] for size in (0, True, -1, [], [32], [32, None], [32, 0])),
+        ):
+            with self.subTest(targets=targets):
+                self.write_targets(targets)
+                with self.assertRaisesRegex(gate.PackagingIconError, "BRAND-MANIFEST-INVALID"):
+                    gate.load_brand_manifest(self.root)
+        self.write_targets([dict(ico, sizes=[16, 32, 256]), dict(self.png, size=[32, 64])])
+        _, by_path = gate.load_brand_manifest(self.root)
+        self.assertEqual(sorted(by_path), ["icon.ico", "icon.png"])
+
+    def test_bad_catalog_reports_the_path_in_json(self) -> None:
+        self.write_targets([self.png])
+        catalog = self.root / "ios/Runner/Assets.xcassets/AppIcon.appiconset/Contents.json"
+        catalog.parent.mkdir(parents=True)
+        for data in ('{"images":[]}', "[]", "{"):
+            with self.subTest(data=data):
+                catalog.write_text(data)
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/check_packaging_icons.py"),
+                     "--source-root", str(self.root), "--json"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                report = json.loads(result.stdout)
+                self.assertIn("PACKAGING-CATALOG-INVALID", report["errors"][0])
+                self.assertIn("Contents.json", report["hints"][0])
+
+    def test_rejects_corrupt_png_even_with_another_valid_sample(self) -> None:
+        valid = make_png(32, 32)
+        (self.root / "other.png").write_bytes(valid)
+        manifest = {"targets": [dict(self.png, path="other.png"), self.png]}
+        for label, payload in (
+            ("signature", b"!" + valid[1:]),
+            ("truncated", valid[:24]),
+            ("length", valid[:8] + struct.pack(">I", 12) + valid[12:]),
+            ("type", valid[:12] + b"IDAT" + valid[16:]),
+            ("CRC", valid[:29] + bytes(4) + valid[33:]),
+            ("width", make_png(0, 32)),
+            ("height", make_png(32, 0)),
+            ("wrong size", make_png(64, 32)),
+        ):
+            with self.subTest(label=label):
+                (self.root / "icon.png").write_bytes(payload)
+                with self.assertRaisesRegex(gate.PackagingIconError, "BRAND-ARTIFACT-MISMATCH: icon.png"):
+                    gate.stage_compare_artifacts(self.root, manifest, self.root / "stage")
+
+    def test_ico_frame_header_and_directory_must_agree(self) -> None:
+        ico = make_ico_with_png_frames((32, 256))
+        target = {"path": "icon.ico", "variant": "full", "sizes": [32, 256]}
+        offset = ico.index(b"\x89PNG")
+        for label, payload in (
+            ("directory width", ico[:6] + b"\x40" + ico[7:]),
+            ("short frame", ico[:14] + struct.pack("<I", 4) + ico[18:]),
+            ("header type", ico[:offset + 12] + b"IDAT" + ico[offset + 16:]),
+        ):
+            with self.subTest(label=label):
+                (self.root / "icon.ico").write_bytes(payload)
+                with self.assertRaisesRegex(gate.PackagingIconError, "BRAND-ARTIFACT-MISMATCH: icon.ico"):
+                    gate.stage_compare_artifacts(self.root, {"targets": [target]}, self.root / "stage")
+
+    def test_first_invalid_path_is_independent_of_manifest_order(self) -> None:
+        targets = [dict(self.png, path=name) for name in ("z.png", "a.png")]
+        for name in ("z.png", "a.png"):
+            (self.root / name).write_bytes(b"bad")
+        for order in (targets, targets[::-1]):
+            with self.assertRaisesRegex(gate.PackagingIconError, "BRAND-ARTIFACT-MISMATCH: a.png"):
+                gate.stage_compare_artifacts(self.root, {"targets": order}, self.root / "stage")
+            self.write_targets([dict(target, size=None) for target in order])
+            with self.assertRaisesRegex(gate.PackagingIconError, "BRAND-MANIFEST-INVALID: a.png"):
+                gate.load_brand_manifest(self.root)
+
+
 class SourcePackagingManifestGateTests(unittest.TestCase):
     def _build_source_fixture(self, root: Path) -> dict:
         iconset = root / "macos/Runner/Assets.xcassets/AppIcon.appiconset"
