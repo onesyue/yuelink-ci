@@ -598,7 +598,7 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
         raise PackagingIconError(f"BRAND-MANIFEST-MISSING: missing brand manifest: {BRAND_MANIFEST_REL}")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise PackagingIconError(f"BRAND-MANIFEST-INVALID: {BRAND_MANIFEST_REL}: {exc}") from exc
     if (
         not isinstance(manifest, dict)
@@ -694,8 +694,13 @@ def _parse_linux_script_icons(script_path: Path) -> set[str]:
 
 
 def _parse_appiconset_catalog(contents_path: Path, prefix: str) -> set[str]:
-    data = json.loads(contents_path.read_text(encoding="utf-8"))
-    images = data.get("images")
+    try:
+        data = json.loads(contents_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise PackagingIconError(
+            f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json: {exc}"
+        ) from exc
+    images = data.get("images") if isinstance(data, dict) else None
     if not isinstance(images, list) or not images:
         raise PackagingIconError(f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json has no images")
     found: set[str] = set()
@@ -944,38 +949,61 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Require every target listed in brand-assets.manifest.json to exist on disk",
     )
+    parser.add_argument("--json", action="store_true", help="Print a JSON diagnostic report")
     args = parser.parse_args(argv)
 
-    audit = audit_builder_surfaces(args.builder_root.resolve())
-    if audit.problems:
-        print("\n".join(audit.problems), file=sys.stderr)
-        return 1
-
-    if args.source_root is not None:
-        source_root = args.source_root.resolve()
-        try:
+    details = {}
+    try:
+        builder_root = args.builder_root.resolve()
+        audit = audit_builder_surfaces(builder_root)
+        problems = audit.problems
+        details = {
+            "scanned_files": audit.scanned_files,
+            "packaging_paths": len(audit.packaging_paths),
+            "compare_wiring": len(audit.compare_filenames),
+        }
+        if not problems and args.source_root is not None:
+            source_root = args.source_root.resolve()
             report, manifest = verify_packaging_inputs(
                 source_root,
-                builder_root=args.builder_root.resolve(),
+                builder_root=builder_root,
                 require_all_manifest_targets=args.require_all_targets,
             )
+            details.update(inputs=len(report.checked_paths), manifest_targets=report.manifest_targets)
             staged = run_compare_artifacts(source_root, manifest)
-        except PackagingIconError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(
-            f"packaging-icons gate: builder={audit.scanned_files} files, "
-            f"inputs={len(report.checked_paths)}, manifest_targets={report.manifest_targets}, "
-            f"compare_samples={len(staged)}"
-        )
-        return 0
+            details["compare_samples"] = len(staged)
+    except PackagingIconError as exc:
+        problems = (str(exc),)
+    except (OSError, UnicodeDecodeError) as exc:
+        problems = (f"PACKAGING-READ-ERROR: {exc}",)
 
-    print(
-        f"packaging-icons builder gate: scanned {audit.scanned_files} files, "
-        f"packaging_paths={len(audit.packaging_paths)}, "
-        f"compare_wiring={len(audit.compare_filenames)}"
-    )
-    return 0
+    if args.json:
+        violations = []
+        for problem in sorted(problems):
+            code, _, hint = problem.partition(": ")
+            violations.append({"code": code, "hint": hint})
+        diagnostic = {
+            "check": "packaging_icons",
+            "ok": not problems,
+            "details": details,
+            "violations": violations,
+        }
+        print(json.dumps(diagnostic, sort_keys=True))
+    elif problems:
+        print("\n".join(problems), file=sys.stderr)
+    elif args.source_root is not None:
+        print(
+            f"packaging-icons gate: builder={details['scanned_files']} files, "
+            f"inputs={details['inputs']}, manifest_targets={details['manifest_targets']}, "
+            f"compare_samples={details['compare_samples']}"
+        )
+    else:
+        print(
+            f"packaging-icons builder gate: scanned {details['scanned_files']} files, "
+            f"packaging_paths={details['packaging_paths']}, "
+            f"compare_wiring={details['compare_wiring']}"
+        )
+    return int(bool(problems))
 
 
 if __name__ == "__main__":

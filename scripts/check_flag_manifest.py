@@ -1,5 +1,6 @@
 """Compare workflow switches and updater defaults with policy/flags.json."""
 
+import argparse
 import ast
 import json
 import re
@@ -8,7 +9,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 SWITCH_VALUES = {"0", "1", "true", "false", "yes", "no"}
@@ -97,34 +97,74 @@ def script_defaults(path, rows):
             yield f"{row['script']} {name}: argument default must use {constant}"
 
 
-def check(root):
-    manifest = json.loads((root / "policy/flags.json").read_text(encoding="utf-8"))
-    expected = {
-        (workflow, source, name): value
-        for workflow, sources in manifest["workflows"].items()
-        for source, settings in sources.items()
-        for name, value in settings.items()
-    }
+def _manifest_settings(manifest):
+    if not isinstance(manifest, dict) or not all(
+        isinstance(manifest.get(key), dict) for key in ("workflows", "variables")
+    ):
+        raise ValueError("expected workflows and variables objects")
+
+    expected = {}
+    for workflow, sources in manifest["workflows"].items():
+        if not isinstance(sources, dict):
+            raise TypeError(f"{workflow}: expected an object of setting sources")
+        for source, settings in sources.items():
+            if not isinstance(settings, dict):
+                raise TypeError(f"{workflow} {source}: expected a settings object")
+            for name, value in settings.items():
+                expected[workflow, source, name] = value
+
     variables = manifest["variables"]
+    if not expected and not variables:
+        raise ValueError("no reviewed settings or variables")
     scripts = defaultdict(dict)
     for name, row in variables.items():
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("env_workflows"), list)
+            or not all(isinstance(item, str) and item for item in row["env_workflows"])
+            or (row["env_workflows"] and "workflow_default" not in row)
+        ):
+            raise ValueError(f"{name}: invalid variable bindings")
         for workflow in row["env_workflows"]:
             expected[workflow, "var_env", name] = row["workflow_default"]
         if "script" in row:
+            if (
+                not isinstance(row["script"], str)
+                or not isinstance(row.get("constant"), str)
+                or "script_default" not in row
+            ):
+                raise ValueError(f"{name}: invalid script binding")
             scripts[row["script"]][name] = row
+    return expected, variables, scripts
+
+
+def _diagnose(root):
+    path = root / "policy/flags.json"
+    details: dict[str, str | int] = {"manifest": "policy/flags.json"}
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        expected, variables, scripts = _manifest_settings(manifest)
+    except FileNotFoundError:
+        return details, [("FLAG-MANIFEST-MISSING", "missing policy/flags.json")]
+    except (OSError, TypeError, ValueError, RecursionError) as exc:
+        return details, [("FLAG-MANIFEST-INVALID", f"policy/flags.json: {exc}")]
 
     seen = set()
     used_vars = set()
     errors = []
     paths = sorted((root / ".github/workflows").glob("*.yml"))
+    details.update(workflows=len(paths), settings=len(expected), variables=len(variables))
     if not paths:
-        errors.append("no workflow YAML files found")
+        errors.append(("WORKFLOW-MISSING", "no workflow YAML files found"))
     for path in paths:
         # BaseLoader preserves literal spelling, including YES, false and quoted 1.
         try:
             document = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
         except yaml.YAMLError:
-            errors.append(f"{path.name}: invalid workflow YAML")
+            errors.append(("WORKFLOW-INVALID", f"{path.name}: invalid workflow YAML"))
+            continue
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(("WORKFLOW-READ-ERROR", f"{path.name}: {exc}"))
             continue
         references = set()
         for source, name, value in workflow_settings(document, path.name, expected, references):
@@ -132,28 +172,59 @@ def check(root):
             if location in expected:
                 seen.add(location)
                 if value != expected[location]:
-                    errors.append(f"{' '.join(location)}: differs from the reviewed value")
+                    errors.append(
+                        ("FLAG-MISMATCH", f"{' '.join(location)}: differs from the reviewed value")
+                    )
             elif (
                 source in {"var_env", "xcconfig"}
                 or SWITCH_NAME.search(name)
-                or isinstance(value, str) and value.lower() in SWITCH_VALUES
+                or isinstance(value, str)
+                and value.lower() in SWITCH_VALUES
             ):
-                errors.append(f"{' '.join(location)}: missing manifest row")
+                errors.append(("FLAG-UNREVIEWED", f"{' '.join(location)}: missing manifest row"))
         for name in sorted(references - variables.keys()):
-            errors.append(f"{path.name} vars.{name}: missing manifest row")
+            errors.append(("FLAG-UNREVIEWED", f"{path.name} vars.{name}: missing manifest row"))
         used_vars.update(references)
 
     for location in sorted(expected.keys() - seen):
-        errors.append(f"{' '.join(location)}: reviewed setting missing from workflow")
+        errors.append(
+            ("FLAG-MISSING", f"{' '.join(location)}: reviewed setting missing from workflow")
+        )
     for name in sorted(variables.keys() - used_vars):
-        errors.append(f"vars.{name}: reviewed variable has no workflow reference")
+        errors.append(("FLAG-UNUSED", f"vars.{name}: reviewed variable has no workflow reference"))
     for script, rows in scripts.items():
-        errors.extend(script_defaults(root / script, rows))
-    return errors
+        try:
+            errors.extend(
+                ("SCRIPT-DEFAULT", error) for error in script_defaults(root / script, rows)
+            )
+        except (OSError, SyntaxError, ValueError) as exc:
+            errors.append(("SCRIPT-READ-ERROR", f"{script}: {exc}"))
+    return details, errors
+
+
+def check(root):
+    _, errors = _diagnose(root)
+    return [hint for _, hint in errors]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="Print a JSON diagnostic report")
+    args = parser.parse_args()
+    details, errors = _diagnose(ROOT)
+    if args.json:
+        report = {
+            "check": "flag_manifest",
+            "ok": not errors,
+            "details": details,
+            "violations": [{"code": code, "hint": hint} for code, hint in sorted(errors)],
+        }
+        print(json.dumps(report, sort_keys=True))
+    else:
+        for _, error in errors:
+            print(error, file=sys.stderr)
+    return int(bool(errors))
 
 
 if __name__ == "__main__":
-    errors = check(ROOT)
-    for error in errors:
-        print(error, file=sys.stderr)
-    sys.exit(bool(errors))
+    sys.exit(main())

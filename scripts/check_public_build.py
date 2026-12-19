@@ -10,6 +10,7 @@ key fails closed.
 
 from __future__ import annotations
 
+import json
 import re
 import runpy
 import sys
@@ -239,31 +240,51 @@ def issues(text: str) -> list[str]:
     return found
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: check_public_build.py <build.yml>", file=sys.stderr)
-        return 2
-    path = Path(argv[1])
+def _check(path: Path) -> tuple[str, list[str]]:
     if not path.is_file():
-        print(f"::error::missing public workflow {path}", file=sys.stderr)
-        return 1
+        return "PUBLIC-WORKFLOW-MISSING", [f"missing public workflow {path}"]
     missing = [name for name in CALLED.values() if not (path.parent / name).is_file()]
     if missing:
-        for name in missing:
-            print(f"::error::missing reusable workflow {name}", file=sys.stderr)
-        return 1
+        return "REUSABLE-WORKFLOW-MISSING", [
+            f"missing reusable workflow {name}" for name in missing
+        ]
     try:
         text = composed_workflow(path)
-    except FileNotFoundError as exc:
-        print(f"::error::{exc}", file=sys.stderr)
-        return 1
-    found = issues(text)
-    if found:
+    except (OSError, UnicodeDecodeError) as exc:
+        return "WORKFLOW-READ-ERROR", [str(exc)]
+    return "PUBLIC-BUILD-CONTRACT", issues(text)
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    details = {}
+    if len(args) != 1:
+        code, found = "USAGE", ["usage: check_public_build.py <build.yml>"]
+        status = 2
+    else:
+        path = Path(args[0])
+        details["workflow"] = str(path)
+        code, found = _check(path)
+        status = int(bool(found))
+
+    if as_json:
+        report = {
+            "check": "public_build",
+            "ok": not found,
+            "details": details,
+            "violations": [{"code": code, "hint": item} for item in sorted(found)],
+        }
+        print(json.dumps(report, sort_keys=True))
+    elif found:
+        prefix = "" if status == 2 else "::error::"
         for item in found:
-            print(f"::error::{item}", file=sys.stderr)
-        return 1
-    print("public build workflow self-check passed")
-    return 0
+            print(f"{prefix}{item}", file=sys.stderr)
+    else:
+        print("public build workflow self-check passed")
+    return status
 
 
 if __name__ == "__main__":
