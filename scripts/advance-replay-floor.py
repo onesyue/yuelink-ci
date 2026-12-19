@@ -12,12 +12,14 @@ tree; the change still lands as a reviewed, gated, signed commit.
 The replay-regression test derives its "previous root" fixture from the
 archive (newest versioned fixture), so no test constant is edited by hand.
 
-usage: advance-replay-floor.py MANIFEST [--check]
-  --check   print what would change, write nothing (exit 0 = would advance or no-op)
+usage: advance-replay-floor.py MANIFEST [--check | --dry-run] [--json]
+  --check, --dry-run   print what would change, write nothing
+  --json               show the verified version transition and planned writes
 Exit: 0 advanced / already current, 2 refused.
 """
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -112,16 +114,18 @@ def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
 
 
 def main(argv: list[str]) -> int:
-    check = "--check" in argv
-    args = [a for a in argv if a != "--check"]
-    if len(args) != 1:
-        print("usage: advance-replay-floor.py MANIFEST [--check]", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("manifest", type=Path, metavar="MANIFEST")
+    parser.add_argument("--check", "--dry-run", action="store_true", help="preview without writing")
+    parser.add_argument("--json", action="store_true", help="print the dry-run plan as JSON")
+    args = parser.parse_args(argv)
+    if args.json and not args.check:
+        parser.error("--json requires --dry-run or --check")
     try:
-        new_raw = Path(args[0]).read_bytes()
+        new_raw = args.manifest.read_bytes()
         floor_raw = FLOOR.read_bytes()
         writes = plan(new_raw, floor_raw=floor_raw, fixtures=FIXTURES)
-        if writes and not check:
+        if writes and not args.check:
             apply_plan(writes, floor_raw)
     except SystemExit as exc:
         print(exc, file=sys.stderr)
@@ -129,11 +133,20 @@ def main(argv: list[str]) -> int:
     except (OSError, ValueError, RecursionError) as exc:
         print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
+    if args.json:
+        print(json.dumps({
+            "dry_run": True,
+            "changed": bool(writes),
+            "from_version": json.loads(floor_raw)["version"],
+            "to_version": json.loads(new_raw)["version"],
+            "writes": [{"path": str(path), "bytes": len(raw)} for path, raw in writes],
+        }, sort_keys=True))
+        return 0
     if not writes:
         print("OK: replay floor already at this exact root (no change)")
         return 0
     for path, raw in writes:
-        print(f"{'would write' if check else 'write'} {path} ({len(raw)} bytes)")
+        print(f"{'would write' if args.check else 'write'} {path} ({len(raw)} bytes)")
     print("OK: commit these as 'Advance the signed updater replay floor to v<version>' and land with yt-push")
     return 0
 

@@ -21,6 +21,9 @@ Reviewed force policy (policy/update-force.json, optional):
 It applies only to a candidate whose version equals `version`, so it never
 carries over to a later release by accident. A missing file changes nothing.
 Without `forcePlatforms`, `force: hard` applies to every platform.
+
+Use --dry-run --json to preview field changes and whether the file would be
+written. Explicit settings can re-encode a candidate even when the fields match.
 """
 
 from __future__ import annotations
@@ -127,6 +130,8 @@ def apply_rollout(
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--dry-run", action="store_true", help="validate and preview without writing")
+    parser.add_argument("--json", action="store_true", help="print the dry-run diff as JSON")
     parser.add_argument(
         "--verifier",
         type=Path,
@@ -149,6 +154,8 @@ def main() -> int:
         default=Path(__file__).resolve().parents[1] / "policy/update-force.json",
     )
     args = parser.parse_args()
+    if args.json and not args.dry_run:
+        parser.error("--json requires --dry-run")
     verifier = load_verifier(args.verifier)
     manifest = json.loads(
         args.manifest.read_text(encoding="utf-8"), object_pairs_hook=verifier._reject_duplicate_keys
@@ -156,23 +163,47 @@ def main() -> int:
     if not isinstance(manifest, dict):
         raise ValueError("manifest must be a JSON object")
     verifier._stable_version(manifest.get("version"))
-    changed = apply_rollout(
+    before = manifest.copy()
+    would_write = apply_rollout(
         manifest,
         salt=args.salt,
         percent=args.percent,
         force_platforms=parse_force_platforms(args.force_platforms),
     )
     policy = load_force_policy(args.force_policy, verifier=verifier)
-    changed = apply_force_policy(manifest, policy) or changed
+    would_write = apply_force_policy(manifest, policy) or would_write
     # Shape only. The unsigned candidate does not yet carry promotionEvidence,
     # so the full signed-manifest policy must not run here.
     verifier._validate_rollout_extension(manifest)
-    if not changed:
-        return 0
-    encoded = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False
-    )
-    args.manifest.write_bytes((encoded + "\n").encode("utf-8"))
+    if would_write:
+        encoded = json.dumps(
+            manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False
+        )
+        payload = (encoded + "\n").encode("utf-8")
+        if not args.dry_run:
+            args.manifest.write_bytes(payload)
+    if args.dry_run:
+        # Compare JSON types too. Python treats false and 0 as equal.
+        changes = {
+            key: {"before": before.get(key), "after": manifest[key]}
+            for key in ("rollout", "forcePlatforms", "force", "forceReason")
+            if key in manifest
+            and json.dumps(before.get(key), sort_keys=True) != json.dumps(manifest[key], sort_keys=True)
+        }
+        if args.json:
+            print(json.dumps({
+                "dry_run": True,
+                "version": manifest["version"],
+                "changed": bool(changes),
+                "would_write": would_write,
+                "changes": changes,
+            }, sort_keys=True, allow_nan=False))
+        elif changes:
+            print("would update " + ", ".join(sorted(changes)))
+        elif would_write:
+            print("would re-encode manifest (no field changes)")
+        else:
+            print("OK: no change")
     return 0
 
 

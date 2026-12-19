@@ -77,21 +77,59 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
                 ROOT / "scripts/verify-update-manifest.py"
             )._validate_rollout_extension(bad)
 
-    def run_cli(self, overrides: dict[str, str]) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
+    def run_cli(
+        self, overrides: dict[str, str], *args: str, before: bytes | None = None
+    ) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
         env = {key: value for key, value in os.environ.items() if key not in {
             "YUELINK_UPDATE_ROLLOUT_SALT", "YUELINK_UPDATE_ROLLOUT_PERCENT",
             "YUELINK_UPDATE_FORCE_PLATFORMS",
         }}
         env.update(overrides)
-        before = (ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes()
+        if before is None:
+            before = (ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "candidate.json"
             path.write_bytes(before)
             completed = subprocess.run(
-                [sys.executable, str(SCRIPT), "--manifest", str(path)],
+                [sys.executable, str(SCRIPT), "--manifest", str(path), *args],
                 env=env, capture_output=True, text=True, check=False,
             )
             return completed, before, path.read_bytes()
+
+    def test_json_preview_distinguishes_noop_from_reencoding(self) -> None:
+        settings = {"YUELINK_UPDATE_ROLLOUT_SALT": "cohort", "YUELINK_UPDATE_ROLLOUT_PERCENT": "0"}
+        candidate = json.dumps({**self.manifest(), "rollout": {"salt": "cohort", "percent": 0}}).encode()
+        for env in ({}, settings):
+            with self.subTest(env=env):
+                completed, before, after = self.run_cli(env, "--dry-run", "--json", before=candidate)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                summary = json.loads(completed.stdout)
+                self.assertFalse(summary["changed"])
+                self.assertEqual(summary["changes"], {})
+                self.assertEqual(summary["would_write"], bool(env))
+                self.assertEqual(before, after)
+
+    def test_preview_requires_valid_inputs_and_json_never_implies_write(self) -> None:
+        env = {"YUELINK_UPDATE_ROLLOUT_SALT": "cohort", "YUELINK_UPDATE_ROLLOUT_PERCENT": "10"}
+        for args in (("--json",), ("--dry-run", "--json", "--force-platforms", "missing")):
+            with self.subTest(args=args):
+                completed, before, after = self.run_cli(env, *args)
+                self.assertNotEqual(completed.returncode, 0)
+                self.assertEqual(completed.stdout, "")
+                self.assertEqual(before, after)
+
+    def test_preview_distinguishes_boolean_from_zero_percent(self) -> None:
+        candidate = {**self.manifest(), "rollout": {"salt": "cohort", "percent": False}}
+        completed, before, after = self.run_cli(
+            {}, "--salt", "cohort", "--percent", "0", "--dry-run", "--json",
+            before=json.dumps(candidate).encode(),
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(before, after)
+        diff = json.loads(completed.stdout)["changes"]["rollout"]
+        self.assertIs(diff["before"]["percent"], False)
+        self.assertIs(type(diff["after"]["percent"]), int)
+        self.assertEqual(diff["after"]["percent"], 0)
 
     def test_cli_leaves_bytes_alone_without_environment(self) -> None:
         with mock.patch.dict(os.environ, {
@@ -212,7 +250,7 @@ class ForcePolicyTest(unittest.TestCase):
                 {"version": "1.3.176", "force": "hard", "forceReason": "security"},
             )
 
-    def run_cli(self, version: str, policy) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
+    def run_cli(self, version: str, policy, *args: str) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
         env = {key: value for key, value in os.environ.items() if not key.startswith(
             "YUELINK_UPDATE_"
         )}
@@ -224,10 +262,28 @@ class ForcePolicyTest(unittest.TestCase):
             policy_path = self.write_policy(directory, policy)
             completed = subprocess.run(
                 [sys.executable, str(SCRIPT), "--manifest", str(path),
-                 "--force-policy", str(policy_path)],
+                 "--force-policy", str(policy_path), *args],
                 env=env, capture_output=True, text=True, check=False,
             )
             return completed, before, path.read_bytes()
+
+    def test_preview_matches_rollout_and_version_matched_force_policy(self) -> None:
+        policy = {"version": "1.3.176", "force": "hard", "forceReason": "security"}
+        flags = ("--salt", "cohort", "--percent", "25", "--force-platforms", "ios")
+        preview, before, after = self.run_cli("1.3.176", policy, *flags, "--dry-run", "--json")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(before, after)
+        applied, _, written = self.run_cli("1.3.176", policy, *flags)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(applied.stdout, "")
+        original, result = json.loads(before), json.loads(written)
+        self.assertEqual(json.loads(preview.stdout), {
+            "dry_run": True, "changed": True, "would_write": True, "version": "1.3.176",
+            "changes": {
+                key: {"before": original.get(key), "after": result[key]}
+                for key in ("rollout", "forcePlatforms", "force", "forceReason")
+            },
+        })
 
     def test_cli_attaches_global_hard_for_matching_version(self) -> None:
         policy = {"version": "1.3.176", "force": "hard", "forceReason": "security"}

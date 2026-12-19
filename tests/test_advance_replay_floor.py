@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -118,18 +119,58 @@ class AdvanceReplayFloor(unittest.TestCase):
         self.assertIn("no change", rc.stdout)
         self.assertEqual(sorted(p.name for p in FIX.iterdir()), before)
 
-    def test_cli_check_against_newer_root_writes_nothing(self) -> None:
-        (self.tmp / "update-manifest-v1.json").write_bytes(V210)
-        before = {p.name: p.read_bytes() for p in self.tmp.iterdir()}
-        rc = subprocess.run(
+    def run_cli(self, *flags: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
             [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"),
-             str(FIX / "update-manifest-v1.3.211.json"), "--check"],
+             str(FIX / "update-manifest-v1.3.211.json"), *flags],
             env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
             capture_output=True, text=True, check=False,
         )
+
+    def test_cli_check_against_newer_root_writes_nothing(self) -> None:
+        (self.tmp / "update-manifest-v1.json").write_bytes(V210)
+        before = {p.name: p.read_bytes() for p in self.tmp.iterdir()}
+        rc = self.run_cli("--check")
         self.assertEqual(rc.returncode, 0, rc.stderr)
         self.assertIn("would write", rc.stdout)
         self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()}, before)
+
+    def test_json_preview_matches_real_writes_and_exact_root_noop(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        archive = self.tmp / "update-manifest-v1.3.210.json"
+        floor.write_bytes(V210)
+        preview = self.run_cli("--dry-run", "--json")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()}, {floor.name: V210})
+        self.assertEqual(json.loads(preview.stdout), {
+            "dry_run": True, "changed": True, "from_version": "1.3.210", "to_version": "1.3.211",
+            "writes": [{"path": str(archive), "bytes": len(V210)}, {"path": str(floor), "bytes": len(V211)}],
+        })
+        applied = self.run_cli()
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()},
+                         {floor.name: V211, archive.name: V210})
+        noop = self.run_cli("--check", "--json")
+        self.assertEqual(noop.returncode, 0, noop.stderr)
+        self.assertEqual(json.loads(noop.stdout), {
+            "dry_run": True, "changed": False, "from_version": "1.3.211", "to_version": "1.3.211",
+            "writes": [],
+        })
+
+    def test_json_refuses_implicit_write_and_floor_regression(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        for raw, flags, reason in (
+            (V210, ("--json",), "requires --dry-run"),
+            (CURRENT, ("--dry-run", "--json"), "REFUSED"),
+            (V211 + b" ", ("--dry-run", "--json"), "same version"),
+        ):
+            with self.subTest(reason=reason):
+                floor.write_bytes(raw)
+                rc = self.run_cli(*flags)
+                self.assertEqual(rc.returncode, 2)
+                self.assertEqual(rc.stdout, "")
+                self.assertIn(reason, rc.stderr)
+                self.assertEqual({p.name: p.read_bytes() for p in self.tmp.iterdir()}, {floor.name: raw})
 
 
 if __name__ == "__main__":
