@@ -1,13 +1,15 @@
 """Judge validated dial measurements using the median successful latency."""
 
+import argparse
 import json
 import math
 import os
-from pathlib import Path
 import runpy
 import statistics
 import subprocess
 import sys
+from collections import Counter
+from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
 
@@ -27,18 +29,27 @@ TABLE_DIVIDER = "|---|---|---:|---:|---:|---:|:---:|"
 def latency_limit(baseline):
     if baseline is None or baseline == 0:
         return None
-    return max(baseline * LATENCY_GROWTH_FACTOR, baseline + LATENCY_SLACK_MS)
+    limit = max(baseline * LATENCY_GROWTH_FACTOR, baseline + LATENCY_SLACK_MS)
+    if not math.isfinite(limit):
+        raise ValueError("延迟上限超出数值范围")
+    return limit
+
+
+def threshold_result(row):
+    successful = row["candidate_ok"]
+    if successful / MEASURED_SAMPLES < MIN_SUCCESS_RATE:
+        return "success_rate_failed"
+    if successful + SUCCESS_SLACK_SAMPLES < row["baseline_ok"]:
+        return "success_drop_failed"
+    limit = latency_limit(row["baseline_median_ms"])
+    candidate = row["candidate_median_ms"]
+    if candidate is not None and (limit is None or candidate <= limit):
+        return "passed"
+    return "latency_failed"
 
 
 def within_thresholds(row):
-    successful = row["candidate_ok"]
-    if successful / MEASURED_SAMPLES < MIN_SUCCESS_RATE:
-        return False
-    if successful + SUCCESS_SLACK_SAMPLES < row["baseline_ok"]:
-        return False
-    limit = latency_limit(row["baseline_median_ms"])
-    candidate = row["candidate_median_ms"]
-    return candidate is not None and (limit is None or candidate <= limit)
+    return threshold_result(row) == "passed"
 
 
 def format_row(platform, row, passed):
@@ -61,24 +72,68 @@ def format_row(platform, row, passed):
 
 def measured_median(report, row, role):
     observations = report["proxies"][row["protocol"]]["observations"]
+    if not isinstance(observations, list) or any(
+        not isinstance(o, dict) or type(o.get("warmup")) is not bool
+        or (not o["warmup"] and type(o.get("ok")) is not bool) for o in observations
+    ):
+        raise ValueError("拨号采样标记无效")
     samples = [o for o in observations if o["warmup"] is False]
     successes = [o["latency_ms"] for o in samples if o["ok"] is True]
     if len(samples) != MEASURED_SAMPLES or len(successes) != row[role + "_ok"]:
         raise ValueError(f"incomplete {role} samples for {row['protocol']}")
-    if any(type(ms) not in (float, int) or not math.isfinite(ms) or ms < 0 for ms in successes):
-        raise ValueError("invalid measured latency")
-    return statistics.median(successes) if successes else None
+    try:
+        if any(type(ms) not in (float, int) or not math.isfinite(ms) or ms < 0 for ms in successes):
+            raise ValueError("invalid measured latency")
+        median = statistics.median(successes) if successes else None
+        if median is not None and not math.isfinite(median):
+            raise ValueError("延迟中位数超出数值范围")
+        return median
+    except OverflowError as exc:
+        raise ValueError("延迟采样超出数值范围") from exc
 
 
-def judge(directory, native_status):
-    gate_path = directory / "gate.json"
-    gate = json.loads(gate_path.read_text(encoding="utf-8"))
-    if gate["pass"] is not (native_status == 0) or not gate["rows"]:
+def read_evidence(path):
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("拨号证据包含重复字段")
+        return obj
+
+    def finite_number(raw):
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError("拨号证据包含非有限数值")
+        return value
+
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object,
+                      parse_float=finite_number, parse_constant=finite_number)
+
+
+def evaluate(directory, native_status):
+    gate = read_evidence(directory / "gate.json")
+    if (not isinstance(gate, dict) or not isinstance(gate.get("platform"), str)
+            or not gate["platform"].strip() or not isinstance(gate.get("rows"), list)
+            or not gate["rows"] or native_status not in (0, 1)
+            or gate.get("pass") is not (native_status == 0)):
         raise ValueError("native status differs from its validated dial verdict")
+    protocols = set()
+    for row in gate["rows"]:
+        if (not isinstance(row, dict) or type(row.get("pass")) is not bool
+                or not isinstance(row.get("protocol"), str) or not row["protocol"].strip()
+                or row["protocol"] in protocols or not isinstance(row.get("rounds"), list)
+                or any(not isinstance(r, dict) or type(r.get("success_pass")) is not bool
+                       for r in row["rounds"])):
+            raise ValueError("拨号协议或轮次无效")
+        protocols.add(row["protocol"])
+        for role in ("baseline", "candidate"):
+            total, ok = row.get(role + "_samples"), row.get(role + "_ok")
+            if type(total) is not int or total != MEASURED_SAMPLES or type(ok) is not int or not 0 <= ok <= total:
+                raise ValueError("拨号采样总数无效")
     if gate["pass"] != all(row["pass"] is True for row in gate["rows"]):
         raise ValueError("platform verdict differs from protocol verdicts")
-    reports = {role: json.loads((directory / (role + ".json")).read_text(encoding="utf-8"))
+    reports = {role: read_evidence(directory / (role + ".json"))
                for role in ("baseline", "candidate")}
+    counts = Counter()
     for row in gate["rows"]:
         for role, report in reports.items():
             row[role + "_median_ms"] = measured_median(report, row, role)
@@ -87,18 +142,31 @@ def judge(directory, native_status):
         # non-latency refusal, including future native checks.
         native_ok = row["pass"] is True or row.get("reason") == NATIVE_LATENCY_REASON
         rounds_ok = len(row["rounds"]) == ROUNDS and all(r["success_pass"] is True for r in row["rounds"])
-        row["pass"] = native_ok and rounds_ok and within_thresholds(row)
+        if not native_ok:
+            result = "native_refused"
+        elif not rounds_ok:
+            result = "round_failed"
+        else:
+            result = threshold_result(row)
+        counts[result] += 1
+        row["pass"] = result == "passed"
         if row.get("reason") == NATIVE_LATENCY_REASON:
             del row["reason"]
         if not row["pass"] and not row.get("reason"):
             row["reason"] = "candidate failed dial success or median latency threshold"
     gate["pass"] = all(row["pass"] for row in gate["rows"])
-    gate_path.write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8")
+    return gate, counts
+
+
+def judge(directory, native_status):
+    gate, _ = evaluate(directory, native_status)
     lines = [TABLE_HEADER, TABLE_DIVIDER]
     lines.extend(format_row(gate["platform"], row, row["pass"]) for row in gate["rows"])
     table = "\n".join(lines) + "\n"
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    (directory / "gate.json").write_text(json.dumps(gate, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(encoding="utf-8", errors="replace")
     print(table, end="")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -121,7 +189,35 @@ def resolve_command(command):
     return list(command)
 
 
+def summarize(command):
+    parser = argparse.ArgumentParser(description="只读检查本地拨号证据，不运行拨号命令")
+    parser.add_argument("--summary-json", type=Path, required=True, metavar="DIR",
+                        help="包含 gate.json、baseline.json、candidate.json 的目录")
+    parser.add_argument("--native-status", type=int, choices=(0, 1), default=0,
+                        help="原生退出码，默认 0。退出码为 1 时还需提供 native.stderr")
+    args = parser.parse_args(command)
+    try:
+        if args.native_status == 1:
+            last_error = ""
+            with (args.summary_json / "native.stderr").open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    last_error = line.rstrip()
+            if last_error != NATIVE_VERDICT_FAILURE:
+                raise ValueError("原生判定失败标记缺失")
+        gate, counts = evaluate(args.summary_json, args.native_status)
+        code = int(not gate["pass"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        code, counts = 1, {"invalid_input": 1}
+    print(json.dumps({"check": "dial_thresholds", "counts": counts, "exit_code": code}, sort_keys=True))
+    return code
+
+
 def main(command):
+    if command and command[0].partition("=")[0] in ("--summary-json", "--native-status", "-h", "--help"):
+        return summarize(command)
+    if not command or not os.environ.get("DIALGATE_OUT"):
+        print("缺少拨号命令或 DIALGATE_OUT 目录", file=sys.stderr)
+        return 2
     directory = Path(os.environ["DIALGATE_OUT"])
     if (directory / "gate.json").exists():
         sys.exit("dial verdict already exists before measurement")
@@ -129,8 +225,13 @@ def main(command):
     # is its only nonzero result that produces a validated verdict.
     env = os.environ.copy()
     env.pop("GITHUB_STEP_SUMMARY", None)
-    with subprocess.Popen(resolve_command(command), env=env, stderr=subprocess.PIPE, text=True,
-                          errors="replace") as process:
+    try:
+        process = subprocess.Popen(resolve_command(command), env=env, stderr=subprocess.PIPE, text=True,
+                                   errors="replace")
+    except OSError:
+        print("无法启动拨号命令", file=sys.stderr)
+        return 1
+    with process:
         last_error = ""
         assert process.stderr is not None
         for line in process.stderr:
@@ -141,8 +242,8 @@ def main(command):
         return rc
     try:
         return 0 if judge(directory, rc) else 1
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        sys.exit(f"invalid dial evidence: {exc}")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        sys.exit("拨号证据无效或不可读")
 
 
 if __name__ == "__main__":
