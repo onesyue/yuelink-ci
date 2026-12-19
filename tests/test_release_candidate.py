@@ -1,6 +1,7 @@
 """Exercise live patch allocation and both hosted release admission boundaries."""
 
 import hashlib
+import io
 import json
 import os
 import struct
@@ -8,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import chdir
+from contextlib import chdir, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -75,9 +76,46 @@ class CandidateTests(unittest.TestCase):
                 self.require(tag)
 
     def test_invalid_live_version_is_closed(self):
-        for value in ("01.3.211", "1.3", "1.3.211-pre", None):
+        for value in ("01.3.211", "1.03.211", "1.3.00", "1.3", "1.3.211-pre", "1.3.2+5",
+                      "1.3.２", "1.3.2\n", True, None):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "invalid live stable"):
                 candidate.next_tag(value)
+        self.assertEqual(candidate.next_tag("0.0.9"), "v0.0.10")
+
+    def test_invalid_tag_does_not_read_live_root(self):
+        with patch.object(candidate, "live_tag") as live:
+            for tag in ("v1.3.0212", "x1.3.212", "v1.3.212\n", "v1.3.212+1"):
+                with self.subTest(tag=tag), self.assertRaises(ValueError):
+                    self.require(tag)
+            live.assert_not_called()
+
+    def test_run_numbers_cannot_select_an_older_green_receipt_lexically(self):
+        self.runs[:] = [dict(self.dry_run, run_number="9"),
+                        dict(self.dry_run, run_number="10", conclusion="failure")]
+        with self.assertRaisesRegex(ValueError, "序号"):
+            self.require()
+
+    def test_ambiguous_run_numbers_fail_in_both_orders(self):
+        self.runs.append(dict(self.dry_run, conclusion="failure"))
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "序号重复"):
+                self.require()
+            self.runs.reverse()
+
+    def test_receipt_identifiers_must_be_positive_integers(self):
+        for obj, key in ((self.dry_run, "id"), (self.dry_run, "run_number"),
+                         (self.dry_run, "run_attempt"), (self.proof, "run_attempt")):
+            for value in (True, 0, -1, 1.0, "3", None):
+                with (self.subTest(field=key, value=value), patch.dict(obj, {key: value}),
+                      self.assertRaisesRegex(ValueError, "序号")):
+                    self.require()
+
+    def test_untrusted_verifier_error_is_not_echoed(self):
+        with (patch.object(sys, "argv", ["candidate", "next-tag"]),
+              patch.object(candidate, "live_tag", side_effect=ValueError("private-marker")),
+              redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(candidate.main(), 1)
+        self.assertNotIn("private-marker", errors.getvalue())
 
     def test_missing_or_different_source_builder_or_workflow_cannot_supply_receipt(self):
         self.runs.clear()
@@ -161,10 +199,14 @@ class AbandonedTagTests(unittest.TestCase):
                 with self.subTest(entry=entry), self.assertRaises(ValueError):
                     path.write_text(json.dumps({"schema": 1, "abandoned": [entry]}))
                     candidate.abandoned_tags(path)
-            for document in ({"schema": 2, "abandoned": []}, {"schema": 1}, []):
+            for document in ({"schema": 2, "abandoned": []}, {"schema": 1}, [],
+                             {"schema": True, "abandoned": [good]}, {"schema": 1.0, "abandoned": [good]}):
                 with self.subTest(document=document), self.assertRaises(ValueError):
                     path.write_text(json.dumps(document))
                     candidate.abandoned_tags(path)
+            path.write_text('{"schema":2,"schema":1,"abandoned":[]}')
+            with self.assertRaises(ValueError):
+                candidate.abandoned_tags(path)
             path.write_text(json.dumps({"schema": 1, "abandoned": [good, good]}))
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 candidate.abandoned_tags(path)
