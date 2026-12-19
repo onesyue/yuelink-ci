@@ -14,9 +14,10 @@ A missing root, an empty walk, an unreadable file, or a symlink fails closed.
 
 from __future__ import annotations
 
+import json
 import runpy
 import sys
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -138,13 +139,31 @@ def evaluate(result: ScanResult, *, min_files: int = MIN_FILES) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv if argv is None else argv)
-    if len(args) > 2:
-        print("usage: check_bot_handle.py [root]", file=sys.stderr)
+    args = (sys.argv if argv is None else argv)[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    if len(args) > 1:
+        usage = "usage: check_bot_handle.py [root]"
+        if as_json:
+            print(json.dumps({"ok": False, "issues": [usage]}, sort_keys=True))
+        else:
+            print(usage, file=sys.stderr)
         return 2
-    root = Path(args[1]) if len(args) == 2 else ROOT
+    root = Path(args[0]) if args else ROOT
     result = scan(root)
     problems = evaluate(result)
+    if as_json:
+        hits = sorted(result.hits, key=lambda hit: (hit.path, hit.label))
+        print(json.dumps({
+            "ok": not problems,
+            "scanned": result.count,
+            "min_files": MIN_FILES,
+            "hits": [asdict(hit) for hit in hits],
+            "errors": sorted(result.errors),
+            "issues": sorted(problems),
+        }, sort_keys=True))
+        return int(bool(problems))
     if problems:
         print("\n".join(problems), file=sys.stderr)
         return 1
