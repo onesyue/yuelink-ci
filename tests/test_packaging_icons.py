@@ -60,6 +60,23 @@ def make_bmp(width: int, height: int) -> bytes:
 
 
 class BuilderPackagingSurfaceTests(unittest.TestCase):
+    def test_builder_summary_groups_failures_without_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            args = [sys.executable, str(ROOT / "scripts/check_packaging_icons.py"),
+                    "--builder-root", tmp, "--summary-json"]
+            result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(tmp, result.stdout)
+            self.assertEqual(json.loads(result.stdout)["counts"]["BUILDER-SURFACE-MISSING"], 3)
+            self._copy_builder_fixture(fixture)
+            (fixture / "scripts/stable_preflight.py").write_bytes(b"\xff")
+            result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(json.loads(result.stdout)["counts"]["BUILDER-SURFACE-ENCODING"], 1)
+
     def test_live_builder_surfaces_are_clean_and_wired(self) -> None:
         audit = gate.audit_builder_surfaces(ROOT)
         self.assertEqual(audit.problems, ())
@@ -187,6 +204,70 @@ class BuilderPackagingSurfaceTests(unittest.TestCase):
 
 
 class SourcePackagingManifestGateTests(unittest.TestCase):
+    def test_staging_never_overwrites_an_earlier_sample(self) -> None:
+        for suffix, data in [(".png", make_png(32, 32)), (".ico", make_ico_with_png_frames((32,)))]:
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                entries = []
+                for folder in ("a", "b"):
+                    rel = f"ios/{folder}/icons/x{suffix}"
+                    (root / rel).parent.mkdir(parents=True)
+                    (root / rel).write_bytes(data)
+                    entries.append({"path": rel, "variant": "full"})
+                with self.assertRaisesRegex(gate.PackagingIconError, "COMPARE-ARTIFACTS-COLLISION"):
+                    gate.stage_compare_artifacts(root, {"targets": entries}, root / "stage")
+
+    def test_manifest_schema_and_catalog_malformed_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / gate.BRAND_MANIFEST_REL
+            path.parent.mkdir()
+            target = {"path": "icon.png", "variant": "full", "sha256": "a" * 64}
+            for schema in (True, 1.0):
+                path.write_text(json.dumps({"repo": "yuelink", "schema": schema, "targets": [target]}))
+                with self.assertRaisesRegex(gate.PackagingIconError, "BRAND-MANIFEST-INVALID"):
+                    gate.load_brand_manifest(root)
+            catalog = root / "Contents.json"
+            for raw in (b"[]", b"{", b"\xff", b'{"images":[null,{"filename":"a.png"}]}',
+                        b'{"images":[{"filename":false},{"filename":"a.png"}]}',
+                        b'{"images":[],"images":[{"filename":"a.png"}]}'):
+                catalog.write_bytes(raw)
+                with self.assertRaisesRegex(gate.PackagingIconError, "PACKAGING-CATALOG-INVALID"):
+                    gate._parse_appiconset_catalog(catalog, "icons")
+            catalog.write_text('{"images":[{},{"filename":"a.png"}]}')
+            self.assertEqual(gate._parse_appiconset_catalog(catalog, "icons"), {"icons/a.png"})
+
+    def test_ico_frame_must_start_after_directory_and_have_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {"targets": [{"path": "test.ico", "variant": "full"}]}
+            for length, offset in ((0, 38), (1, 37)):
+                blob = bytearray(make_ico_with_png_frames((32, 32)))
+                struct.pack_into("<II", blob, 14, length, offset)
+                (root / "test.ico").write_bytes(blob)
+                with self.assertRaisesRegex(gate.PackagingIconError, "out of bounds"):
+                    gate.stage_compare_artifacts(root, manifest, root / "stage")
+
+    def test_source_summary_retains_compare_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            manifest = self._build_source_fixture(src)
+            args = [sys.executable, str(ROOT / "scripts/check_packaging_icons.py"),
+                    "--source-root", tmp, "--require-all-targets", "--summary-json"]
+            result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["check"], "packaging_icons")
+            self.assertEqual(summary["exit_code"], 0)
+            self.assertEqual(summary["counts"]["manifest_targets"], len(manifest["targets"]))
+            self.assertGreater(summary["counts"]["compare_samples"], 0)
+            (src / gate.BRAND_CHECKER_REL).write_text("raise SystemExit('private-detail')\n")
+            result = subprocess.run(args, capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn("private-detail", result.stdout)
+            self.assertEqual(json.loads(result.stdout)["counts"]["BRAND-ARTIFACT-MISMATCH"], 1)
+
     def _build_source_fixture(self, root: Path) -> dict:
         iconset = root / "macos/Runner/Assets.xcassets/AppIcon.appiconset"
         iconset.mkdir(parents=True)

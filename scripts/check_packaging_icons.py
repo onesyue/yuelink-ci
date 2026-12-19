@@ -26,11 +26,11 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -494,8 +494,11 @@ def audit_builder_surfaces(
     if problems:
         return BuilderAudit((), (), 0, tuple(problems))
 
-    matrix_text = matrix_path.read_text(encoding="utf-8")
-    preflight_text = preflight_path.read_text(encoding="utf-8")
+    try:
+        matrix_text = matrix_path.read_text(encoding="utf-8")
+        preflight_text = preflight_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return BuilderAudit((), (), 0, ("BUILDER-SURFACE-ENCODING: 构建配置不是有效的 UTF-8 文本",))
 
     for match in FAIL_OPEN_ICON_RE.finditer(matrix_text):
         snippet = " ".join(match.group(0).split())
@@ -592,16 +595,29 @@ def audit_builder_surfaces(
     )
 
 
+def _read_json_object(path: Path, category: str) -> dict:
+    def unique_object(pairs: list[tuple[str, object]]) -> dict:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("重复字段")
+        return obj
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise PackagingIconError(f"{category}: 无法读取有效的 JSON 对象") from exc
+    if not isinstance(data, dict):
+        raise PackagingIconError(f"{category}: 顶层必须是 JSON 对象")
+    return data
+
+
 def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
     manifest_path = source_root / BRAND_MANIFEST_REL
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise PackagingIconError(f"BRAND-MANIFEST-MISSING: missing brand manifest: {BRAND_MANIFEST_REL}")
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise PackagingIconError(f"BRAND-MANIFEST-INVALID: {BRAND_MANIFEST_REL}: {exc}") from exc
+    manifest = _read_json_object(manifest_path, "BRAND-MANIFEST-INVALID")
     if (
-        not isinstance(manifest, dict)
+        type(manifest.get("schema")) is not int
         or manifest.get("schema") != 1
         or manifest.get("repo") != "yuelink"
         or not isinstance(manifest.get("targets"), list)
@@ -694,15 +710,20 @@ def _parse_linux_script_icons(script_path: Path) -> set[str]:
 
 
 def _parse_appiconset_catalog(contents_path: Path, prefix: str) -> set[str]:
-    data = json.loads(contents_path.read_text(encoding="utf-8"))
+    data = _read_json_object(contents_path, "PACKAGING-CATALOG-INVALID")
     images = data.get("images")
     if not isinstance(images, list) or not images:
         raise PackagingIconError(f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json has no images")
     found: set[str] = set()
     for item in images:
-        filename = item.get("filename") if isinstance(item, dict) else None
-        if isinstance(filename, str) and filename.strip():
-            found.add(_normalize_rel(f"{prefix}/{filename}"))
+        if not isinstance(item, dict):
+            raise PackagingIconError("PACKAGING-CATALOG-INVALID: 图标条目必须是对象")
+        if "filename" not in item:
+            continue  # An unassigned catalog slot has no filename.
+        filename = item["filename"]
+        if not isinstance(filename, str) or not filename.strip():
+            raise PackagingIconError("PACKAGING-CATALOG-INVALID: 图标文件名无效")
+        found.add(_normalize_rel(f"{prefix}/{filename}"))
     if not found:
         raise PackagingIconError(f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json lists no filenames")
     return found
@@ -829,6 +850,19 @@ def stage_compare_artifacts(
     selected = None if paths is None else set(paths)
     stage_dir.mkdir(parents=True, exist_ok=True)
     staged: list[str] = []
+    names: set[str] = set()
+
+    def stage(name: str, payload: bytes) -> None:
+        validate_compare_artifact_filename(name)
+        if name.casefold() in names:
+            raise PackagingIconError("COMPARE-ARTIFACTS-COLLISION: 比较样本文件名重复")
+        try:
+            with (stage_dir / name).open("xb") as sample:
+                sample.write(payload)
+        except FileExistsError as exc:
+            raise PackagingIconError("COMPARE-ARTIFACTS-COLLISION: 比较样本已存在") from exc
+        names.add(name.casefold())
+        staged.append(name)
 
     for entry in manifest["targets"]:
         rel_path = _normalize_rel(entry["path"])
@@ -855,9 +889,7 @@ def stage_compare_artifacts(
                 continue
             platform = _platform_for_target(rel_path)
             out_name = f"{platform}__{variant}__{stem_token}.png"
-            validate_compare_artifact_filename(out_name)
-            shutil.copyfile(candidate, stage_dir / out_name)
-            staged.append(out_name)
+            stage(out_name, raw_bytes)
         elif suffix == ".ico":
             blob = candidate.read_bytes()
             if len(blob) < 6:
@@ -869,7 +901,7 @@ def stage_compare_artifacts(
                 w, h, _, _, _, _, length, offset = struct.unpack_from(
                     "<BBBBHHII", blob, 6 + idx * 16
                 )
-                if offset + length > len(blob):
+                if not length or offset < 6 + count * 16 or offset + length > len(blob):
                     raise PackagingIconError(
                         f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} out of bounds"
                     )
@@ -880,9 +912,7 @@ def stage_compare_artifacts(
                     b"\x89PNG\r\n\x1a\n"
                 ):
                     out_name = f"windows__{variant}__{stem_token}_{dim_w}_{idx}.png"
-                    validate_compare_artifact_filename(out_name)
-                    (stage_dir / out_name).write_bytes(frame)
-                    staged.append(out_name)
+                    stage(out_name, frame)
 
     if not staged:
         raise PackagingIconError(
@@ -944,38 +974,54 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Require every target listed in brand-assets.manifest.json to exist on disk",
     )
+    parser.add_argument("--summary-json", action="store_true",
+                        help="离线输出分类计数，指定源码目录时仍运行本地品牌校验器")
     args = parser.parse_args(argv)
-
-    audit = audit_builder_surfaces(args.builder_root.resolve())
-    if audit.problems:
-        print("\n".join(audit.problems), file=sys.stderr)
-        return 1
-
-    if args.source_root is not None:
-        source_root = args.source_root.resolve()
-        try:
+    counts: Counter[str] = Counter()
+    message = ""
+    try:
+        builder = args.builder_root.resolve()
+        audit = audit_builder_surfaces(builder)
+        problems = audit.problems
+        counts.update(builder_files=audit.scanned_files, packaging_paths=len(audit.packaging_paths),
+                      compare_wiring=len(audit.compare_filenames))
+        if not problems and args.source_root is not None:
+            source_root = args.source_root.resolve()
             report, manifest = verify_packaging_inputs(
                 source_root,
-                builder_root=args.builder_root.resolve(),
+                builder_root=builder,
                 require_all_manifest_targets=args.require_all_targets,
             )
+            counts.update(inputs=len(report.checked_paths), manifest_targets=report.manifest_targets)
             staged = run_compare_artifacts(source_root, manifest)
-        except PackagingIconError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        print(
-            f"packaging-icons gate: builder={audit.scanned_files} files, "
-            f"inputs={len(report.checked_paths)}, manifest_targets={report.manifest_targets}, "
-            f"compare_samples={len(staged)}"
-        )
-        return 0
+            counts["compare_samples"] = len(staged)
+            message = (
+                f"packaging-icons gate: builder={audit.scanned_files} files, "
+                f"inputs={len(report.checked_paths)}, manifest_targets={report.manifest_targets}, "
+                f"compare_samples={len(staged)}"
+            )
+        elif not problems:
+            message = (
+                f"packaging-icons builder gate: scanned {audit.scanned_files} files, "
+                f"packaging_paths={len(audit.packaging_paths)}, "
+                f"compare_wiring={len(audit.compare_filenames)}"
+            )
+    except PackagingIconError as exc:
+        problems = (str(exc),)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        problems = ("PACKAGING-INPUT-INVALID: 无法读取或验证图标检查输入",)
 
-    print(
-        f"packaging-icons builder gate: scanned {audit.scanned_files} files, "
-        f"packaging_paths={len(audit.packaging_paths)}, "
-        f"compare_wiring={len(audit.compare_filenames)}"
-    )
-    return 0
+    code = int(bool(problems))
+    if args.summary_json:
+        # Each problem starts with a gate-owned code. Never split the detail
+        # into lines: checker output and paths can contain arbitrary text.
+        counts.update(problem.partition(":")[0] for problem in problems)
+        print(json.dumps({"check": "packaging_icons", "counts": counts, "exit_code": code}, sort_keys=True))
+    elif problems:
+        print("\n".join(problems), file=sys.stderr)
+    else:
+        print(message)
+    return code
 
 
 if __name__ == "__main__":

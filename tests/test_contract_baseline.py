@@ -89,6 +89,48 @@ class ContractBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "candidate itself"):
             BASELINE.validate_baseline(self.root, self.baseline)
 
+    def test_baseline_and_checkout_must_be_exact(self):
+        self.candidate()
+        child = self.root / "not-a-checkout"
+        child.mkdir()
+        with self.assertRaises(ValueError):
+            BASELINE.validate_baseline(child, self.baseline)
+        with patch.object(subprocess, "check_output") as git:
+            for invalid in ("", "HEAD", "a" * 39, "A" * 40, "a" * 40 + "\n"):
+                with self.assertRaises(ValueError):
+                    BASELINE.validate_baseline(self.root, invalid)
+            git.assert_not_called()
+
+    def test_summary_checks_signature_and_source_without_disclosing_inputs(self):
+        args = [sys.executable, str(ROOT / "scripts/contract-baseline.py")]
+        summary = [*args, "--summary-json"]
+        valid = subprocess.run(summary, capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertEqual(json.loads(valid.stdout), {
+            "check": "contract_baseline", "exit_code": 0, "counts": {"manifest_verified": 1},
+        })
+        rejected = subprocess.run([*summary, "--source", str(self.root)], capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertEqual(rejected.stderr, "")
+        self.assertEqual(json.loads(rejected.stdout)["counts"], {"manifest_verified": 1, "source_rejected": 1})
+        plain = subprocess.run([*args, "--source", str(self.root)], capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(plain.returncode, 1)
+        self.assertEqual(plain.stdout, "")
+        self.assertNotIn("Traceback", plain.stderr)
+
+        path = self.root / "private.json"
+        manifest = json.loads((ROOT / "tests/fixtures/update-manifest-v1.json").read_text())
+        manifest["sourceCommit"] = self.baseline
+        for raw in (json.dumps(manifest).encode(), b"\xff", b'{"private":1,"private":2}'):
+            path.write_bytes(raw)
+            result = subprocess.run([*summary, "--manifest", str(path)], capture_output=True, text=True, check=False, timeout=15)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(json.loads(result.stdout)["counts"], {"manifest_rejected": 1})
+        forbidden = subprocess.run([*args, "--manifest", str(path)], capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(forbidden.returncode, 2)
+        self.assertEqual(forbidden.stdout, "")
+
     def test_different_commit_same_tree_fails(self):
         self.git("commit", "--allow-empty", "-qm", "same tree")
         with self.assertRaisesRegex(ValueError, "same tree"):

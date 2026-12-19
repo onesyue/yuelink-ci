@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import runpy
@@ -42,6 +43,7 @@ SKIP_PREFIXES = ("core/mihomo/", ".git/", "build/", ".dart_tool/")
 MIN_TEST_FILES = _LIMITS["MIN_TEST_FILES"]
 MIN_HASHED_FILES = _LIMITS["MIN_HASHED_FILES"]
 BASELINE_NAME = "tests/antifreeze_baseline.txt"
+BASELINE_PATHS = (BASELINE_NAME, "test/antifreeze_baseline.txt")
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -171,10 +173,7 @@ def scan(root: Path) -> set[str]:
 
 
 def baseline_path(root: Path) -> Path:
-    candidates = (
-        root / "tests/antifreeze_baseline.txt",
-        root / "test/antifreeze_baseline.txt",
-    )
+    candidates = [root / rel for rel in BASELINE_PATHS]
     for path in candidates:
         if path.is_file():
             return path
@@ -208,27 +207,28 @@ def ancestor_baseline(root: Path) -> set[str] | None:
     )
     if base.returncode != 0 or not base.stdout.strip():
         raise RuntimeError("cannot read merge-base with origin/master")
-    rel = baseline_path(root).relative_to(root).as_posix()
-    spec = f"{base.stdout.strip()}:{rel}"
-    exists = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "-e", spec],
+    # Resolve the ancestor's preferred path independently. A move between
+    # tests/ and test/ must not reset the shrink-only policy.
+    commit = base.stdout.strip()
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-tree", "--full-tree", "--name-only", "-z", commit, "--", *BASELINE_PATHS],
         check=False,
         capture_output=True,
-        text=True,
     )
-    if exists.returncode != 0:
-        detail = exists.stderr
-        introduced = (
-            "does not exist" in detail or "exists on disk, but not in" in detail
-        )
-        if introduced:
-            return None
-        raise RuntimeError(f"cannot read {spec}: {detail.strip()}")
+    if listed.returncode != 0:
+        raise RuntimeError("无法读取祖先基线目录")
+    if not listed.stdout:
+        return None
+    paths = listed.stdout.decode("utf-8").split("\0")
+    rel = next((path for path in BASELINE_PATHS if path in paths), None)
+    if rel is None:
+        raise RuntimeError("祖先基线路径无效")
+    spec = f"{commit}:{rel}"
     shown = subprocess.run(
-        ["git", "-C", str(root), "show", spec],
+        ["git", "-C", str(root), "cat-file", "blob", spec],
         check=False,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
     if shown.returncode != 0:
         raise RuntimeError(f"cannot show {spec}")
@@ -243,33 +243,36 @@ def compare(
     current: set[str],
     baseline: set[str],
     ancestor: set[str] | None,
+    *,
+    counts: dict[str, int] | None = None,
 ) -> list[str]:
     found: list[str] = []
     added = sorted(current - baseline)
     stale = sorted(baseline - current)
+    grown = sorted(baseline - ancestor) if ancestor is not None else []
+    if counts is not None:
+        counts.update(current=len(current), new=len(added), stale=len(stale), grown=len(grown))
     if added:
         found.append("new anti-freeze offender: " + "; ".join(added))
     if stale:
         found.append(
             "anti-freeze baseline still lists a removed offender: " + "; ".join(stale)
         )
-    if ancestor is not None and not baseline <= ancestor:
-        grown = sorted(baseline - ancestor)
+    if grown:
         found.append("anti-freeze baseline grew: " + "; ".join(grown))
     return found
 
 
-def issues(root: Path) -> list[str]:
+def issues(root: Path, *, counts: dict[str, int] | None = None) -> list[str]:
     try:
         current = scan(root)
         baseline = read_baseline(root)
-    except (FileNotFoundError, RuntimeError) as exc:
-        return [str(exc)]
-    try:
         ancestor = ancestor_baseline(root)
-    except RuntimeError as exc:
-        return [str(exc)]
-    return compare(current, baseline, ancestor)
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        if counts is not None:
+            counts["invalid_input"] = 1
+        return [str(exc) if isinstance(exc, RuntimeError) else "防冻结检查输入不可读或编码无效"]
+    return compare(current, baseline, ancestor, counts=counts)
 
 
 def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
@@ -278,7 +281,7 @@ def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
     git_timeout = _LIMITS["ANTIFREEZE_GIT_TIMEOUT_SECONDS"]
     master = subprocess.check_output(
         ["git", "-C", str(root), "rev-parse", "origin/master^{commit}"],
-        env=env, text=True, timeout=git_timeout,
+        env=env, text=True, timeout=git_timeout, stderr=subprocess.PIPE,
     ).strip()
     subprocess.run(
         ["git", "clone", "--quiet", "--shared", "--no-checkout", str(root), str(destination)],
@@ -294,11 +297,12 @@ def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
     )
     listed = subprocess.check_output(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-        env=env, timeout=git_timeout,
+        env=env, timeout=git_timeout, stderr=subprocess.PIPE,
     )
     paths = sorted(os.fsdecode(raw) for raw in set(listed.split(b"\0")) - {b""})
     original = subprocess.check_output(
         ["git", "-C", str(destination), "ls-files", "-z"], env=env, timeout=git_timeout,
+        stderr=subprocess.PIPE,
     )
     original_paths = {os.fsdecode(raw) for raw in original.split(b"\0") if raw}
     links: list[tuple[Path, str]] = []
@@ -351,29 +355,43 @@ def main() -> int:
         "--git-owned", action="store_true",
         help="scan tracked and non-ignored current files in a private Git snapshot",
     )
+    parser.add_argument("--summary-json", action="store_true", help="离线输出防冻结检查的分类计数")
     args = parser.parse_args()
-    root = args.root.resolve()
+    counts: dict[str, int] = {}
     if args.git_owned:
         # Git hook selectors must not redirect either repository. This only
         # changes the isolated CLI process, never the caller's environment.
         for name in list(os.environ):
             if name.startswith("GIT_"):
                 del os.environ[name]
-        try:
+    if args.summary_json:
+        os.environ.update(GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1")
+    try:
+        root = args.root.resolve()
+        if args.git_owned:
             with tempfile.TemporaryDirectory(prefix="antifreeze-source-") as directory:
                 snapshot = source_snapshot(root, Path(directory) / "source", dict(os.environ))
-                found = issues(snapshot)
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"anti-freeze source snapshot unavailable: {type(error).__name__}", file=sys.stderr)
-            return 2
-    else:
-        found = issues(root)
-    if found:
+                found = issues(snapshot, counts=counts)
+        else:
+            found = issues(root, counts=counts)
+        code = int(bool(found))
+    except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError) as error:
+        if args.git_owned:
+            counts["snapshot_error"] = 1
+            found = [f"anti-freeze source snapshot unavailable: {type(error).__name__}"]
+            code = 2
+        else:
+            counts["invalid_input"] = 1
+            found = ["防冻结检查路径无效"]
+            code = 1
+    if args.summary_json:
+        print(json.dumps({"check": "antifreeze", "counts": counts, "exit_code": code}, sort_keys=True))
+    elif found:
         for item in found:
             print(item, file=sys.stderr)
-        return 1
-    print("anti-freeze lint passed")
-    return 0
+    else:
+        print("anti-freeze lint passed")
+    return code
 
 
 if __name__ == "__main__":

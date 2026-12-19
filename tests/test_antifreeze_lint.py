@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -242,6 +243,54 @@ class AntifreezeCliTests(unittest.TestCase):
             result = self.invoke(cwd, "--root", str(target))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("anti-freeze baseline grew", result.stderr)
+
+    def test_summary_counts_offenders_and_rejects_relocated_growth(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory)
+            root = cwd / "fixture"
+            baseline = self.make_repository(root)
+            args = ("--root", str(root), "--summary-json")
+            self.assertEqual(lint.ancestor_baseline(root / "tests"), set())
+            clean = self.invoke(cwd, *args, "--git-owned")
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            self.assertEqual(json.loads(clean.stdout)["counts"]["current"], 0)
+            pin = "private.yml" + ":123"
+            second = "other.yml" + ":456"
+            (root / "tests/test_case_0.py").write_text(f"# {pin} {second}\n")
+            moved = root / "test/antifreeze_baseline.txt"
+            moved.parent.mkdir()
+            baseline.rename(moved)
+            moved.write_text(f"file-line tests/test_case_0.py {pin}\n")
+            result = self.invoke(cwd, *args)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(pin, result.stdout)
+            self.assertEqual(json.loads(result.stdout), {
+                "check": "antifreeze", "exit_code": 1,
+                "counts": {"current": 2, "new": 1, "stale": 0, "grown": 1},
+            })
+            moved.write_text(moved.read_text() + f"file-line tests/test_case_0.py {second}\n")
+            plain = self.invoke(cwd, "--root", str(root))
+            self.assertEqual(plain.returncode, 1)
+            self.assertIn("baseline grew", plain.stderr)
+
+    def test_invalid_encoding_and_missing_snapshot_are_classified(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory)
+            root = cwd / "fixture"
+            baseline = self.make_repository(root)
+            baseline.write_bytes(b"\xff")
+            plain = self.invoke(cwd, "--root", str(root))
+            self.assertEqual(plain.returncode, 1)
+            self.assertNotIn("Traceback", plain.stderr)
+            for target, options, code, category in (
+                (root, (), 1, "invalid_input"),
+                (cwd, ("--git-owned",), 2, "snapshot_error"),
+            ):
+                result = self.invoke(cwd, "--root", str(target), "--summary-json", *options)
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout)["counts"], {category: 1})
 
     def test_git_owned_projection_preserves_dirty_inputs_and_target_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
