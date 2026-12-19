@@ -10,6 +10,7 @@ key fails closed.
 
 from __future__ import annotations
 
+import json
 import re
 import runpy
 import sys
@@ -25,7 +26,7 @@ CALLED = {
     "publish": "publish.yml",
 }
 INSTALLER = re.compile(
-    r"onesyue/yuelink-ci/\.github/actions/setup-flutter@[0-9a-f]{40}"
+    r"onesyue/yuelink-ci/\.github/actions/setup-flutter@\S*"
 )
 _JOB_HEAD = re.compile(r"(?m)^(?=  [A-Za-z0-9_-]+:\s*$)")
 REQUIRED = (
@@ -96,6 +97,18 @@ _LOCAL_USES = re.compile(
 )
 
 
+def read_workflow(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"public build workflow is not UTF-8: {path}") from error
+    if not text.strip():
+        raise ValueError(f"public build workflow is empty: {path}")
+    if "\0" in text:
+        raise ValueError(f"public build workflow contains a null byte: {path}")
+    return text
+
+
 def composed_workflow(path: Path) -> str:
     """Caller text plus every local reusable workflow it reaches.
 
@@ -118,7 +131,7 @@ def composed_workflow(path: Path) -> str:
         seen.add(resolved)
         if not item.is_file():
             raise FileNotFoundError(f"reusable workflow is missing: {item}")
-        text = item.read_text(encoding="utf-8")
+        text = read_workflow(item)
         parts.append(text)
         for name in _LOCAL_USES.findall(text):
             add(repo / ".github" / "workflows" / name)
@@ -130,8 +143,9 @@ def composed_workflow(path: Path) -> str:
         matrix = repo / "scripts" / "dial_platform_matrix.yml"
         if not matrix.is_file():
             raise FileNotFoundError(f"dial platform matrix is missing: {matrix}")
-        parts.append(matrix.read_text(encoding="utf-8"))
+        parts.append(read_workflow(matrix))
     return "\n".join(parts)
+
 
 def expected_secret_mappings(job: str) -> list[str]:
     if job == "plan":
@@ -189,7 +203,7 @@ def issues(text: str) -> list[str]:
                 f"private checkout near line {index + 1} has no SRC_DEPLOY_KEY"
             )
     installers = set(INSTALLER.findall(text))
-    if len(installers) != 1:
+    if len(installers) != 1 or not all(re.search(r"@[0-9a-f]{40}$", item) for item in installers):
         found.append(
             f"expected one setup-flutter installer, found {sorted(installers)}"
         )
@@ -202,8 +216,9 @@ def issues(text: str) -> list[str]:
             f"{sorted(envs)} must match setup-flutter {sorted(installers)}"
         )
     for name in ("FLUTTER_VERSION", "GO_VERSION"):
-        values = set(re.findall(rf"(?m)^\s*{name}:\s*'([0-9.]+)'\s*$", text))
-        if len(values) != 1:
+        pins = set(re.findall(rf"(?m)^[ \t]*{name}:[ \t]*(.*?)[ \t]*$", text))
+        values = {pin[1:-1] for pin in pins if re.fullmatch(r"'[0-9]+(?:\.[0-9]+)+'", pin)}
+        if len(values) != 1 or len(pins) != 1:
             found.append(f"{name} must be one pinned value, found {sorted(values)}")
     if "validate" not in build_job_needs(text):
         found.append("build job must need validate")
@@ -239,25 +254,37 @@ def issues(text: str) -> list[str]:
     return found
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 2:
-        print("usage: check_public_build.py <build.yml>", file=sys.stderr)
-        return 2
-    path = Path(argv[1])
+def workflow_issues(path: Path) -> list[str]:
     if not path.is_file():
-        print(f"::error::missing public workflow {path}", file=sys.stderr)
-        return 1
+        return [f"missing public workflow {path}"]
     missing = [name for name in CALLED.values() if not (path.parent / name).is_file()]
     if missing:
-        for name in missing:
-            print(f"::error::missing reusable workflow {name}", file=sys.stderr)
-        return 1
+        return [f"missing reusable workflow {name}" for name in missing]
+    return issues(composed_workflow(path))
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    as_json = "--json" in args
+    if as_json:
+        args.remove("--json")
+    if len(args) != 1:
+        usage = "usage: check_public_build.py <build.yml>"
+        if as_json:
+            print(json.dumps({"ok": False, "issues": [usage]}, sort_keys=True))
+        else:
+            print(usage, file=sys.stderr)
+        return 2
+    path = Path(args[0])
     try:
-        text = composed_workflow(path)
-    except FileNotFoundError as exc:
-        print(f"::error::{exc}", file=sys.stderr)
-        return 1
-    found = issues(text)
+        found = workflow_issues(path)
+    except (OSError, ValueError) as exc:
+        found = [str(exc)]
+    if as_json:
+        print(json.dumps({
+            "ok": not found, "workflow": str(path), "issues": sorted(found),
+        }, sort_keys=True))
+        return int(bool(found))
     if found:
         for item in found:
             print(f"::error::{item}", file=sys.stderr)

@@ -10,6 +10,8 @@ restore-key from build-matrix.yml at the same commit, then evaluates those
 expressions for the current runner. An expression it does not understand is
 an error, never a guess, so a drifted build workflow fails the warm-up loudly
 instead of silently warming a key the build never reads.
+
+Use --json with any command to print its result without writing GITHUB_OUTPUT.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_MATRIX = ROOT / ".github/workflows/build-matrix.yml"
@@ -39,10 +42,17 @@ PLATFORM_CACHES = {"gradle": ("android", "Restore Gradle dependency caches"),
 IDENTITY_STEP = "Record Go core cache identity"
 SOURCE_TITLE = re.compile(r"Source attestation ([0-9a-f]{40})")
 EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+VERSION = r"[0-9]+(?:\.[0-9]+)+"
 
 
 class PlanError(RuntimeError):
     pass
+
+
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        print(json.dumps({"ok": False, "issues": [message]}, sort_keys=True))
+        self.exit(2)
 
 
 def steps(text: str) -> list[tuple[str, str]]:
@@ -115,10 +125,10 @@ def condition(expr: str | None, ctx: dict[str, str]) -> bool:
 
 
 def env_pin(text: str, name: str) -> str:
-    values = set(re.findall(rf"(?m)^\s*{name}:\s*'([^']+)'\s*$", text))
-    if len(values) != 1:
+    values = set(re.findall(rf"(?m)^[ \t]*{name}:[ \t]*(.*?)[ \t]*$", text))
+    if len(values) != 1 or not re.fullmatch(f"'{VERSION}'", next(iter(values))):
         raise PlanError(f"{name} must have exactly one pinned value, found {sorted(values)}")
-    return values.pop()
+    return values.pop()[1:-1]
 
 
 def one_value(pattern: str, text: str, what: str) -> str:
@@ -132,16 +142,39 @@ def toolchain(text: str) -> dict[str, str]:
     return {
         "go_version": env_pin(text, "GO_VERSION"),
         "flutter_version": env_pin(text, "FLUTTER_VERSION"),
-        "ndk": one_value(r'sdkmanager "ndk;([0-9.]+)"', text, "android ndk"),
-        "xcode": one_value(r"test \"\$version\" = 'Xcode ([0-9.]+)'", text, "xcode"),
+        "ndk": one_value(rf'sdkmanager "ndk;({VERSION})"', text, "android ndk"),
+        "xcode": one_value(rf"test \"\$version\" = 'Xcode ({VERSION})'", text, "xcode"),
     }
 
 
 def platform_matrix(plan_text: str) -> list[dict[str, str]]:
-    literal = one_value(r"(?m)^\s*ALL='(\[.*\])'\s*$", plan_text, "plan ALL matrix")
-    rows = json.loads(literal)
-    if not rows or any(set(row) != {"platform", "os"} for row in rows):
-        raise PlanError("plan matrix rows must be exactly {platform, os}")
+    literal = one_value(r"(?m)^[ \t]*ALL='(.*)'[ \t]*$", plan_text, "plan ALL matrix")
+    try:
+        rows = json.loads(literal)
+    except (ValueError, RecursionError) as exc:
+        raise PlanError("plan ALL matrix is not valid JSON") from exc
+    if not isinstance(rows, list) or not rows:
+        raise PlanError("plan ALL matrix must be a non-empty array")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"platform", "os"}:
+            raise PlanError("plan matrix rows must be exactly {platform, os}")
+        for name in ("platform", "os"):
+            value = row[name]
+            if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value):
+                raise PlanError(f"invalid plan matrix {name}")
+        if row["platform"] in seen:
+            raise PlanError(f"duplicate plan platform {row['platform']!r}")
+        seen.add(row["platform"])
+    return rows
+
+
+def selected_matrix(platform: str | None) -> list[dict[str, str]]:
+    rows = platform_matrix(PLAN.read_text(encoding="utf-8"))
+    if platform is not None:
+        rows = [row for row in rows if row["platform"] == platform]
+        if len(rows) != 1:
+            raise PlanError(f"expected one release runner for {platform!r}, found {len(rows)}")
     return rows
 
 
@@ -171,7 +204,10 @@ def identity_script(text: str, step_name: str = IDENTITY_STEP) -> str:
             lines.append("")
         else:
             break
-    return "\n".join(lines).strip() + "\n"
+    script = "\n".join(lines).strip()
+    if not script:
+        raise PlanError(f"{step_name} has an empty run block")
+    return script + "\n"
 
 
 def recorded_identity(environ: dict[str, str]) -> dict[str, str]:
@@ -185,6 +221,9 @@ def recorded_identity(environ: dict[str, str]) -> dict[str, str]:
 
 
 def cache_plan(text: str, ctx: dict[str, str], workspace: Path) -> dict[str, dict[str, str]]:
+    for name in ("matrix.platform", "runner.os"):
+        if not ctx.get(name, "").strip():
+            raise PlanError(f"missing cache context: {name}")
     plan = {}
     all_steps = steps(text)
     caches = dict(CACHES)
@@ -196,15 +235,20 @@ def cache_plan(text: str, ctx: dict[str, str], workspace: Path) -> dict[str, dic
         if len(chosen) != 1:
             raise PlanError(f"{prefix!r}: expected one step for {ctx['runner.os']}, found {len(chosen)}")
         block = chosen[0]
-        if not re.search(r"uses: actions/cache(/restore)?@[0-9a-f]{40}", block):
+        if not re.search(r"(?m)^ +uses: actions/cache(/restore)?@[0-9a-f]{40}(?=\s|$)", block):
             raise PlanError(f"{prefix!r} is not an actions/cache step")
         entry = {}
         for name in ("path", "key", "restore-keys"):
             value = field(block, name)
             if value is not None:
                 entry[name] = evaluate(value, ctx, workspace)
-        if not entry.get("path") or not entry.get("key"):
+        if any(not entry.get(name, "").strip() for name in ("path", "key")):
             raise PlanError(f"{prefix!r} lost its path or key")
+        if "\n" in entry["key"] or any(
+            not value.strip() or value in ("''", '""', "~", "null") or value.startswith("#")
+            for value in entry.values()
+        ):
+            raise PlanError(f"{prefix!r} has an invalid cache field")
         if "${{" in "".join(entry.values()):
             raise PlanError(f"{prefix!r} still has an unevaluated expression")
         plan[logical] = entry
@@ -225,7 +269,10 @@ def write_outputs(values: dict[str, str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    as_json = "--json" in argv
+    parser_type = JsonArgumentParser if as_json else argparse.ArgumentParser
+    parser = parser_type(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("plan", help="source sha, platform matrix and toolchain pins")
     p.add_argument("--title", default="")
@@ -237,26 +284,46 @@ def main(argv: list[str] | None = None) -> int:
                         "Record Linux media identity", "Build source-locked Linux native media"))
     k = sub.add_parser("keys", help="evaluate build-matrix cache paths/keys for this runner")
     k.add_argument("--platform", required=True)
-    k.add_argument("--workspace", type=Path, default=Path.cwd())
-    args = parser.parse_args(argv)
-    text = BUILD_MATRIX.read_text(encoding="utf-8")
+    k.add_argument("--workspace", default=".")
+    args = parser.parse_args([arg for arg in argv if arg != "--json"])
+
+    def report(**result: object) -> None:
+        print(json.dumps({"command": args.command, **result}, sort_keys=True))
+
     try:
+        text = BUILD_MATRIX.read_text(encoding="utf-8")
+        if not text.strip() or "\0" in text:
+            raise PlanError("build-matrix.yml is empty or malformed")
         if args.command == "plan":
-            rows = platform_matrix(PLAN.read_text(encoding="utf-8"))
-            if args.platform is not None:
-                rows = [row for row in rows if row["platform"] == args.platform]
-                if len(rows) != 1:
-                    raise PlanError(f"expected one release runner for {args.platform!r}, found {len(rows)}")
-            values = {"source_sha": source_sha(args.title, args.source_sha),
-                      "matrix": json.dumps(rows, separators=(",", ":"))}
-            values.update(toolchain(text))
-            write_outputs(values)
+            rows = selected_matrix(args.platform)
+            sha = source_sha(args.title, args.source_sha)
+            pins = toolchain(text)
+            if as_json:
+                report(ok=True, source_sha=sha, matrix=sorted(rows, key=lambda row: row["platform"]), **pins)
+            else:
+                write_outputs({"source_sha": sha, "matrix": json.dumps(rows, separators=(",", ":")), **pins})
             return 0
         if args.command in ("identity-script", "step-script"):
-            sys.stdout.write(identity_script(text, args.name if args.command == "step-script" else IDENTITY_STEP))
+            name = args.name if args.command == "step-script" else IDENTITY_STEP
+            script = identity_script(text, name)
+            if as_json:
+                report(ok=True, name=name, script=script)
+            else:
+                sys.stdout.write(script)
             return 0
-        workspace = args.workspace.resolve()
+        selected_matrix(args.platform)
+        if not args.workspace.strip():
+            raise PlanError("cache workspace is empty")
+        workspace = Path(args.workspace).resolve()
+        if not workspace.is_dir():
+            raise PlanError(f"cache workspace is not a directory: {workspace}")
         identity = recorded_identity(dict(os.environ))
+        for name in ("RUNNER_OS", "RUNNER_ARCH", "RUNNER_TEMP", "GITHUB_SHA"):
+            value = os.environ.get(name, "")
+            if not value.strip() or "\n" in value or "\r" in value:
+                raise PlanError(f"missing or malformed {name}")
+        if not re.fullmatch(r"[0-9a-f]{40}", os.environ["GITHUB_SHA"]):
+            raise PlanError("GITHUB_SHA must be 40 lowercase hex")
         ctx = {
             "matrix.platform": args.platform,
             "runner.os": os.environ["RUNNER_OS"],
@@ -270,14 +337,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.platform == "linux" and not re.fullmatch(r"[0-9a-f]{40}", ctx["env.LINUX_MEDIA_INPUTS_SHA"]):
             raise PlanError("run the canonical Linux media identity script first")
         plan = cache_plan(text, ctx, workspace)
+        if as_json:
+            report(ok=True, identity=identity, caches=plan)
+            return 0
         values = dict(identity)
         for logical, entry in plan.items():
             for name, value in entry.items():
                 values[f"{logical}_{name.replace('-', '_')}"] = value
         write_outputs(values)
         return 0
-    except PlanError as error:
-        print(f"::error::{error}", file=sys.stderr)
+    except (PlanError, OSError, UnicodeError) as error:
+        if as_json:
+            report(ok=False, issues=[str(error)])
+        else:
+            print(f"::error::{error}", file=sys.stderr)
         return 1
 
 
