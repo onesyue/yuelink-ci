@@ -69,6 +69,22 @@ class ReleaseClosureTests(unittest.TestCase):
                 self.assertEqual(closure.main(), 1)
             network.assert_not_called()
 
+    def test_one_bad_payload_fails_the_command(self):
+        body = self.body()
+        self.manifest["sha256SumsSha256"] = hashlib.sha256(body).hexdigest()
+        actual = dict(self.entries)
+        actual[next(iter(actual))] = "0" * 64
+        with (
+            mock.patch.object(closure.sys, "argv", ["verify", str(ROOT / "tests/fixtures/update-manifest-v1.json")]),
+            mock.patch.object(closure.manifest_verifier, "verify", return_value=self.manifest),
+            mock.patch.object(closure, "_read_url", return_value=body),
+            mock.patch.object(closure, "_sha256_of_url",
+                              side_effect=lambda url: (actual[url.rsplit("/", 1)[1]], 10)) as payload,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(closure.main(), 1)
+        self.assertEqual(payload.call_count, 19)
+
     def test_wrong_anchor_stops_before_any_payload_request(self):
         with (
             mock.patch.object(closure, "_read_url", return_value=self.body()),
@@ -93,10 +109,16 @@ class ReleaseClosureTests(unittest.TestCase):
             self.body({k: v for k, v in self.entries.items() if k != first}),
             self.body() + b"a" * 64 + b"  extra.zip\n",
             self.body().replace(first.encode(), b"../payload.zip"),
+            self.body().replace(b"\n", b"\x0b", 1),
+            self.body().replace(b"\n", "\u2028".encode(), 1),
         ]
         for body in mutations:
             with self.subTest(body=body[-100:]), self.assertRaises(ValueError):
                 closure._parse_sums(body, self.manifest)
+
+    def test_sums_accepts_crlf(self):
+        body = self.body().replace(b"\n", b"\r\n")
+        self.assertEqual(closure._parse_sums(body, self.manifest), self.entries)
 
     def test_sum_download_is_bounded(self):
         with mock.patch.object(

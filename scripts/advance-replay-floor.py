@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Override only for tests of the release hook; real runs edit this checkout.
 FIXTURES = Path(os.environ.get("REPLAY_FLOOR_FIXTURES_DIR") or ROOT / "tests/fixtures")
 FLOOR = FIXTURES / "update-manifest-v1.json"
-ARCHIVE_RE = re.compile(r"^update-manifest-v(\d+)\.(\d+)\.(\d+)\.json$")
+ARCHIVE_RE = re.compile(r"update-manifest-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json")
 
 _SPEC = importlib.util.spec_from_file_location(
     "verify_update_manifest_for_floor", ROOT / "scripts/verify-update-manifest.py"
@@ -41,7 +41,7 @@ _SPEC.loader.exec_module(verifier)
 def archived_versions(fixtures: Path = FIXTURES) -> list[tuple[int, int, int]]:
     out = []
     for path in fixtures.iterdir():
-        match = ARCHIVE_RE.match(path.name)
+        match = ARCHIVE_RE.fullmatch(path.name)
         if match:
             out.append(tuple(int(part) for part in match.groups()))
     return sorted(out)
@@ -73,6 +73,8 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
         )
     archive = fixtures / f"update-manifest-v{floor['version']}.json"
     writes: list[tuple[Path, bytes]] = []
+    if archive.is_symlink():
+        raise SystemExit(f"REFUSED: {archive.name} is a symbolic link")
     if archive.exists():
         if archive.read_bytes() != floor_raw:
             raise SystemExit(f"REFUSED: {archive.name} exists with different bytes")
@@ -89,19 +91,25 @@ def main(argv: list[str]) -> int:
         print("usage: advance-replay-floor.py MANIFEST [--check]", file=sys.stderr)
         return 2
     try:
+        # Updating a linked floor in place could silently rewrite its archive.
+        if FLOOR.is_symlink() or FLOOR.stat().st_nlink != 1:
+            raise SystemExit("REFUSED: replay floor must be an independent file")
         new_raw = Path(args[0]).read_bytes()
         floor_raw = FLOOR.read_bytes()
         writes = plan(new_raw, floor_raw=floor_raw, fixtures=FIXTURES)
+        for path, raw in writes:
+            print(f"{'would write' if check else 'write'} {path} ({len(raw)} bytes)")
+            if not check:
+                path.write_bytes(raw)
     except SystemExit as exc:
         print(exc, file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
         return 2
     if not writes:
         print("OK: replay floor already at this exact root (no change)")
         return 0
-    for path, raw in writes:
-        print(f"{'would write' if check else 'write'} {path} ({len(raw)} bytes)")
-        if not check:
-            path.write_bytes(raw)
     print("OK: commit these as 'Advance the signed updater replay floor to v<version>' and land with yt-push")
     return 0
 

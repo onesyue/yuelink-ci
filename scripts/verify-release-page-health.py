@@ -93,7 +93,7 @@ CHECK_KEYS = {
     "challengeNegative",
 }
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
-UTC_SECONDS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+UTC_SECONDS_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", re.ASCII)
 
 
 class ReleaseHealthError(ValueError):
@@ -269,7 +269,8 @@ def verify(
     now_unix: int | None = None,
 ) -> dict[str, Any]:
     try:
-        raw = envelope_path.read_bytes()
+        with envelope_path.open("rb") as stream:
+            raw = stream.read(MAX_ENVELOPE_BYTES + 1)
     except OSError as exc:
         raise ReleaseHealthError(f"cannot read health envelope: {exc}") from exc
     if not 1 <= len(raw) <= MAX_ENVELOPE_BYTES:

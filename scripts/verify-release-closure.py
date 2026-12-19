@@ -87,7 +87,9 @@ def _parse_sums(body: bytes, manifest: dict) -> dict[str, str]:
         for suffix in ("INSTALL-NOTICE.txt", "RELEASE.json")
     )
     entries: dict[str, str] = {}
-    for line in body.decode("utf-8").splitlines():
+    # str.splitlines() also treats Unicode separators and vertical tabs as LF.
+    for line in body.decode("utf-8").split("\n"):
+        line = line.removesuffix("\r")
         if not line.strip():
             continue
         match = re.fullmatch(r"([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)", line)
