@@ -1,9 +1,13 @@
 """Reviewed compatibility schema; generated consumers must match these bytes."""
 from __future__ import annotations
 
+import argparse
+import hashlib
 import json
 import re
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlsplit
 
 REPOSITORIES = {
@@ -42,7 +46,8 @@ def digest(value):
 
 
 def version(value):
-    require(isinstance(value, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value), 'version must be stable X.Y.Z')
+    require(isinstance(value, str) and re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', value),
+            'version must be stable X.Y.Z')
 
 
 def evidence(value, product=None):
@@ -155,3 +160,44 @@ def observe(policy, product, release_version, platform, *, core=None, now):
     if latest and timestamp(latest['reviewedAt']) <= now < timestamp(latest['expiresAt']):
         return 'supported'
     return 'transitional' if now < timestamp(found['releasedAt']) + timedelta(days=90) else 'upgrade_required'
+
+
+def main():
+    if not sys.argv[1:]:
+        return
+    parser = argparse.ArgumentParser(description='Check policy structure offline without verifying signatures.',
+                                     allow_abbrev=False)
+    parser.add_argument('--json', action='store_true', required=True, help='print a JSON diagnostic')
+    parser.add_argument('policy', type=Path, nargs='?',
+                        default=Path(__file__).resolve().parents[2] / 'policy/client-support-policy.json')
+    parser.add_argument('--published-at', help='UTC publication time for a standalone policy (defaults to now)')
+    parser.add_argument('--floor', help='also check the syntax of a stable X.Y.Z version floor')
+    args = parser.parse_args()
+    try:
+        if args.floor is not None:
+            version(args.floor)
+        raw = args.policy.read_bytes()
+        policy = json.loads(raw)
+        published = args.published_at
+        if isinstance(policy, dict) and 'compatibility' in policy:
+            published = policy.get('publishedAt')
+            policy = policy['compatibility']
+        else:
+            if published is None:
+                published = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            if isinstance(policy, dict) and 'policySourceSha256' not in policy:
+                policy['policySourceSha256'] = hashlib.sha256(raw).hexdigest()
+        validate(policy, published_at=published)
+    except (OSError, ValueError) as error:
+        print(canonical({'ok': False, 'error': str(error)}))
+        raise SystemExit(1) from error
+    releases = policy['releases']
+    print(canonical({'ok': True, 'policyRevision': policy['policyRevision'],
+                     'effectiveAt': policy['effectiveAt'], 'enforcement': policy['enforcement'],
+                     'releases': len(releases), 'products': sorted({r['product'] for r in releases}),
+                     'certifications': sum(len(r['certifications']) for r in releases),
+                     'floor': args.floor}))
+
+
+if __name__ == '__main__':
+    main()
