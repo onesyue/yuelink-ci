@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import dial_thresholds as dial
 
@@ -16,7 +17,8 @@ PROTOCOL = "vless-reality"
 
 
 class DialThresholdTests(unittest.TestCase):
-    def run_dial(self, candidate, *, base=None, reason=None, diagnostic=None, success_pass=True):
+    def run_dial(self, candidate, *, base=None, reason=None, diagnostic=None, success_pass=True,
+                 offline=False, omit=None, saved=False):
         if base is None:
             base = [100] * 100
         with tempfile.TemporaryDirectory() as tmp:
@@ -34,7 +36,23 @@ class DialThresholdTests(unittest.TestCase):
                 (directory / (role + ".json")).write_text(json.dumps(
                     {"proxies": {PROTOCOL: {"observations": observations}}}
                 ))
-            (directory / "native.json").write_text(json.dumps({"platform": "linux", "pass": reason is None, "rows": [row]}))
+            if omit:
+                del row[omit]
+            gate = {"platform": "linux", "pass": reason is None, "rows": [row]}
+            if offline:
+                (directory / "gate.json").write_text(json.dumps(gate))
+                if saved:
+                    with patch.dict(os.environ, GITHUB_STEP_SUMMARY=""):
+                        self.assertFalse(dial.judge(directory, 0))
+                before = {p: p.read_bytes() for p in directory.iterdir()}
+                result = subprocess.run(
+                    [sys.executable, dial.__file__, "--json", tmp],
+                    env={**os.environ, "GITHUB_STEP_SUMMARY": str(directory / "summary")},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual({p: p.read_bytes() for p in directory.iterdir()}, before)
+                return result, json.loads(result.stdout)
+            (directory / "native.json").write_text(json.dumps(gate))
             producer = ('import pathlib,sys; pathlib.Path("native.json").rename("gate.json"); '
                         'print(sys.argv[1], file=sys.stderr); sys.exit(int(sys.argv[2]))')
             result = subprocess.run(
@@ -43,6 +61,59 @@ class DialThresholdTests(unittest.TestCase):
                 env={**os.environ, "DIALGATE_OUT": tmp}, cwd=tmp, capture_output=True, text=True,
             )
             return result, json.loads((directory / "gate.json").read_text())
+
+    def test_json_explains_inclusive_limits_and_each_failed_check_without_writes(self):
+        result, summary = self.run_dial([200] * 99 + [None], reason=dial.NATIVE_LATENCY_REASON, offline=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = summary["rows"][0]
+        self.assertEqual(row["minimum_ok"], 99)
+        self.assertEqual(row["success_delta"], -1)
+        self.assertEqual(row["latency_limit_ms"], 200)
+        self.assertEqual(row["median_delta_ms"], 100)
+        self.assertEqual(row["reasons"], [])
+        result, summary = self.run_dial([201] * 94 + [None] * 6, success_pass=False,
+                                        reason="other refusal", offline=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertCountEqual(summary["rows"][0]["reasons"], [
+            "minimum_success_rate", "success_regression", "median_latency", "round_success", "native_refusal",
+        ])
+
+    def test_saved_threshold_failure_is_not_a_native_refusal(self):
+        result, summary = self.run_dial([201] * 100, offline=True, saved=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(summary["rows"][0]["reasons"], ["median_latency"])
+
+    def test_missing_or_invalid_thresholds_fail_closed(self):
+        valid = {"baseline_ok": 100, "candidate_ok": 100, "baseline_median_ms": 100, "candidate_median_ms": 100}
+        for field in valid:
+            row = valid.copy()
+            del row[field]
+            self.assertFalse(dial.within_thresholds(row))
+            self.assertIn(field, dial.explain_thresholds(row)["error"])
+        for value in (True, None, -1, float("inf"), float("nan"), "3"):
+            self.assertFalse(dial.within_thresholds({**valid, "baseline_median_ms": value}))
+        self.assertTrue(dial.within_thresholds({**valid, "baseline_ok": 0, "baseline_median_ms": None}))
+
+    def test_incomplete_rows_are_not_published_or_accepted_offline(self):
+        for field in ("baseline_ok", "candidate_samples", "rounds"):
+            result, gate = self.run_dial([100] * 100, omit=field)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("baseline_median_ms", gate["rows"][0])
+            result, summary = self.run_dial([100] * 100, omit=field, offline=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(field, summary["error"])
+
+    def test_corrupt_evidence_is_a_json_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for raw in (b"{", b"null", b'{"pass":false,"pass":true}', b"NaN", b"\xff", b"[" * 1500):
+                (Path(tmp) / "gate.json").write_bytes(raw)
+                result = subprocess.run(
+                    [sys.executable, dial.__file__, "--json"],
+                    env={**os.environ, "DIALGATE_OUT": tmp}, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)["status"], "invalid")
+                self.assertEqual(result.stderr, "")
 
     def test_median_of_all_successes_excludes_warmup_and_replaces_p95(self):
         result, gate = self.run_dial([99] * 50 + [101] * 40 + [999] * 10,

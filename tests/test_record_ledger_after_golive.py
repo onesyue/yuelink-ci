@@ -119,11 +119,11 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
                     "scripts/lib/client_support_policy.py", "scripts/constants.py"):
             shutil.copy2(ROOT / rel, self.ci / rel)
         (self.ci / "tests/fixtures").mkdir(parents=True)
-        for f in (ROOT / "tests/fixtures").glob("update-manifest-v1*.json"):
-            shutil.copy2(f, self.ci / "tests/fixtures" / f.name)
+        # The simulated checkout predates later releases and their archives.
         fx = self.ci / "tests/fixtures"
-        fx.joinpath("update-manifest-v1.json").write_bytes(
-            (ROOT / "tests/fixtures/update-manifest-v1.3.210.json").read_bytes())
+        floor = ROOT / "tests/fixtures/update-manifest-v1.3.210.json"
+        shutil.copy2(floor, fx / floor.name)
+        shutil.copy2(floor, fx / "update-manifest-v1.json")
         self.g(self.ci, "checkout", "-q", "-b", "master")
         self.g(self.ci, "add", "-A")
         self.g(self.ci, "commit", "-q", "-S", "-m", "ci base")

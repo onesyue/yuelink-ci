@@ -48,6 +48,19 @@ def exact_sha(value: str) -> str:
     return value
 
 
+def strict_json(raw: bytes):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate key")
+        return obj
+
+    def invalid_number(_):
+        raise ValueError("invalid number")
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid_number)
+
+
 def summarize(log: Path, source: Path, exit_code: int) -> dict:
     """Consume test_core JSON events; names/messages/paths never pass through."""
     suites: dict[int, str | None] = {}
@@ -75,13 +88,13 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
         ),
         0,
     )
-    for line in log.read_text(errors="replace").splitlines():
+    for line in log.read_bytes().splitlines():
         if not line.strip():
             continue
         try:
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
+                event = strict_json(line)
+            except (ValueError, RecursionError):
                 diagnostics["non_json_lines"] += 1
                 malformed = True
                 continue
@@ -109,9 +122,13 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                     raise ValueError("invalid auxiliary event")
                 diagnostics["started_process_events"] += 1
                 continue
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+                raise TypeError("invalid event")
             kind = event["type"]
             if kind == "suite":
                 suite = event["suite"]
+                if type(suite["id"]) is not int or suite["id"] in suites:
+                    raise ValueError("invalid suite")
                 path = Path(suite["path"])
                 relative = (
                     str(path.resolve().relative_to(source.resolve()))
@@ -129,13 +146,16 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 suites[suite["id"]] = relative if known else None
             elif kind == "testStart":
                 test = event["test"]
+                if (type(test["id"]) is not int or type(test["suiteID"]) is not int
+                        or not isinstance(test["name"], str)):
+                    raise ValueError("invalid test")
                 if test["id"] in tests:
                     diagnostics["duplicate_starts"] += 1
                     raise ValueError("duplicate test")
                 tests[test["id"]] = test
             elif kind == "testDone":
                 ident = event["testID"]
-                if ident not in tests:
+                if type(ident) is not int or ident not in tests:
                     diagnostics["completion_without_start"] += 1
                     raise ValueError("unknown completion")
                 test = tests[ident]
@@ -176,7 +196,7 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                     diagnostics["unsuccessful_done"] += 1
                     malformed = True
             # Other protocol events contain arbitrary diagnostics; discard them.
-        except (ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError):
             diagnostics["invalid_events"] += 1
             malformed = True
     diagnostics["missing_completions"] = len(set(tests) - completed)
@@ -265,11 +285,10 @@ def verify(args: argparse.Namespace) -> int:
             receipt["exit_code"] = capture(
                 ["flutter", "--version", "--machine"], source, raw / "sdk", env=env
             )
-            if (
-                receipt["exit_code"] != 0
-                or json.loads((raw / "sdk").read_text()).get("frameworkVersion")
-                != "3.47.8"
-            ):
+            if receipt["exit_code"] != 0:
+                raise ValueError("sdk")
+            sdk = strict_json((raw / "sdk").read_bytes())
+            if not isinstance(sdk, dict) or sdk.get("frameworkVersion") != "3.47.8":
                 raise ValueError("sdk")
             receipt["stage"] = "dependencies"
             receipt["exit_code"] = capture(
@@ -309,7 +328,7 @@ def verify(args: argparse.Namespace) -> int:
         receipt["outcome"] = "timeout"
     except KeyboardInterrupt:
         receipt["outcome"] = "cancelled"
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         receipt["outcome"] = "verification_failed"
     finally:
         output.write_text(json.dumps(receipt, indent=2) + "\n")
@@ -318,12 +337,27 @@ def verify(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkout", type=Path, required=True)
-    parser.add_argument("--expected-source", required=True)
-    parser.add_argument("--expected-builder", required=True)
-    parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--json", type=Path, metavar="LOG",
+                        help="summarize an existing Flutter machine log offline without writing a receipt")
+    parser.add_argument("--exit-code", type=int, help="recorded test exit code for --json (default 0)")
+    parser.add_argument("--checkout", type=Path)
+    parser.add_argument("--expected-source")
+    parser.add_argument("--expected-builder")
+    parser.add_argument("--receipt", type=Path)
+    args = parser.parse_args()
+    if args.json is not None:
+        if any(value is not None for value in (args.expected_source, args.expected_builder, args.receipt)):
+            parser.error("--json cannot be combined with live verification options")
+        try:
+            summary = summarize(args.json, args.checkout or Path.cwd(), args.exit_code or 0)
+        except OSError:
+            summary = {"status": "failed", "outcome": "log_unavailable"}
+        print(json.dumps(summary, sort_keys=True))
+        return int(summary["status"] != "passed")
+    if args.exit_code is not None or None in (args.checkout, args.expected_source, args.expected_builder, args.receipt):
+        parser.error("live verification requires --checkout, --expected-source, --expected-builder and --receipt")
     try:
-        return verify(parser.parse_args())
+        return verify(args)
     except (OSError, ValueError):
         return 1  # Never emit exception text, paths, configuration or environment.
 

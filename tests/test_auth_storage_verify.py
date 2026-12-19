@@ -7,22 +7,22 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "auth_verify", ROOT / "scripts/auth-storage-verify.py"
-)
+SCRIPT = ROOT / "scripts/auth-storage-verify.py"
+SPEC = importlib.util.spec_from_file_location("auth_verify", SCRIPT)
 assert SPEC and SPEC.loader
 verify = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verify)
 SECRET = "fixture-token-12345678-1234-1234-1234-123456789abc https://fixture.invalid"
 
 
-def events() -> list[dict]:
+def events() -> list:
     result = [{"type": "suite", "suite": {"id": 0, "path": verify.TEST_PATHS[0]}}]
     for ident, name in enumerate(verify.REQUIRED_CASES):
         result += [
@@ -39,12 +39,58 @@ def events() -> list[dict]:
 
 
 class AuthStorageTests(unittest.TestCase):
-    def summary(self, data: list[dict], code: int = 0) -> dict:
+    def summary(self, data: list, code: int = 0) -> dict:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "machine"
             log.write_text("".join(json.dumps(event) + "\n" for event in data))
             return verify.summarize(log, root, code)
+
+    def test_json_reads_only_machine_log_and_never_emits_raw_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "machine"
+            data = events()
+            data.insert(0, {"type": "print", "message": SECRET})
+            log.write_text("".join(json.dumps(event) + "\n" for event in data))
+            for code, status in ((0, "passed"), (9, "failed")):
+                result = subprocess.run(
+                    [sys.executable, SCRIPT, "--json", log, "--exit-code", str(code)],
+                    capture_output=True, text=True, cwd=directory, env={"PATH": ""}, check=False,
+                )
+                self.assertEqual(result.returncode, int(code != 0), result.stderr)
+                self.assertEqual(json.loads(result.stdout)["status"], status)
+                self.assertNotIn(SECRET, result.stdout + result.stderr)
+                self.assertEqual(list(Path(directory).iterdir()), [log])
+            log.unlink()
+            missing = subprocess.run([sys.executable, SCRIPT, "--json", log],
+                                     capture_output=True, text=True, check=False)
+            self.assertEqual(missing.returncode, 1)
+            self.assertEqual(json.loads(missing.stdout)["outcome"], "log_unavailable")
+            self.assertNotIn(directory, missing.stdout + missing.stderr)
+
+    def test_corrupt_lines_cannot_be_hidden_by_later_success(self):
+        valid = "".join(json.dumps(event) + "\n" for event in events()).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "machine"
+            for line in (b'{"type":"print","msg":"\xff"}', b'{"type":"done","type":"print"}',
+                         b'{"type":"print","msg":NaN}', b"[" * 1500, b'{"type":null}', b"null"):
+                log.write_bytes(line + b"\n" + valid)
+                actual = verify.summarize(log, root, 0)
+                self.assertEqual(actual["status"], "failed")
+                self.assertFalse(actual["machine_complete"])
+
+    def test_event_ids_cannot_alias_integers_or_replace_suites(self):
+        for index, field, key in ((0, "suite", "id"), (1, "test", "id"), (1, "test", "suiteID")):
+            data = events()
+            data[index][field][key] = False
+            self.assertEqual(self.summary(data)["status"], "failed")
+        data = events()
+        data[2]["testID"] = False
+        self.assertEqual(self.summary(data)["status"], "failed")
+        data = events()
+        data.insert(1, data[0])
+        self.assertEqual(self.summary(data)["status"], "failed")
 
     def test_pass_counts_and_discards_arbitrary_messages(self):
         data = events()
@@ -111,7 +157,8 @@ class AuthStorageTests(unittest.TestCase):
         self.assertEqual(self.summary(skipped_required)["status"], "failed")
 
     def run_fixture(
-        self, failing_stage: str | None = None, interrupt: Exception | None = None
+        self, failing_stage: str | None = None, interrupt: Exception | None = None,
+        sdk: str = '{"frameworkVersion": "3.47.8"}',
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -136,7 +183,7 @@ class AuthStorageTests(unittest.TestCase):
                 if destination.name == "identity":
                     destination.write_text(("a" if cwd == source else "b") * 40)
                 elif destination.name == "sdk":
-                    destination.write_text(json.dumps({"frameworkVersion": "3.47.8"}))
+                    destination.write_text(sdk)
                 elif destination.name == "machine":
                     destination.write_text(
                         "".join(json.dumps(e) + "\n" for e in events())
@@ -154,6 +201,13 @@ class AuthStorageTests(unittest.TestCase):
             self.assertNotIn(SECRET, args.receipt.read_text())
             self.assertEqual(list(root.glob("auth-raw-*")), [])
             return code, receipt, commands
+
+    def test_invalid_sdk_json_fails_at_sdk_with_redacted_receipt(self):
+        for sdk in ("null", "[]", "{", "[" * 1500, '{"frameworkVersion":0,"frameworkVersion":"3.47.8"}'):
+            code, receipt, _ = self.run_fixture(sdk=sdk)
+            self.assertEqual(code, 1)
+            self.assertEqual(receipt["stage"], "sdk")
+            self.assertEqual(receipt["outcome"], "verification_failed")
 
     def test_runner_uses_full_modules_locked_dependencies_and_machine(self):
         code, receipt, commands = self.run_fixture()

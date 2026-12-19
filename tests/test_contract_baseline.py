@@ -1,5 +1,6 @@
 """Bounded Git and subprocess tests for the trusted contract baseline path."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -56,6 +57,48 @@ class ContractBaselineTests(unittest.TestCase):
     def test_missing_floor_fails(self):
         with self.assertRaises(FileNotFoundError):
             BASELINE.select_baseline(self.root / "missing.json")
+
+    def test_json_and_default_select_the_same_signed_sha(self):
+        command = [sys.executable, BASELINE.__file__]
+        default = subprocess.check_output(command, text=True)
+        summary = json.loads(subprocess.check_output([*command, "--json"], text=True))
+        self.assertEqual(default, summary["baseline"] + "\n")
+        self.assertEqual(summary["status"], "passed")
+
+    def test_offline_comparison_explains_local_history(self):
+        self.candidate()
+        head = self.git("rev-parse", "HEAD")
+        for baseline, code, reason in (
+            (self.baseline, 0, ""), (head, 1, "candidate itself"), ("a" * 40, 1, "resolve"),
+        ):
+            with (
+                patch.object(BASELINE, "select_baseline", return_value=baseline),
+                patch.object(sys, "argv", ["tool", "--json", "--source", str(self.root)]),
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+            ):
+                self.assertEqual(BASELINE.main(), code)
+                summary = json.loads(output.getvalue())
+                if code:
+                    self.assertIn(reason, summary["reason"])
+                else:
+                    self.assertEqual(summary["candidate"], head)
+                    self.assertTrue(summary["ancestor"])
+                    self.assertNotEqual(summary["candidate_tree"], summary["baseline_tree"])
+                    self.assertEqual(summary["changed_paths"], 1)
+
+    def test_corrupt_floor_cannot_produce_a_baseline(self):
+        fixtures = self.root / "tests/fixtures"
+        fixtures.mkdir(parents=True)
+        (fixtures / "update-manifest-v1.json").write_bytes(b"{")
+        with (
+            patch.object(BASELINE, "ROOT", self.root),
+            patch.object(sys, "argv", ["tool", "--json"]),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            self.assertEqual(BASELINE.main(), 1)
+            summary = json.loads(output.getvalue())
+            self.assertIn("valid JSON", summary["reason"])
+            self.assertNotIn("baseline", summary)
 
     def test_tampered_signed_floor_fails(self):
         data = json.loads((ROOT / "tests/fixtures/update-manifest-v1.json").read_text())
