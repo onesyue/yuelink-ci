@@ -945,15 +945,22 @@ jobs:
           set -euo pipefail
           signing_configured=0
           notarization_configured=0
-          if [ -n "${APPLE_CERTIFICATE_BASE64:-}" ] &&
-             [ -n "${APPLE_CERTIFICATE_PASSWORD:-}" ] &&
-             [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+          if [[ -n "${APPLE_CERTIFICATE_BASE64:-}${APPLE_CERTIFICATE_PASSWORD:-}${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            if [[ ! ${APPLE_CERTIFICATE_BASE64:-} =~ [^[:space:]] ||
+                  ! ${APPLE_CERTIFICATE_PASSWORD:-} =~ [^[:space:]] ||
+                  ! ${APPLE_SIGNING_IDENTITY:-} =~ [^[:space:]] ||
+                  ${APPLE_SIGNING_IDENTITY:-} =~ ^[[:space:]]*-[[:space:]]*$ ]]; then
+              echo "::error::macOS signing requires a certificate, password and Developer ID identity"
+              exit 1
+            fi
             signing_configured=1
           fi
-          if [ "$signing_configured" -eq 1 ] &&
-             [ -n "${APPLE_ID:-}" ] &&
-             [ -n "${APPLE_PASSWORD:-}" ] &&
-             [ -n "${APPLE_TEAM_ID:-}" ]; then
+          if [[ -n "${APPLE_ID:-}${APPLE_PASSWORD:-}${APPLE_TEAM_ID:-}" ]]; then
+            if [[ $signing_configured != 1 || ! ${APPLE_ID:-} =~ [^[:space:]] ||
+                  ! ${APPLE_PASSWORD:-} =~ [^[:space:]] || ! ${APPLE_TEAM_ID:-} =~ [^[:space:]] ]]; then
+              echo "::error::macOS notarization requires signing, Apple ID, password and team ID"
+              exit 1
+            fi
             notarization_configured=1
           fi
           echo "MAC_SIGNING_CONFIGURED=$signing_configured" >> "$GITHUB_ENV"
@@ -1215,15 +1222,15 @@ jobs:
           WINDOWS_CERT_BASE64: ${{ secrets.WINDOWS_CERT_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64)) {
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_BASE64) -and
+              [string]::IsNullOrEmpty($env:WINDOWS_CERT_PASSWORD)) {
             "WINDOWS_SIGNING_MODE=unsigned" | Out-File -FilePath $env:GITHUB_ENV -Append
             Write-Warning "Windows publisher certificate absent; binaries remain authentically reported as unsigned."
             exit 0
           }
-          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
-            "WINDOWS_SIGNING_MODE=unsigned" | Out-File -FilePath $env:GITHUB_ENV -Append
-            Write-Warning "Windows publisher certificate password absent; binaries remain authentically reported as unsigned."
-            exit 0
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+            throw "Windows signing requires both certificate and password"
           }
           $certPath = Join-Path $env:RUNNER_TEMP "yuelink-codesign.pfx"
           [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_BASE64))
@@ -1331,9 +1338,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          set -- dist/YueLink-*-windows-amd64-portable.zip
-          [ "$#" -eq 1 ] && [ -f "$1" ]
-          python3 scripts/native_tests/windows_media/verify.py --archive "$1" --output "$RUNNER_TEMP/windows-media-inventory.json"
+          archive="dist/YueLink-${APP_VERSION}-windows-amd64-portable.zip"
+          [[ -f "$archive" && -s "$archive" && ! -L "$archive" && ! -L dist ]]
+          python3 scripts/native_tests/windows_media/verify.py --archive "$archive" --output "$RUNNER_TEMP/windows-media-inventory.json"
           cmake -S scripts/native_tests/media -B "$RUNNER_TEMP/windows-media-probe" -A x64 \
             -DMPV_ROOT="$GITHUB_WORKSPACE/build/windows/x64/libmpv" \
             -DANGLE_ROOT="$GITHUB_WORKSPACE/build/windows/x64/ANGLE"
@@ -1510,18 +1517,31 @@ jobs:
           CORE_PROBE_PLATFORM: ${{ matrix.platform }}
         run: |
           set -euo pipefail
+          prefix="dist/YueLink-${APP_VERSION:?}"
           case "$CORE_PROBE_PLATFORM" in
-            macos) set -- dist/YueLink-*-macos-universal.dmg ;;
-            windows) set -- dist/YueLink-*-windows-amd64-portable.zip ;;
-            linux) set -- dist/YueLink-*-linux-amd64.AppImage ;;
+            macos) packages=("$prefix-macos-universal.dmg") ;;
+            windows) packages=("$prefix-windows-amd64-portable.zip" "$prefix-windows-amd64-setup.exe") ;;
+            linux) packages=("$prefix-linux-amd64.AppImage") ;;
             *) echo "::error::unexpected desktop core probe platform"; exit 1 ;;
           esac
-          if ! { [ "$#" -eq 1 ] && [ -f "$1" ]; }; then
-            echo "::error::expected one exact packaged desktop artifact"
+          # The release identity step lists every file in dist. Reject stale extras too.
+          # Compare the actual names in C order even on case-insensitive filesystems.
+          export LC_ALL=C
+          shopt -s nullglob dotglob
+          outputs=(dist/*)
+          if [[ -L dist || ${#outputs[@]} -ne ${#packages[@]} ]]; then
+            echo "::error::unexpected desktop package set"
             exit 1
           fi
+          for index in "${!packages[@]}"; do
+            package="${outputs[index]}"
+            if [[ "$package" != "${packages[index]}" || ! -f "$package" || ! -s "$package" || -L "$package" ]]; then
+              echo "::error::expected a regular, nonempty current-version desktop package"
+              exit 1
+            fi
+          done
           python3 scripts/performance/core_package_probe.py \
-            --artifact "$1" --require-leases --output "$RUNNER_TEMP/yuelink-packaged-core-runtime.json"
+            --artifact "${packages[0]}" --require-leases --output "$RUNNER_TEMP/yuelink-packaged-core-runtime.json"
 
       - name: Decide Xcode compilation cache save
         id: xcode_cache_save
