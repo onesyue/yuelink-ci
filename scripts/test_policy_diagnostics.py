@@ -13,6 +13,7 @@ from pathlib import Path
 import check_flag_manifest as flags
 import check_packaging_icons as icons
 import check_public_build as public
+import constants
 import pytest
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -29,7 +30,7 @@ def diagnostic(tmp_path, script, *args, status=0):
         env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(tmp_path)},
         text=True,
         capture_output=True,
-        timeout=20,
+        timeout=constants.ANTIFREEZE_GIT_TIMEOUT_SECONDS,
         check=False,
     )
     assert result.returncode == status, (result.stdout, result.stderr)
