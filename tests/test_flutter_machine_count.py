@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,50 @@ SPEC.loader.exec_module(counter)
 
 
 class FlutterMachineCountTests(unittest.TestCase):
+    def diagnostic(self, *args, code):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/count-flutter-machine-tests.py"), "--json", *args],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("private-value", result.stdout)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["ok"], code == 0)
+        self.assertEqual(report["exit_code"], code)
+        return report
+
+    def test_json_counts_complete_stream_including_zero(self):
+        report = self.diagnostic(FIXTURE, "--minimum", "999", code=0)
+        self.assertEqual(report["tests_observed"], 2)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            path.write_text('{"type":"start"}\n{"type":"done","success":true}\n')
+            self.assertEqual(self.diagnostic(path, code=0)["tests_observed"], 0)
+
+    def test_json_errors_do_not_return_partial_counts_or_untrusted_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private-value"
+            self.assertTrue(self.diagnostic(path, code=1)["error"])
+            self.assertTrue(self.diagnostic(path, "--minimum", "private-value", code=2)["error"])
+            for raw in (b"", b"\xff", b'{"type":"start"}\n{"type":"testStart"}\nprivate-value'):
+                path.write_bytes(raw)
+                report = self.diagnostic(path, code=1)
+                self.assertTrue(report["error"])
+                self.assertIsNone(report["tests_observed"])
+
+    def test_malformed_records_cannot_hide_in_a_successful_stream(self):
+        for record in (
+            'null', '1', '"text"', '{}', '{"type":false}', '{"type":" "}',
+            '{"type":"testStart","type":"other"}', '{"type":"other","time":NaN}',
+            '{"type":"other","time":1e999}', '{"type":"testStart","test":null}',
+            '[' * 2000,
+        ):
+            with self.subTest(record=record[:50]), self.assertRaisesRegex(
+                counter.ProtocolError, "line 2"
+            ):
+                counter.count_test_starts(['{"type":"start"}', record, '{"type":"done","success":true}'])
+
     def test_tool_preamble_and_array_protocol_events_are_accepted(self) -> None:
         with FIXTURE.open(encoding="utf-8") as stream:
             self.assertEqual(counter.count_test_starts(stream), 2)

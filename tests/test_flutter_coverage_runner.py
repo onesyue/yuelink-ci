@@ -60,6 +60,32 @@ class CoverageDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(data["line_percent"])
         self.assertFalse(data["thresholds"]["line_percent"]["passed"])
 
+    def test_exact_minimum_and_next_decimal(self):
+        self.trace.write_text("SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
+        for minimum, code in (("50.000000", 0), ("50.000001", 1)):
+            data = self.diagnostic("--lcov", self.trace, "--min-line-percent", minimum, code=code)
+            self.assertEqual(data["thresholds"]["line_percent"]["passed"], code == 0)
+
+    def test_json_does_not_expose_input_path(self):
+        data = self.diagnostic("--lcov", self.trace.parent / "private-value", code=1)
+        self.assertNotIn("private-value", json.dumps(data))
+
+    def test_unicode_in_a_machine_message_cannot_hide_a_failure(self):
+        self.trace.write_text('{"type":"testDone","result":"failure","message":"a\u2028b"}\n')
+        self.assertEqual(RUNNER.timeout_classification(self.trace), "recorded_failure")
+
+    def test_invalid_control_characters_and_empty_branch_ids_are_rejected(self):
+        for line in ("TN:bad\x00name", "# bad\x00comment", "BRDA:1,0, ,1",
+                     "DA:2,1\vDA:3,1", "DA:2,1\u2028DA:3,1"):
+            with self.subTest(line=line):
+                prefix = line.startswith(("TN:", "#"))
+                self.trace.write_text(
+                    (line + "\n" if prefix else "") + "SF:lib/a.dart\nDA:1,1\n"
+                    + ("" if prefix else line + "\n") + "end_of_record\n"
+                )
+                with self.assertRaisesRegex(ValueError, "LCOV"):
+                    RUNNER.coverage_rows(self.trace, self.trace.parent)
+
     def test_ambiguous_arguments_and_invalid_percentages_are_usage_errors(self):
         for args in (["--json"], ["--lc"], ["--lcov"], ["--lcov=x", "--lcov=y"],
                      ["--min-line-percent=0", "--min-line-percent=1"]):
@@ -308,6 +334,13 @@ m.main()
         env.update(overrides)
         return subprocess.run([sys.executable, str(self.entry), *args],
                               cwd=self.root, env=env, text=True, capture_output=True, timeout=40, check=False)
+
+    def test_json_rejects_dirty_source_without_printing_the_diff(self):
+        (self.root / "lib/a.dart").write_text("private-value\n")
+        result = self.run_gate("--json")
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse(json.loads(result.stdout)["ok"])
+        self.assertNotIn("private-value", result.stdout + result.stderr)
 
     def test_json_reports_test_floor_on_failure(self):
         result = self.run_gate("--json", LOW_COUNT="1")
