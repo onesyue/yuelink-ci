@@ -16,6 +16,9 @@ v1.3.45 / v1.3.46 都做过这一轮核验，但**是手工做的**：命令散�
 
 用法：
     python3 scripts/verify-release-closure.py <manifest.json>
+    python3 scripts/verify-release-closure.py --candidate-sums <unsigned.json> <SHA256SUMS>
+
+第二种用法只检查签名前的本地文件，不下载产物，也不提供签名证明。
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ import re
 import runpy
 import sys
 import urllib.request
+from datetime import datetime, timezone
 from http.client import HTTPException
 from pathlib import Path
 
@@ -33,6 +37,7 @@ _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py"))
 
 CHUNK = 1 << 20
 MAX_SUMS_BYTES = _LIMITS["MAX_SUMS_BYTES"]
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 _spec = importlib.util.spec_from_file_location(
     "verify_update_manifest", Path(__file__).with_name("verify-update-manifest.py")
@@ -61,36 +66,28 @@ def _read_url(url: str) -> bytes:
         return body
 
 
-def _sha256_of_url(url: str) -> tuple[str, int]:
+def _sha256_of_stream(stream) -> tuple[str, int]:
     digest = hashlib.sha256()
     total = 0
-    with _open(url) as resp:
-        while True:
-            block = resp.read(CHUNK)
-            if not block:
-                break
-            digest.update(block)
-            total += len(block)
+    while block := stream.read(CHUNK):
+        digest.update(block)
+        total += len(block)
     return digest.hexdigest(), total
+
+
+def _sha256_of_url(url: str) -> tuple[str, int]:
+    with _open(url) as resp:
+        return _sha256_of_stream(resp)
 
 
 def _closure_base(manifest: dict) -> str:
     """Require the complete platform map even for direct and offline callers."""
+    if not isinstance(manifest, dict):
+        raise ValueError("清单必须是对象")
     version = manifest.get("version")
     manifest_verifier._stable_version(version)
-    platforms = manifest.get("platforms")
-    expected = manifest_verifier.EXPECTED_PLATFORM_ARTIFACTS
-    if not isinstance(platforms, dict) or platforms.keys() != expected.keys():
-        raise ValueError("清单的平台集合不完整或有多余项")
-    base = f"https://{manifest_verifier.ASSET_HOST}/v{version}/"
-    for name, suffix in expected.items():
-        asset = platforms[name]
-        if (not isinstance(asset, dict)
-                or asset.get("url") != f"{base}YueLink-{version}-{suffix}"
-                or not isinstance(asset.get("sha256"), str)
-                or not re.fullmatch("[0-9a-f]{64}", asset["sha256"])):
-            raise ValueError("平台产物路径或摘要无效")
-    return base
+    manifest_verifier._validate_platforms(manifest)
+    return f"https://{manifest_verifier.ASSET_HOST}/v{version}/"
 
 
 def _parse_sums(body: bytes, manifest: dict) -> dict[str, str]:
@@ -107,9 +104,9 @@ def _parse_sums(body: bytes, manifest: dict) -> dict[str, str]:
         for suffix in ("INSTALL-NOTICE.txt", "RELEASE.json")
     )
     entries: dict[str, str] = {}
-    for line in body.decode("utf-8").splitlines():
-        if not line.strip():
-            continue
+    # splitlines() also accepts separators that sha256sum does not recognize.
+    records = body.decode("ascii").replace("\r\n", "\n").removesuffix("\n")
+    for line in records.split("\n"):
         match = re.fullmatch(r"([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)", line)
         if match is None:
             raise ValueError("malformed SHA256SUMS entry")
@@ -133,8 +130,29 @@ def _anchored_entries(manifest: dict, body: bytes) -> dict[str, str]:
 
 
 def _payload_matches(want: str, got: object, size: object) -> bool:
-    return (type(size) is int and size > 0 and want == got
-            and want != hashlib.sha256(b"").hexdigest())
+    return type(size) is int and size > 0 and want == got and want != EMPTY_SHA256
+
+
+def check_candidate_sums(candidate: Path, sums: Path) -> None:
+    """Check locally available evidence before the immutable candidate upload."""
+    manifest = manifest_verifier.decode_manifest(manifest_verifier.read_manifest_bytes(candidate))
+    if "sig" in manifest or sums.name != f"YueLink-{manifest.get('version')}-SHA256SUMS":
+        raise ValueError("expected unsigned candidate and matching checksum filename")
+    with sums.open("rb") as stream:
+        entries = _anchored_entries(manifest, stream.read(MAX_SUMS_BYTES + 1))
+    for name, want in entries.items():
+        # The workflow strips whitespace to assemble both the candidate and
+        # SHA256SUMS. Compare the original sidecar bytes independently.
+        digest = want.encode("ascii")
+        with (sums.parent / (name + ".sha256")).open("rb") as stream:
+            raw = stream.read(len(digest) + 3)
+        if want == EMPTY_SHA256 or raw not in (digest, digest + b"\n", digest + b"\r\n"):
+            raise ValueError("invalid candidate checksum sidecar")
+        # Installers are already remote. The ten metadata files are local.
+        if name.endswith(("-INSTALL-NOTICE.txt", "-RELEASE.json")):
+            with (sums.parent / name).open("rb") as stream:
+                if not _payload_matches(want, *_sha256_of_stream(stream)):
+                    raise ValueError("candidate metadata checksum mismatch")
 
 
 def offline_closure(manifest: dict) -> str:
@@ -210,16 +228,20 @@ def verify_release(manifest: dict) -> int:
 
 
 def main() -> int:
+    if len(sys.argv) == 4 and sys.argv[1] == "--candidate-sums":
+        try:
+            check_candidate_sums(Path(sys.argv[2]), Path(sys.argv[3]))
+        except (OSError, ValueError):
+            print("FAIL: unsigned candidate checksum verification failed", file=sys.stderr)
+            return 1
+        print("OK   unsigned candidate checksums and local metadata")
+        return 0
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
         return 99
     try:
-        with Path(sys.argv[1]).open("rb") as stream:
-            limit = _LIMITS["MAX_UPDATE_MANIFEST_BYTES"]
-            raw = stream.read(limit + 1)
-        if len(raw) > limit:
-            raise ValueError("清单超过大小限制")
-        manifest = manifest_verifier.verify(raw)
+        raw = manifest_verifier.read_manifest_bytes(Path(sys.argv[1]))
+        manifest = manifest_verifier.verify(raw, valid_at=datetime.now(timezone.utc))
         return verify_release(manifest)
     except (OSError, HTTPException, ValueError, RecursionError):
         # Transport and parsing errors can include untrusted URLs or field names.
