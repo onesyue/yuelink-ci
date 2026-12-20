@@ -1,5 +1,6 @@
 """Exercise the Windows release workflow with offline compiler and signer stubs."""
 
+import base64
 import os
 import shutil
 import subprocess
@@ -76,6 +77,28 @@ class WindowsReleaseSigningTests(unittest.TestCase):
         env.update(overrides)
         return subprocess.run([PWSH, "-NoProfile", "-File", str(script)], cwd=self.root,
                               env=env, capture_output=True, text=True, timeout=20)
+
+    def test_signing_only_falls_back_when_both_settings_are_absent(self):
+        output = self.root / "github_env"
+        cert = base64.b64encode(b"fixture").decode()
+        for data, password, mode in (
+            ("", "", "unsigned"), (cert, "fixture", "authenticode"),
+            (cert, "", None), ("", "fixture", None), (cert, " ", None), (" ", "", None),
+        ):
+            with self.subTest(mode=mode, has_data=bool(data), has_password=bool(password)):
+                output.unlink(missing_ok=True)
+                log = self.root / "signature-targets.txt"
+                log.unlink(missing_ok=True)
+                result = self.run_step("Sign Windows binaries", GITHUB_ENV=str(output),
+                                       WINDOWS_CERT_BASE64=data, WINDOWS_CERT_PASSWORD=password)
+                if mode is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("requires both", result.stderr)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f"WINDOWS_SIGNING_MODE={mode}", output.read_text().splitlines())
+                self.assertEqual(log.exists(), mode == "authenticode")
 
     def test_compiler_failure_stops_before_signing_or_packaging(self):
         result = self.run_step("Build Windows installer + portable zip", "authenticode",

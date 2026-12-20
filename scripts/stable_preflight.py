@@ -12,6 +12,25 @@ from pathlib import Path
 BUILDER_ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_desktop_signing() -> None:
+    """Validate the presence markers from validate.yml before invoking source tools."""
+    def configured(label: str, *names: str) -> bool:
+        values = [os.environ.get(name, "") for name in names]
+        if not any(values):
+            return False
+        if not all(value.strip() for value in values):
+            raise ValueError(f"incomplete {label} configuration")
+        return True
+
+    configured("Windows signing", "WINDOWS_CERT_BASE64", "WINDOWS_CERT_PASSWORD")
+    signing = configured("macOS signing", "APPLE_CERTIFICATE_BASE64",
+                         "APPLE_CERTIFICATE_PASSWORD", "APPLE_SIGNING_IDENTITY")
+    if os.environ.get("APPLE_SIGNING_IDENTITY", "").strip() == "-":
+        raise ValueError("macOS signing requires a Developer ID identity")
+    if configured("macOS notarization", "APPLE_ID", "APPLE_PASSWORD", "APPLE_TEAM_ID") and not signing:
+        raise ValueError("macOS notarization requires signing")
+
+
 def _load_packaging_gate():
     gate_path = Path(__file__).resolve().with_name("check_packaging_icons.py")
     spec = importlib.util.spec_from_file_location("check_packaging_icons", gate_path)
@@ -74,6 +93,7 @@ def main() -> int:
                 and env["GITHUB_WORKFLOW"] == "Release dry run"):
             raise ValueError("stable rehearsal requires the release dry-run workflow on master")
         env["GITHUB_REF"] = tag_ref
+    check_desktop_signing()
     subprocess.run(["bash", "scripts/ci/release_preflight.sh"], env=env, check=True)
     check_packaging_assets()
     return 0

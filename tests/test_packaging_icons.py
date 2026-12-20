@@ -156,6 +156,26 @@ class BuilderPackagingSurfaceTests(unittest.TestCase):
             audit = gate.audit_builder_surfaces(fixture, file_floor=5)
             self.assertTrue(any("COMPARE-ARTIFACTS-WIRING:" in p for p in audit.problems), audit.problems)
 
+    def test_compare_requires_live_commands_and_distinct_samples_in_each_platform_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp)
+            self._copy_builder_fixture(fixture)
+            matrix = fixture / ".github/workflows/build-matrix.yml"
+            original = matrix.read_text()
+            call = 'python3 scripts/check_brand_parity.py --root . --compare-artifacts "$BRAND_ARTIFACTS"'
+            for before, after in (
+                (call, "# " + call),
+                (call, call + " || true"),
+                (call, call.replace("BRAND_ARTIFACTS", "RUNNER_TEMP")),
+                ("linux__appdir_yuelink.png", "linux__hicolor_yuelink.png"),
+                ("linux__appdir_yuelink.png", "macos__appdir_yuelink.png"),
+                ('cp "$ICONSET/icon_512x512.png"', '# cp "$ICONSET/icon_512x512.png"'),
+            ):
+                with self.subTest(after=after):
+                    matrix.write_text(original.replace(before, after, 1))
+                    audit = gate.audit_builder_surfaces(fixture, file_floor=5)
+                    self.assertTrue(any("COMPARE-ARTIFACTS-WIRING:" in p for p in audit.problems))
+
     def test_rejects_inline_datauri_unversioned_icon_url_and_retired_hash_in_builder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp)
@@ -458,6 +478,30 @@ class SourcePackagingManifestGateTests(unittest.TestCase):
             )
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn("compare_samples=", cli.stdout)
+
+    def test_desktop_icon_scan_cannot_ignore_extra_sources_or_empty_runner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._build_source_fixture(root)
+            rc = root / "windows/runner/Runner.rc"
+            linux = root / "scripts/build_linux.sh"
+            linux.write_text('cp assets/icon_desktop.png "$APPDIR"\ncp assets/other.png "$APPDIR_TEMP"\n')
+            self.assertEqual(gate._parse_linux_script_icons(linux), {"assets/icon_desktop.png"})
+            for file, extra in (
+                (rc, 'IDI_EXTRA ICON DISCARDABLE "resources\\\\extra.ico"\n'),
+                (linux, 'cp -f -- "assets/extra.png" "$APPDIR/extra.png"\n'),
+                (linux, 'cp -f -- "assets/extra.png" "${APPDIR}"\n'),
+            ):
+                original = file.read_text()
+                file.write_text(original + extra)
+                with self.subTest(file=file.name), self.assertRaisesRegex(
+                    gate.PackagingIconError, "UNMANAGED-PACKAGING-ICON: .*extra"
+                ):
+                    gate.verify_packaging_inputs(root)
+                file.write_text(original)
+            rc.write_text("// no icon\n")
+            with self.assertRaisesRegex(gate.PackagingIconError, "PACKAGING-SCAN-EMPTY: .*Runner.rc"):
+                gate.verify_packaging_inputs(root)
 
     def test_unmanaged_packaging_inputs_fail_across_all_descriptors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

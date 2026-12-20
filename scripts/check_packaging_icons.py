@@ -250,10 +250,12 @@ SHELL_VAR_ASSIGN_RE = re.compile(
     re.MULTILINE,
 )
 COMPARE_DEST_RE = re.compile(
-    r"""["']?\$BRAND_ARTIFACTS/([A-Za-z0-9_.@-]+\.png)["']?"""
+    r'^[ \t]*cp[ \t]+\S+[ \t]+"\$BRAND_ARTIFACTS/([A-Za-z0-9_.@-]+\.png)"[ \t]*$',
+    re.MULTILINE,
 )
 COMPARE_CALL_RE = re.compile(
-    r"check_brand_parity\.py[^\n]*--compare-artifacts"
+    r'^[ \t]*python3 scripts/check_brand_parity\.py --root \. --compare-artifacts "\$BRAND_ARTIFACTS"[ \t]*$',
+    re.MULTILINE,
 )
 WORKFLOW_ASSET_TOKEN_RE = re.compile(
     r"""(?:\$\{?[A-Z_][A-Z0-9_]*\}?/)?[A-Za-z0-9_./@-]+\.(?:png|ico|icns|bmp|svg)\b"""
@@ -268,9 +270,13 @@ ISS_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 ISS_SOURCE_RE = re.compile(r'^\s*Source:\s*"([^"]+)"', re.IGNORECASE)
-RC_ICON_RE = re.compile(r'^\s*\w+\s+ICON\s+"([^"]+)"', re.IGNORECASE)
+RC_ICON_RE = re.compile(
+    r'^\s*\w+\s+ICON\s+(?:(?:DISCARDABLE|PRELOAD|LOADONCALL|FIXED|MOVEABLE|PURE|IMPURE)\s+)*"([^"]+)"',
+    re.IGNORECASE,
+)
 LINUX_CP_RE = re.compile(
-    r"""^\s*cp\s+["']?([^"'\s]+\.(?:png|svg|ico|icns))["']?\s+["']?(?:\$\{?APPDIR\}?)""",
+    r"""^\s*cp\s+(?:-\S+\s+)*["']?([^"'\s]+\.(?i:png|svg|ico|icns|bmp|webp))["']?\s+"""
+    r"""["']?\$(?:\{APPDIR\}|APPDIR)(?=/|["'\s]|$)""",
 )
 
 BUILDER_SCAN_ENTRIES = (
@@ -478,6 +484,23 @@ def _iter_builder_files(builder_root: Path) -> list[Path]:
     return sorted(files)
 
 
+def _compare_samples(matrix_text: str, problems: list[str]) -> list[str]:
+    # Match the builder's literal shell steps without requiring PyYAML in stable preflight.
+    filenames: list[str] = []
+    for step in re.split(r"(?m)^      - ", matrix_text):
+        scope = re.search(r"(?m)^        if: matrix\.platform == '(macos|linux)'$", step)
+        _, _, script = step.partition("\n        run: |\n")
+        call = COMPARE_CALL_RE.search(script)
+        if not scope or not call:
+            continue
+        platform = scope.group(1)
+        for name in COMPARE_DEST_RE.findall(script, 0, call.start()):
+            if not name.startswith(platform + "__") or name in filenames:
+                problems.append(f"COMPARE-ARTIFACTS-WIRING: wrong platform or repeated {platform} sample")
+            filenames.append(name)
+    return filenames
+
+
 def audit_builder_surfaces(
     builder_root: Path = BUILDER_ROOT,
     *,
@@ -520,13 +543,7 @@ def audit_builder_surfaces(
             f"need at least {BUILDER_ICON_FLOOR}"
         )
 
-    compare_calls = COMPARE_CALL_RE.findall(matrix_text)
-    if len(compare_calls) < 2:
-        problems.append(
-            "COMPARE-ARTIFACTS-WIRING: .github/workflows/build-matrix.yml must run "
-            "check_brand_parity.py --compare-artifacts for both macOS DMG and Linux AppImage"
-        )
-    compare_filenames = COMPARE_DEST_RE.findall(matrix_text)
+    compare_filenames = _compare_samples(matrix_text, problems)
     if len(compare_filenames) < COMPARE_WIRING_FLOOR:
         problems.append(
             f"COMPARE-ARTIFACTS-WIRING: found {len(compare_filenames)} staged PNGs in "
@@ -540,13 +557,16 @@ def audit_builder_surfaces(
         except PackagingIconError as exc:
             problems.append(str(exc))
     for expected_platform in ("macos", "linux"):
-        if compare_filenames and expected_platform not in compare_platforms:
+        if expected_platform not in compare_platforms:
             problems.append(
                 f"COMPARE-ARTIFACTS-WIRING: build-matrix.yml missing {expected_platform} "
                 "--compare-artifacts samples"
             )
 
-    if "--compare-artifacts" not in preflight_text or "check_packaging_icons" not in preflight_text:
+    if (
+        not re.search(r"""(?m)^[ \t]*["']--compare-artifacts["'],""", preflight_text)
+        or "check_packaging_icons" not in preflight_text
+    ):
         problems.append(
             "COMPARE-ARTIFACTS-WIRING: scripts/stable_preflight.py must enforce "
             "check_packaging_icons and --compare-artifacts"
@@ -739,7 +759,7 @@ def _parse_inno_setup_icons(iss_path: Path) -> set[str]:
 
 def _parse_runner_rc_icons(rc_path: Path) -> set[str]:
     found: set[str] = set()
-    for raw_line in rc_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in rc_path.read_text(encoding="utf-8-sig").splitlines():
         match = RC_ICON_RE.match(raw_line)
         if match:
             rel_rc = match.group(1).replace("\\", "/")
@@ -829,7 +849,10 @@ def collect_packaging_inputs(
 
     rc_path = _source_path(source_root, "windows/runner/Runner.rc")
     if rc_path.is_file():
-        paths |= _parse_runner_rc_icons(rc_path)
+        runner_icons = _parse_runner_rc_icons(rc_path)
+        if not runner_icons:
+            raise PackagingIconError("PACKAGING-SCAN-EMPTY: windows/runner/Runner.rc yielded no icons")
+        paths |= runner_icons
 
     linux_script = _source_path(source_root, "scripts/build_linux.sh")
     if linux_script.is_file():
