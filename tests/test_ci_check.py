@@ -10,10 +10,14 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from scripts import ci_check
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = "a" * 40
+
+
 def _fake_body() -> str:
     return textwrap.dedent(
         """\
@@ -79,6 +83,70 @@ class CiCheckTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertEqual(proc.stdout, "")
         self.assertEqual(proc.gh_log, "")  # type: ignore[attr-defined]
+
+    def test_json_identifies_runs_and_keeps_failure_ids(self) -> None:
+        for conclusion in ("skipped", "failure"):
+            with self.subTest(conclusion=conclusion):
+                scenario = {
+                    workflow: {
+                        "dispatch_id": i,
+                        "views": {str(i): {"status": "completed", "jobs": [
+                            {"name": "Build job", "conclusion": conclusion if i == 2 else "success"}
+                        ]}},
+                    }
+                    for i, workflow in enumerate(("policy-ci.yml", "dial-gate.yml"), 1)
+                }
+                proc = self.run_check(scenario, [SHA, "--json"])
+                data = json.loads(proc.stdout)
+                self.assertEqual(proc.returncode, int(conclusion == "failure"))
+                self.assertEqual(data["exit_code"], proc.returncode)
+                self.assertEqual(data["ok"], proc.returncode == 0)
+                self.assertEqual(data["sha"], SHA)
+                self.assertEqual(data["runs"], {"policy-ci": "1", "dial": "2"})
+                self.assertEqual(data["failures"], ["dial/Build-job"] if proc.returncode else [])
+
+    def test_json_dispatch_failure_preserves_exit_code(self) -> None:
+        proc = self.run_check({"policy-ci.yml": {"dispatch_fails": True}}, ["--json", SHA])
+        self.assertEqual(proc.returncode, 7)
+        self.assertEqual(json.loads(proc.stdout)["exit_code"], 7)
+        self.assertNotIn("example dispatch denied", proc.stdout)
+
+    def test_two_dispatches_cannot_share_one_green_run(self) -> None:
+        run = {"dispatch_id": 1, "views": {"1": {
+            "status": "completed", "jobs": [{"name": "Policy", "conclusion": "success"}],
+        }}}
+        proc = self.run_check({"policy-ci.yml": run, "dial-gate.yml": run}, ["--json", SHA])
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(json.loads(proc.stdout)["failures"], ["dial/missing"])
+
+    def test_json_rejects_bad_flags_before_dispatch(self) -> None:
+        for args in (["--json"], ["--json", SHA, "--json"], ["--json", "--bad", SHA]):
+            with self.subTest(args=args):
+                proc = self.run_check({}, args)
+                self.assertEqual(proc.returncode, 2)
+                self.assertFalse(json.loads(proc.stdout)["ok"])
+                self.assertEqual(proc.gh_log, "")  # type: ignore[attr-defined]
+
+    def test_invalid_budget_and_unavailable_gh(self) -> None:
+        for value in ("nan", "inf", "-1", "1e40"):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, CI_CHECK_INTERVAL=value),
+                patch.object(ci_check, "_gh") as gh,
+            ):
+                self.assertEqual(ci_check.main([SHA]), 2)
+                gh.assert_not_called()
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("gh", 1), UnicodeError()):
+            with self.subTest(error=error), patch.object(ci_check, "_gh", side_effect=error):
+                self.assertEqual(ci_check.main([SHA]), 1)
+                self.assertEqual(ci_check.wait_for("org/repo", "dial", "1", 1, 0), ["dial/unreadable"])
+
+    def test_malformed_view_cannot_pass_or_print_multiple_ids(self) -> None:
+        for job in ({"name": "bad\nname", "conclusion": "success"}, {"conclusion": ["skipped"]}):
+            with self.subTest(job=job), patch.object(
+                ci_check, "_run", return_value={"status": "completed", "jobs": [job]}
+            ):
+                self.assertEqual(ci_check.wait_for("org/repo", "dial", "1", 1, 0), ["dial/unreadable"])
 
     def test_green_runs_print_nothing_and_skip_the_release_build(self) -> None:
         scenario = {

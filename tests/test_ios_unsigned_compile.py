@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -41,6 +43,16 @@ def _listing(available: bool, name: str = "iPhone 17") -> dict:
 
 
 class IosUnsignedCompileTests(unittest.TestCase):
+    def test_destination_cannot_append_xcode_options(self) -> None:
+        for suffix in (",OS=latest", "\n", " "):
+            with self.subTest(suffix=suffix):
+                listing = _listing(True)
+                next(iter(listing["devices"].values()))[0]["udid"] += suffix
+                with self.assertRaises(ValueError):
+                    compile_mod.simulator_destination(listing)
+                with self.assertRaises(ValueError):
+                    compile_mod.compile_argv("platform=iOS Simulator,id=" + PHONE + suffix, Path("derived"))
+
     def test_native_build_limits_stay_pinned(self) -> None:
         self.assertEqual(
             compile_mod.IOS_NATIVE_BUILD_TIMEOUT_SECONDS,
@@ -138,6 +150,70 @@ class IosUnsignedCompileTests(unittest.TestCase):
         self.assertIn("flutter build ios --simulator --config-only --no-pub", job)
         self.assertNotIn("flutter build ios --release", job)
         self.assertNotIn("dart setup.dart build -p ios", job)
+
+
+class IosJsonTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.receipt = Path(temp.name) / "result.json"
+        self.argv = [
+            "--checkout", temp.name, "--expected-source", "a" * 40,
+            "--expected-builder", "a" * 40, "--receipt", str(self.receipt),
+        ]
+        self.stdout = io.StringIO()
+        self.enterContext(contextlib.redirect_stdout(self.stdout))
+        self.enterContext(patch.dict(os.environ, RUNNER_TEMP=temp.name))
+
+    def test_json_matches_receipt_without_simulator_id(self):
+        listing = subprocess.CompletedProcess([], 0, stdout=json.dumps(_listing(True)))
+        with (
+            patch.object(compile_mod, "_head", return_value="a" * 40),
+            patch.object(compile_mod, "build_simulator_kernel"),
+            patch.object(compile_mod, "swift_compile_issues", return_value=[]),
+            patch.object(compile_mod, "product_issues", return_value=[]),
+            patch.object(subprocess, "run", side_effect=[listing, subprocess.CompletedProcess([], 0)]),
+        ):
+            self.assertEqual(compile_mod.main(["--json", *self.argv]), 0)
+        self.assertEqual(json.loads(self.stdout.getvalue()), {"ok": True, **json.loads(self.receipt.read_text())})
+        self.assertNotIn(PHONE, self.stdout.getvalue())
+
+    def test_timeout_preserves_failure_stage_without_command_output(self):
+        with (
+            patch.object(compile_mod, "_head", return_value="a" * 40),
+            patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(PHONE, 1)),
+        ):
+            self.assertEqual(compile_mod.main([*self.argv, "--json"]), 1)
+        data = json.loads(self.stdout.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["stage"], "simctl")
+        self.assertIn("timed out", data["error"])
+        self.assertNotIn(PHONE, self.stdout.getvalue())
+        self.assertEqual(json.loads(self.receipt.read_text())["outcome"], "verification_failed")
+
+    def test_missing_temp_and_invalid_arguments_do_not_run_commands(self):
+        os.environ.pop("RUNNER_TEMP")
+        with patch.object(subprocess, "run") as run:
+            self.assertEqual(compile_mod.main(self.argv), 1)
+            self.assertEqual(self.stdout.getvalue(), "")
+            self.assertEqual(compile_mod.main(["--json", *self.argv]), 1)
+            self.assertEqual(json.loads(self.stdout.getvalue())["stage"], "setup")
+            for extra in (["--json"], ["--rece", "bad"], ["--checkout=other"]):
+                with self.subTest(extra=extra), contextlib.redirect_stdout(io.StringIO()) as out:
+                    with self.assertRaises(SystemExit) as raised:
+                        compile_mod.main(["--json", *self.argv, *extra])
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertEqual(json.loads(out.getvalue())["stage"], "arguments")
+            run.assert_not_called()
+        self.assertFalse(self.receipt.exists())
+
+    def test_receipt_cannot_be_the_compile_log(self):
+        log = self.receipt.with_name("ios-unsigned-compile.log")
+        with patch.object(subprocess, "run") as run:
+            self.assertEqual(compile_mod.main([*self.argv[:-1], str(log), "--json"]), 1)
+            run.assert_not_called()
+        self.assertFalse(log.exists())
+        self.assertEqual(json.loads(self.stdout.getvalue())["error"], "receipt location")
 
 
 class FailureDiagnosticsTests(unittest.TestCase):

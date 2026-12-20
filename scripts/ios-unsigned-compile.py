@@ -46,6 +46,7 @@ def required_targets(checkout: Path) -> tuple[str, ...]:
 CONFIGURATION = "Debug"
 PRODUCT_DIRECTORY = "Debug-iphonesimulator"
 _SIMULATOR_PLATFORM = re.compile(r"platform[ \t]+(?:7|IOSSIMULATOR)")
+_UDID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 # Mach-O names of the native entry points consumed by PacketTunnelProvider.
 _TUNNEL_EXPORTS = frozenset(
     [
@@ -82,14 +83,15 @@ def simulator_destination(payload: dict) -> str:
                 isinstance(name, str)
                 and name.startswith("iPhone")
                 and isinstance(udid, str)
-                and udid
+                and _UDID.fullmatch(udid)
             ):
                 return f"platform=iOS Simulator,id={udid}"
     raise ValueError("simctl")
 
 
 def compile_argv(destination: str, derived: Path) -> list[str]:
-    if not destination.startswith("platform=iOS Simulator,id="):
+    prefix = "platform=iOS Simulator,id="
+    if not destination.startswith(prefix) or not _UDID.fullmatch(destination[len(prefix):]):
         raise ValueError("destination")
     return [
         "xcodebuild",
@@ -340,9 +342,14 @@ def verify(args: argparse.Namespace) -> int:
     builder_sha = _exact_sha(args.expected_builder)
     source = args.checkout.resolve()
     builder = Path(__file__).resolve().parents[1]
-    temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    temp_dir = os.environ.get("RUNNER_TEMP", "")
+    if not temp_dir.strip():
+        raise ValueError("RUNNER_TEMP is required")
+    temp = Path(temp_dir).resolve()
     output = args.receipt.resolve()
-    if not output.is_relative_to(temp) or output.exists():
+    build_log = temp / "ios-unsigned-compile.log"
+    if (not output.is_relative_to(temp) or args.receipt.is_symlink() or output.exists()
+            or build_log.is_symlink() or output == build_log):
         raise ValueError("receipt location")
     output.parent.mkdir(parents=True, exist_ok=True)
     receipt = {
@@ -354,6 +361,7 @@ def verify(args: argparse.Namespace) -> int:
         "stage": "identity",
     }
     result = 1
+    failure = "verification failed"
     log_path: Path | None = None
     try:
         if _head(source) != source_sha or _head(builder) != builder_sha:
@@ -371,7 +379,7 @@ def verify(args: argparse.Namespace) -> int:
             raise ValueError("simctl")
         destination = simulator_destination(json.loads(listing.stdout))
         derived = source / "derived"
-        log_path = temp / "ios-unsigned-compile.log"
+        log_path = build_log
         with log_path.open("w", encoding="utf-8") as log:
             receipt["stage"] = "kernel"
             build_simulator_kernel(source, log)
@@ -394,30 +402,54 @@ def verify(args: argparse.Namespace) -> int:
         receipt["status"] = "passed"
         receipt["stage"] = "passed"
         result = 0
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        subprocess.TimeoutExpired,
-        json.JSONDecodeError,
-    ):
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, subprocess.TimeoutExpired):
+            failure = "command timed out"
+        elif isinstance(exc, (OSError, subprocess.SubprocessError)):
+            failure = "command or file operation failed"
         receipt["outcome"] = "verification_failed"
-        if log_path is not None and log_path.exists():
+        if log_path is not None and log_path.is_file():
             _emit_failure(log_path.read_text(encoding="utf-8", errors="replace"))
     finally:
-        output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        with output.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(receipt, indent=2) + "\n")
+    if getattr(args, "json", False):
+        report = {"ok": result == 0, **receipt}
+        if result:
+            report["error"] = failure
+        print(json.dumps(report))
     return result
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkout", type=Path, required=True)
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+
+    def path_arg(raw: str) -> Path:
+        if not raw.strip():
+            raise argparse.ArgumentTypeError("path cannot be empty")
+        return Path(raw)
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--checkout", type=path_arg, required=True)
     parser.add_argument("--expected-source", required=True)
     parser.add_argument("--expected-builder", required=True)
-    parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--receipt", type=path_arg, required=True)
+    parser.add_argument("--json", action="store_true", help="print the verification result on stdout")
     try:
-        return verify(parser.parse_args())
-    except (OSError, ValueError):
+        options = [arg.partition("=")[0] for arg in argv if arg.startswith("--")]
+        if len(options) != len(set(options)):
+            parser.error("repeated option")
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code == 2 and "--json" in argv:
+            print(json.dumps({"ok": False, "stage": "arguments", "error": "invalid arguments"}))
+        raise
+    try:
+        return verify(args)
+    except (OSError, ValueError, RuntimeError) as exc:
+        if args.json:
+            error = str(exc) if isinstance(exc, ValueError) else "invalid checkout or receipt location"
+            print(json.dumps({"ok": False, "stage": "setup", "error": error}))
         return 1
 
 

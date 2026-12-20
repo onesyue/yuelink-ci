@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Run the complete Flutter corpus with independent compiler/cache lifetimes."""
 from __future__ import annotations
 
@@ -18,6 +17,7 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal
 from pathlib import Path
 
 REQUIRED_TESTS = {
@@ -56,11 +56,17 @@ GROUP_WEIGHT_BUDGET = _LIMITS["GROUP_WEIGHT_BUDGET"]
 
 
 
-def partition(root: Path) -> list[list[str]]:
+def _floor(actual: float, minimum: float, *, enabled: bool = True) -> dict:
+    return {"actual": actual, "minimum": minimum, "passed": actual >= minimum if enabled else None}
+
+
+def partition(root: Path, *, thresholds: dict | None = None) -> list[list[str]]:
     tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "test/"], cwd=root
+        ["git", "ls-files", "-z", "--", "test/"], cwd=root, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"]
     ).decode().split("\0")
     tests = sorted(p for p in tracked if p.endswith("_test.dart"))
+    if thresholds is not None:
+        thresholds["inventory_files"] = _floor(len(tests), MINIMUM_FILES)
     actual = sorted(str(p.relative_to(root)) for p in (root / "test").rglob("*_test.dart"))
     if tests != actual or len(tests) < MINIMUM_FILES:
         raise ValueError("test inventory differs from the complete tracked corpus or scan floor")
@@ -110,7 +116,8 @@ def grouped_plan(root: Path, inventory: list[list[str]]) -> tuple[dict, list[lis
             raise ValueError("unknown runtime binding")
         if hashlib.sha256((root / path).read_bytes()).hexdigest() != expected_hash:
             raise ValueError("reviewed grouping runtime lock mismatch")
-    tree = subprocess.check_output(["git", "rev-parse", "HEAD:lib"], cwd=root, text=True).strip()
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD:lib"], cwd=root, text=True,
+                                   timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"]).strip()
     if tree != data["lib_tree"]:
         raise ValueError("reviewed grouping runtime tree mismatch")
     return data, groups
@@ -123,7 +130,8 @@ def execution_plan(root: Path, inventory: list[list[str]]) -> tuple[dict, list[l
     grouped = json.loads(PLAN.read_text())
     expected = {path: hashlib.sha256((root / path).read_bytes()).hexdigest()
                 for (path,) in inventory}
-    tree = subprocess.check_output(["git", "rev-parse", "HEAD:lib"], cwd=root, text=True).strip()
+    tree = subprocess.check_output(["git", "rev-parse", "HEAD:lib"], cwd=root, text=True,
+                                   timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"]).strip()
     lock = {"pubspec.lock": hashlib.sha256((root / "pubspec.lock").read_bytes()).hexdigest()}
     if (grouped["files"] == expected and grouped["lib_tree"] == tree
             and grouped["runtime_files"] == lock):
@@ -207,7 +215,7 @@ def parse_job_shard(value: str) -> tuple[int, int] | None:
     if value == "":
         return None
     parts = value.split("/")
-    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+    if not re.fullmatch(r"[0-9]+/[0-9]+", value):
         raise ValueError("COVERAGE_JOB_SHARD must be index/count")
     index, count = int(parts[0]), int(parts[1])
     if count < 1 or index < 0 or index >= count:
@@ -357,28 +365,44 @@ def timeout_classification(report: Path) -> str:
     return "no_recorded_failure"
 
 
+def _lcov_source(raw: str, worker: Path) -> str:
+    if not raw.isprintable() or raw != raw.strip() or "\\" in raw or raw.endswith("/"):
+        raise ValueError("invalid LCOV source")
+    try:
+        return relative(raw, worker, "lib/")
+    except ValueError as exc:
+        raise ValueError("LCOV source escaped the exact application tree") from exc
+
+
 def coverage_rows(path: Path, worker: Path) -> set:
     rows = set()
     source = None
     line_hits: dict[str, bool] = {}
+    branch_hits: dict[str, bool] = {}
     totals: dict[str, int] = {}
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip() or line.startswith(("#", "TN:")):
+        if not line.strip() or line.startswith("#") or (source is None and line.startswith("TN:")):
             continue
+        if "\x00" in line:
+            raise ValueError(f"invalid LCOV record at line {number}")
         if line.startswith("SF:"):
             if source is not None:
                 raise ValueError(f"missing LCOV end_of_record before line {number}")
-            source = relative(line[3:], worker, "lib/")
+            source = _lcov_source(line[3:], worker)
         elif line == "end_of_record":
             if source is None:
                 raise ValueError(f"unexpected LCOV end_of_record at line {number}")
-            if ("LF" in totals and totals["LF"] != len(line_hits)
-                    or "LH" in totals and totals["LH"] != sum(line_hits.values())):
-                raise ValueError(f"LCOV line totals disagree with DA at line {number}")
+            for prefix, counters in (("L", line_hits), ("BR", branch_hits)):
+                if (totals.get(prefix + "F", len(counters)) != len(counters)
+                        or totals.get(prefix + "H", sum(counters.values())) != sum(counters.values())):
+                    raise ValueError(f"LCOV {prefix} totals disagree with counters at line {number}")
+            if "FNF" in totals and totals.get("FNH", 0) > totals["FNF"]:
+                raise ValueError(f"invalid LCOV function totals at line {number}")
             line_hits.clear()
+            branch_hits.clear()
             totals.clear()
             source = None
-        elif line.startswith(("LF:", "LH:")):
+        elif line.startswith(("LF:", "LH:", "BRF:", "BRH:", "FNF:", "FNH:")):
             kind, value = line.split(":", 1)
             if source is None or kind in totals or not re.fullmatch(r"[0-9]+", value):
                 raise ValueError(f"invalid LCOV {kind} at line {number}")
@@ -388,12 +412,12 @@ def coverage_rows(path: Path, worker: Path) -> set:
                 raise ValueError("coverage counter without source")
             kind, payload = line.split(":", 1)
             if kind == "DA":
-                match = re.fullmatch(r"([1-9][0-9]*),([0-9]+)(?:,[^,]+)?", payload)
+                match = re.fullmatch(r"([1-9][0-9]*),([0-9]+)(?:,[^,\s]+)?", payload)
             elif kind == "BRDA":
                 match = re.fullmatch(r"([1-9][0-9]*,e?[0-9]+,[^,]+),([0-9]+|-)", payload)
             else:
                 match = re.fullmatch(r"([0-9]+),(.+)", payload)
-            if match is None:
+            if match is None or not payload.rsplit(",", 1)[-1].strip():
                 raise ValueError(f"invalid LCOV {kind} at line {number}")
             key, hits = match.groups() if kind != "FNDA" else (match[2], match[1])
             rows.add((source, kind, key, False))
@@ -402,8 +426,11 @@ def coverage_rows(path: Path, worker: Path) -> set:
                 rows.add((source, kind, key, True))
             if kind == "DA":
                 line_hits[key] = covered or line_hits.get(key, False)
+            elif kind == "BRDA":
+                branch_hits[key] = covered or branch_hits.get(key, False)
         elif source is None or not re.fullmatch(
-            r"(?:(?:BRF|BRH|FNF|FNH):[0-9]+|(?:FN|FNL|FNA|VER):.+)", line
+            r"(?:FN:[1-9][0-9]*,\S.*|FNL:[0-9]+,[1-9][0-9]*(?:,[0-9]+)?|"
+            r"FNA:[0-9]+,[0-9]+,\S.*|VER:\S.*)", line
         ):
             raise ValueError(f"invalid LCOV record at line {number}")
     if source is not None:
@@ -429,8 +456,9 @@ def read_text(path: Path) -> str | None:
 def resource_snapshot() -> dict:
     """Visible host/cgroup evidence only; unavailable interfaces remain null."""
     cpu = os.cpu_count()
-    if hasattr(os, "sched_getaffinity"):
-        cpu = min(cpu or 1, len(os.sched_getaffinity(0)))
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None:
+        cpu = min(cpu or 1, len(affinity(0)))
     system = platform.system()
     cgroup = Path("/sys/fs/cgroup")
     membership = read_text(Path("/proc/self/cgroup"))
@@ -454,10 +482,12 @@ def resource_snapshot() -> dict:
     elif system == "Darwin":
         try:
             vm = subprocess.check_output(["vm_stat"], text=True, timeout=_LIMITS["COVERAGE_VM_STAT_TIMEOUT_SECONDS"])
-            page = int(re.search(r"page size of (\d+) bytes", vm)[1])
-            available = sum(int(re.search(rf"^{label}:\s+(\d+)\.", vm, re.MULTILINE)[1])
-                            for label in ("Pages free", "Pages inactive")) * page
-        except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+            page = re.search(r"page size of (\d+) bytes", vm)
+            free = re.search(r"^Pages free:\s+(\d+)\.", vm, re.MULTILINE)
+            inactive = re.search(r"^Pages inactive:\s+(\d+)\.", vm, re.MULTILINE)
+            if page and free and inactive:
+                available = (int(free[1]) + int(inactive[1])) * int(page[1])
+        except (OSError, subprocess.SubprocessError, ValueError):
             pass
     limits = []
     missing = []
@@ -540,7 +570,8 @@ def add_gitlinks(source: Path, worker: Path, revision: str,
     """Use the initialized exact local object stores, preserving real Gitlinks."""
     if depth > 8:
         raise ValueError("recursive Gitlink depth exceeds checkout budget")
-    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision], cwd=source)
+    tree = subprocess.check_output(["git", "ls-tree", "-r", "-z", revision], cwd=source,
+                                   timeout=_LIMITS["COVERAGE_GITLINK_TIMEOUT_SECONDS"])
     for record in tree.split(b"\0"):
         if not record.startswith(b"160000 "):
             continue
@@ -550,7 +581,8 @@ def add_gitlinks(source: Path, worker: Path, revision: str,
         original = source / path
         if path.is_absolute() or ".." in path.parts or original.is_symlink():
             raise ValueError("Gitlink escaped the exact source tree")
-        observed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=original).decode().strip()
+        observed = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=original,
+                                           timeout=_LIMITS["COVERAGE_GITLINK_TIMEOUT_SECONDS"]).decode().strip()
         if observed != pin:
             raise ValueError("initialized Gitlink does not match its source pin")
         target = worker / path
@@ -560,42 +592,90 @@ def add_gitlinks(source: Path, worker: Path, revision: str,
         add_gitlinks(original, target, pin, owned, depth + 1, output=output)
 
 
-def main() -> None:
+def _percent(value: str) -> Decimal:
+    if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,6})?", value) or Decimal(value) > 100:
+        raise argparse.ArgumentTypeError("expected 0 to 100 with at most six decimal places")
+    return Decimal(value)
+
+
+def _check_lines(report: dict, rows: set, minimum: Decimal | None, *, shard: bool = False) -> None:
+    summary = line_summary(rows)
+    report.update(summary)
+    found = summary["lines_found"]
+    # Offline summaries without a requested threshold have a fixed JSON schema.
+    if "thresholds" in report or minimum is not None:
+        thresholds = report.setdefault("thresholds", {})
+        thresholds["lines_found"] = _floor(found, 1, enabled=not shard)
+        if minimum is not None:
+            # Compare before rounding the display percentage. No lines is never 0%.
+            scaled_hits = 100 * summary["lines_hit"]
+            thresholds["line_percent"] = {
+                "actual": scaled_hits / found if found else None, "minimum": float(minimum),
+                "passed": found > 0 and scaled_hits >= minimum * found,
+            }
+    if not found and not shard:
+        raise ValueError("no application lines in LCOV")
+    if minimum is not None and not report["thresholds"]["line_percent"]["passed"]:
+        raise ValueError("line coverage below minimum")
+
+
+def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="print one JSON diagnostic on stdout")
     parser.add_argument("--lcov", type=Path, help="with --json, inspect an existing trace offline")
-    args = parser.parse_args()
-    if not args.json:
-        if args.lcov is not None:
-            parser.error("--lcov requires --json")
-        run_coverage()
-        return
+    parser.add_argument("--min-line-percent", type=_percent,
+                        help="with --json, require 0 to 100 (up to six decimal places) for an offline trace or full run")
+    try:
+        options = [arg.partition("=")[0] for arg in argv if arg.startswith("--")]
+        if len(options) != len(set(options)):
+            parser.error("repeated option")
+        args = parser.parse_args(argv)
+        if not args.json and (args.lcov is not None or args.min_line_percent is not None):
+            parser.error("--lcov and --min-line-percent require --json")
+        if args.min_line_percent is not None and args.lcov is None and os.environ.get("COVERAGE_JOB_SHARD"):
+            parser.error("--min-line-percent cannot be applied to an individual shard")
+    except SystemExit as exc:
+        if exc.code == 2 and "--json" in argv:
+            print(json.dumps({"ok": False, "error": "invalid arguments"}))
+        raise
+
+    report: dict = {}
     try:
         if args.lcov is None:
-            run_coverage(json_output=True)
+            run_coverage(json_output=args.json, report=report, minimum=args.min_line_percent)
             return
-        summary = line_summary(coverage_rows(args.lcov, Path.cwd()))
-        if not summary["lines_found"]:
-            print(json.dumps({"ok": False, **summary, "error": "no application lines in LCOV"}))
-            raise SystemExit(1)
-        print(json.dumps({"ok": True, **summary}))
-    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
-        print(json.dumps({"ok": False, "error": str(error)}))
+        _check_lines(report, coverage_rows(args.lcov, Path.cwd()), args.min_line_percent)
+        print(json.dumps({"ok": True, **report}))
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
+            KeyError, TypeError, IndexError, AttributeError) as error:
+        if args.json:
+            print(json.dumps({"ok": False, **report, "error": str(error), "error_type": type(error).__name__}))
+        else:
+            print(f"{type(error).__name__}: {error}", file=sys.stderr)
         raise SystemExit(1) from error
 
 
-def run_coverage(*, json_output: bool = False) -> None:
+def run_coverage(*, json_output: bool = False, report: dict | None = None,
+                 minimum: Decimal | None = None) -> None:
+    if report is None:
+        report = {}
+    thresholds: dict = {}
+    report["thresholds"] = thresholds
     # Keep stdout machine-readable even when Git, Flutter or lcov print progress.
     output = sys.stderr if json_output else None
     root = Path.cwd()
     out = root / "coverage/source-gate"
     out.mkdir(parents=True, exist_ok=False)
-    inventory = partition(root)
+    inventory = partition(root, thresholds=thresholds)
     subprocess.run(["git", "diff", "--exit-code", "HEAD", "--", "test", "lib", "pubspec.lock"],
-                   cwd=root, check=True, stdout=output)
+                   cwd=root, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
     plan, groups, mode, plan_path = execution_plan(root, inventory)
     shard = parse_job_shard(os.environ.get("COVERAGE_JOB_SHARD", ""))
     selected = select_shard(groups, shard)
+    report.update(shard=f"{shard[0]}/{shard[1]}" if shard else None,
+                  groups=len(selected), files=sum(len(tests) for _, tests in selected),
+                  inventory_groups=len(groups), inventory_files=len(inventory))
     (out / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
     assignments = {path: ("macos_integration" if path == MACOS_TEST else "source_contract")
                    for group in inventory for path in group}
@@ -623,10 +703,13 @@ def run_coverage(*, json_output: bool = False) -> None:
         receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
         raise
     receipt["workers"] = capacity
-    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).decode().strip()
+    source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
+                                     timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"]).decode().strip()
     spec = importlib.util.spec_from_file_location(
         "machine_counter", Path(__file__).resolve().parents[1] / "count-flutter-machine-tests.py"
     )
+    if spec is None or spec.loader is None or spec.origin is None:
+        raise RuntimeError("Flutter machine test counter unavailable")
     counter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(counter)
     stop = threading.Event()
@@ -635,7 +718,7 @@ def run_coverage(*, json_output: bool = False) -> None:
     union_lock = threading.Lock()
     receipt["source_sha"] = source
     receipt["sdk"] = json.loads(subprocess.check_output(["flutter", "--version", "--machine"], cwd=root, text=True, timeout=_LIMITS["COVERAGE_FLUTTER_VERSION_TIMEOUT_SECONDS"]))
-    if any(receipt["sdk"].get(key) != value for key, value in plan["sdk"].items()):
+    if not isinstance(receipt["sdk"], dict) or any(receipt["sdk"].get(key) != value for key, value in plan["sdk"].items()):
         raise ValueError("grouping SDK differs from reviewed baseline")
     receipt["counter_sha256"] = hashlib.sha256(Path(spec.origin).read_bytes()).hexdigest()
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
@@ -802,13 +885,15 @@ def run_coverage(*, json_output: bool = False) -> None:
                     elif isinstance(event, dict) and event.get("type") == "testStart":
                         event["test"]["id"] += offset
                         event["test"]["suiteID"] += offset
-                    elif isinstance(event, dict) and event.get("type") == "done" and part != len(leaves) - 1:
-                        continue
-                    elif isinstance(event, dict) and event.get("type") == "start" and part != 0:
+                    elif isinstance(event, dict) and (
+                        (event.get("type") == "done" and part != len(leaves) - 1)
+                        or (event.get("type") == "start" and part != 0)
+                    ):
                         continue
                     rewritten.append(json.dumps(event))
                 parts.append("\n".join(rewritten) + ("\n" if rewritten else ""))
-                coverage.append(half_lcov.read_text())
+                trace = half_lcov.read_text()
+                coverage.append(trace + ("\n" if trace and not trace.endswith("\n") else ""))
                 offset += max_id + 1
             report.write_text("".join(parts))
             lcov.write_text("".join(coverage))
@@ -854,11 +939,7 @@ def run_coverage(*, json_output: bool = False) -> None:
                 for i, line in enumerate(lines):
                     if not line.startswith("SF:"):
                         continue
-                    path = line[3:].strip()
-                    if path.startswith(str(worker) + "/"):
-                        path = path[len(str(worker)) + 1:]
-                    if not path.startswith("lib/") or ".." in Path(path).parts:
-                        raise ValueError("coverage source escaped the exact application tree")
+                    path = _lcov_source(line[3:].rstrip("\r\n"), worker)
                     lines[i] = "SF:" + path + "\n"
                 lcov.write_text("".join(lines))
                 rows = coverage_rows(lcov, worker)
@@ -866,7 +947,7 @@ def run_coverage(*, json_output: bool = False) -> None:
                     case_union.update(visible)
                     coverage_union.update(rows)
                 completed.append((index, observed, lcov))
-            subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=worker, check=True, stdout=output)
+            subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=worker, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
             return completed
         except BaseException:
             stop.set()
@@ -880,7 +961,7 @@ def run_coverage(*, json_output: bool = False) -> None:
             for index in range(capacity):
                 worker = Path(temporary).resolve() / f"source-{index}"
                 subprocess.run(["git", "worktree", "add", "--detach", str(worker), source],
-                               cwd=root, check=True, stdout=output)
+                               cwd=root, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
                 workers.append(worker)
                 add_gitlinks(root, worker, source, gitlinks, output=output)
                 subprocess.run(["flutter", "pub", "get", "--offline", "--enforce-lockfile"],
@@ -901,13 +982,15 @@ def run_coverage(*, json_output: bool = False) -> None:
                 for future in as_completed(futures):
                     completed.extend(future.result())
             for _, target in gitlinks:
-                subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=target, check=True, stdout=output)
+                subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=target, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
             expected_indexes = [index for index, _ in selected]
             if sorted(index for index, _, _ in completed) != expected_indexes:
                 raise ValueError(
                     "complete test corpus did not execute" if shard is None
                     else "coverage shard did not execute its groups")
             observed = sum(count for _, count, _ in completed)
+            report["tests_observed"] = observed
+            thresholds["tests_observed"] = _floor(observed, MINIMUM_TESTS, enabled=shard is None)
             if shard is None:
                 counter.enforce_floor(observed, MINIMUM_TESTS)
             else:
@@ -933,17 +1016,21 @@ def run_coverage(*, json_output: bool = False) -> None:
                 raise ValueError("full-corpus case/skip or coverage union differs from reviewed baseline")
             # Source-contract tests may execute no application library lines.
             # Flutter still emits their empty LCOV file; absent output refuses.
-            lines = line_summary(coverage_union)
-            if shard is None and not lines["lines_found"]:
-                raise ValueError("no application coverage collected from the complete corpus")
+            _check_lines(report, coverage_union, minimum, shard=shard is not None)
             nonempty = [path for _, _, path in sorted(completed) if path.stat().st_size]
             if not nonempty:
                 (root / "coverage/lcov.info").write_text("")
             else:
                 coverage = [argument for path in nonempty
                             for argument in ("--add-tracefile", str(path))]
-                subprocess.run(["lcov", *coverage, "--output-file", "coverage/lcov.info"],
-                               cwd=root, check=True, stdout=output)
+                merged = out / "merged.info"
+                subprocess.run(["lcov", *coverage, "--output-file", str(merged)],
+                               cwd=root, check=True, stdout=output, timeout=_LIMITS["COVERAGE_MERGE_TIMEOUT_SECONDS"])
+                merged_rows = coverage_rows(merged, root)
+                if ({row for row in merged_rows if row[1] == "DA"}
+                        != {row for row in coverage_union if row[1] == "DA"}):
+                    raise ValueError("merged LCOV lines differ from the executed groups")
+                merged.replace(root / "coverage/lcov.info")
             receipt["tests_complete"] = True
         finally:
             receipt["resources_after"] = resource_snapshot()
@@ -964,10 +1051,7 @@ def run_coverage(*, json_output: bool = False) -> None:
     receipt["cleanup_complete"] = True
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
     if json_output:
-        print(json.dumps({"ok": True, "tests_observed": observed,
-                          "shard": f"{shard[0]}/{shard[1]}" if shard else None,
-                          "groups": len(selected), "files": sum(len(tests) for _, tests in selected),
-                          "inventory_groups": len(groups), "inventory_files": len(inventory), **lines}))
+        print(json.dumps({"ok": True, **report}))
     else:
         print(f"Flutter tests observed: {observed}; complete file inventory: {len(groups)} groups/{len(inventory)} files", flush=True)
 
