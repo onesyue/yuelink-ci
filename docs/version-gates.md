@@ -78,3 +78,28 @@ The offline suite includes real OpenPGP and SSH signatures and a service-only
 Git history through both source admission and drift reporting. The source checker
 fixture is pinned in `tests/fixtures/source-version-gate/README.md`; set
 `SOURCE_VERSION_GATE_REPO=/path/to/yuelink` to test a source checkout directly.
+
+## Offline release manifest diff
+
+Compare a previous updater root with a proposed stable root or unsigned
+`update.candidate.json`. Pass the older file first.
+
+```bash
+python3 scripts/release_manifest_diff.py tests/fixtures/update-manifest-v1.3.256.json tests/fixtures/update-manifest-v1.json --json
+```
+
+The candidate's canonical `X.Y.Z` must increase numerically. Both files must
+have the nine reviewed platform keys, each with its versioned artifact URL
+and a lowercase SHA-256 digest. The aggregate `sha256SumsSha256` must be
+valid when present and must survive the upgrade if the older root has it.
+
+Omit `--json` for a human-readable diff. JSON includes `ok`, `exit_code` and
+`issues`. When both platform maps are readable, `added` and `removed` list
+reviewed keys. `changed` and `unchanged` compare valid payload digests, so
+versioned URL changes alone do not count as new binaries. Unexpected keys
+fail the check without disclosing their values.
+
+Exit 0 means the comparison passed, 1 indicates a regression or invalid
+input, and 2 indicates incorrect usage. This offline check neither verifies
+signatures nor downloads payloads. Release admission and closure checks
+still apply.
