@@ -64,6 +64,43 @@ class FlutterMachineCountTests(unittest.TestCase):
             ):
                 counter.count_test_starts(['{"type":"start"}', record, '{"type":"done","success":true}'])
 
+    def test_partial_json_preamble_cannot_hide_events(self):
+        for preamble in ('[{"event":', '[null', '{"type":"start"', '\ufeff{"type":"start"}'):
+            with self.subTest(preamble=preamble), self.assertRaisesRegex(counter.ProtocolError, "line 1"):
+                counter.count_test_starts([preamble, '{"type":"start"}', '{"type":"done","success":true}'])
+
+    def test_array_events_must_have_an_extension_event_name(self):
+        for entry in ([], [None], [{}], [{"type": "testStart"}], [{"event": " "}],
+                      [{"event": "ok"}, 1], [{"event": "ok", "params": []}],
+                      [{"event": "ok", "type": "done"}]):
+            with self.subTest(entry=entry), self.assertRaisesRegex(counter.ProtocolError, "line 2"):
+                counter.count_test_starts(
+                    ['{"type":"start"}', json.dumps(entry), '{"type":"done","success":true}']
+                )
+
+    def test_only_unique_nonnegative_integer_test_ids_are_counted(self):
+        start = '{"type":"start"}'
+        first = '{"type":"testStart","test":{"id":0}}'
+        done = '{"type":"done","success":true}'
+        for record in (
+            '{"type":"testStart"}', '{"type":" testStart"}', '{"type":"testStart","test":{}}',
+            *(json.dumps({"type": "testStart", "test": {"id": ident}})
+              for ident in (None, True, False, -1, 1.0, "1", [], {}, 0)),
+        ):
+            with self.subTest(record=record), self.assertRaisesRegex(counter.ProtocolError, "line 3"):
+                counter.count_test_starts([start, first, record, done])
+        self.assertEqual(counter.count_test_starts(iter([start, first, done])), 1)
+
+    def test_json_duplicate_test_never_exposes_a_partial_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "private-value"
+            record = '{"type":"testStart","test":{"id":42,"name":"private-value"}}\n'
+            path.write_text('{"type":"start"}\n' + record * 2 + '{"type":"done","success":true}')
+            report = self.diagnostic(path, code=1)
+            self.assertIsNone(report["tests_observed"])
+            self.assertIn("line 3", report["error"])
+            self.assertIsNone(self.diagnostic(path, "--json", code=2)["tests_observed"])
+
     def test_tool_preamble_and_array_protocol_events_are_accepted(self) -> None:
         with FIXTURE.open(encoding="utf-8") as stream:
             self.assertEqual(counter.count_test_starts(stream), 2)

@@ -57,6 +57,55 @@ class AuthStorageTests(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(actual))
         self.assertEqual(actual["platform_exclusions"], [verify.MAC_ONLY])
 
+    def test_log_framing_is_strict_utf8_with_physical_newlines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "machine"
+            tail = b"".join(json.dumps(e).encode() + b"\r\n" for e in events())
+            for byte in (b"\xff", b"\xc0\x80", b"\x80", "\u2028".encode(), "\u0085".encode()):
+                with self.subTest(byte=byte):
+                    log.write_bytes(b'{"type":"print","message":"' + SECRET.encode() + byte + b'"}\n' + tail)
+                    result = verify.summarize(log, root, 0)
+                    valid = byte in ("\u2028".encode(), "\u0085".encode())
+                    self.assertEqual(result["status"], "passed" if valid else "failed")
+                    self.assertEqual(result["protocol_diagnostics"]["non_json_lines"], int(not valid))
+                    self.assertNotIn(SECRET, json.dumps(result))
+
+    def test_malformed_numbers_and_nested_objects_fail_in_logs_and_sdk(self):
+        cases = ["NaN", "Infinity", "-Infinity", "1e999", '{"a":1,"a":2}', "[" * 2000]
+        for raw in cases:
+            with self.subTest(raw=raw[:16]):
+                sdk = '{"frameworkVersion":"3.47.8","extra":' + raw + "}"
+                code, receipt, _ = self.run_fixture(diagnostic=True, sdk=sdk)
+                self.assertEqual((code, receipt["stage"]), (1, "sdk"))
+                prefix = ('{"type":"print","extra":' + raw + '}\n').encode()
+                tail = [json.dumps(e).encode() for e in events()]
+                actual = verify._summarize_lines([prefix, *tail], ROOT, 0)
+                self.assertEqual(actual["status"], "failed")
+                self.assertFalse(actual["machine_complete"])
+
+    def test_contradictory_protocol_cannot_pass_with_successful_done(self):
+        for extra in (
+            {"type": "error", "testID": 0, "error": SECRET},
+            {"type": "start"}, {"type": " testDone"}, {"type": "done", "success": False},
+            {"type": "suite", "suite": {"id": -1, "path": SECRET}},
+        ):
+            with self.subTest(kind=extra["type"]):
+                data = events()
+                data.insert(2, extra)
+                code, receipt, _ = self.run_fixture(diagnostic=True, machine=data)
+                self.assertEqual(code, 1)
+                self.assertFalse(receipt["machine_complete"])
+                self.assertNotIn(SECRET, json.dumps(self.report))
+
+    def test_ids_must_be_nonnegative_integers_even_if_references_match(self):
+        for ident in (-1, True, 0.0, "0"):
+            with self.subTest(ident=ident):
+                data = events()
+                data[1]["test"]["id"] = data[2]["testID"] = ident
+                self.assertEqual(self.summary(data)["status"], "failed")
+        self.assertEqual(self.summary([{"type": "start"}, *events()])["status"], "passed")
+
     def test_failure_names_are_hashes_and_hidden_failures_fail(self):
         for hidden in (True, False):
             data = events()
@@ -113,7 +162,7 @@ class AuthStorageTests(unittest.TestCase):
         self.assertEqual(self.summary(skipped_required)["status"], "failed")
 
     def run_fixture(
-        self, failing_stage: str | None = None, interrupt: Exception | None = None,
+        self, failing_stage: str | None = None, interrupt: BaseException | None = None,
         *, diagnostic=False, sdk=None, machine=None,
     ):
         with tempfile.TemporaryDirectory() as directory:
@@ -256,6 +305,7 @@ class AuthStorageTests(unittest.TestCase):
             code, receipt, commands = self.run_fixture(stage)
             self.assertNotEqual(code, 0)
             self.assertEqual(receipt["status"], "failed")
+            self.assertEqual(receipt["exit_code"], 9)
             if stage != "machine":
                 self.assertFalse(any(c[:2] == ["flutter", "test"] for c in commands))
         code, receipt, _ = self.run_fixture(
@@ -263,6 +313,19 @@ class AuthStorageTests(unittest.TestCase):
         )
         self.assertEqual(code, 1)
         self.assertEqual(receipt["outcome"], "timeout")
+        self.assertIsNone(receipt["exit_code"])
+
+    def test_interrupted_stage_never_inherits_previous_success_code(self):
+        for stage, failure, outcome in (
+            ("pub", subprocess.TimeoutExpired([SECRET], 1), "timeout"),
+            ("slang", FileNotFoundError(SECRET), "verification_failed"),
+            ("machine", KeyboardInterrupt(), "cancelled"),
+        ):
+            with self.subTest(stage=stage):
+                code, receipt, _ = self.run_fixture(stage, failure, diagnostic=True)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.report["issues"], [outcome])
+                self.assertIsNone(receipt["exit_code"])
 
     def test_linux_auth_job_is_sha_based_and_receipt_only(self):
         import re
