@@ -425,10 +425,15 @@ class ReleaseSourceBindingBehaviorTests(unittest.TestCase):
         self.assertNotIn("attestation verify", result.gh_log)
 
     def test_dispatch_rejects_a_non_release_proof_tag(self) -> None:
+        for tag in ("v9.8.7-pre.1", "v9.08.7", "v9.8.7\n"):
+            with self.subTest(tag=tag):
+                self.assert_invalid_proof_tag(tag)
+
+    def assert_invalid_proof_tag(self, tag: str) -> None:
         result, output = self.run_binding(
             event="workflow_dispatch",
             dispatch_source=SOURCE,
-            proof=source_proof(releaseTag="v9.8.7-pre.1"),
+            proof=source_proof(releaseTag=tag),
         )
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(output, "")
@@ -455,6 +460,7 @@ class ReleaseSourceBindingBehaviorTests(unittest.TestCase):
     def test_missing_or_duplicate_annotation_binding_is_rejected(self) -> None:
         messages = (
             "YueLink public builder v9.8.7\nSOURCE_ATTESTATION_RUN_ID=12345",
+            f"ATTESTED_SOURCE_COMMIT={SOURCE}\nSOURCE_ATTESTATION_RUN_ID=12345\nSOURCE_ATTESTATION_RUN_ID=0",
             (
                 f"ATTESTED_SOURCE_COMMIT={SOURCE}\n"
                 f"ATTESTED_SOURCE_COMMIT={SOURCE}\n"

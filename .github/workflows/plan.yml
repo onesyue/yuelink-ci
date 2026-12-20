@@ -124,8 +124,10 @@ jobs:
             fi
             exec python3 "$tools/release_preflight.py" "${args[@]}"
           fi
+          # The private parity template has no builder checkout.
+          stable_tag='v(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}'
           if [[ "$REF" == refs/tags/* ]] &&
-             [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+             [[ ! "$REF_NAME" =~ ^$stable_tag$ ]]; then
             echo "::error::only stable vX.Y.Z release tags are supported; prerelease is retired"
             exit 1
           fi
@@ -184,8 +186,10 @@ jobs:
               echo "::error::source attestation proof is for $proof_source not $source_commit"
               exit 1
             fi
-            verify_tag="$(jq -er '.releaseTag' "$proof_file")"
-            [[ "$verify_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            # Validate before command substitution strips trailing newlines.
+            verify_tag="$(jq -er --arg pattern "$stable_tag" '
+              .releaseTag | strings | select(test("\\A" + $pattern + "\\z"))
+            ' "$proof_file")" || {
               echo "::error::source attestation proof release tag is not vX.Y.Z"
               exit 1
             }

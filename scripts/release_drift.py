@@ -35,8 +35,8 @@ _BRAND = _load_brand_literals()
 CHANNEL_URL = _BRAND.URL_UPDATE_MANIFEST
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
 MAX_MANIFEST_BYTES = _LIMITS["MAX_UPDATE_MANIFEST_BYTES"]
-STABLE_VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
-STABLE_TAG = re.compile("v" + STABLE_VERSION.pattern)
+STABLE_VERSION = re.compile(_LIMITS["STABLE_VERSION_PATTERN"])
+STABLE_TAG = re.compile(_LIMITS["STABLE_TAG_PATTERN"])
 
 
 def diagnostic(check: str, code: int, *issues: str, **details: object) -> int:
@@ -150,6 +150,7 @@ def main():
             raise ValueError("源码版本报告无效")
         source = _source_reasons(data["tag"], data["first_shipped_at"], time.time())
         regressed = tuple(map(int, data["version"].split("."))) < tuple(map(int, data["tag"][1:].split(".")))
+        missing_bump = data["first_shipped_at"] is not None and data["version"] == data["tag"][1:]
         stage = "channel_manifest"
         if args.manifest_file:
             with args.manifest_file.open("rb") as stream:
@@ -161,6 +162,8 @@ def main():
         reasons = _channel_reasons(data["tag"], channel) + source
         if regressed:
             reasons.append("source_regression")
+        if missing_bump:
+            reasons.append("source_version_unchanged")
         if args.json:
             failures = [reason for reason in reasons if reason != "untagged_recent"]
             return diagnostic("release_drift", int(bool(failures)), *failures,
@@ -176,6 +179,8 @@ def main():
             failures.append('master has shipped-source changes untagged for more than 24h')
         if regressed:
             failures.append('pubspec version is older than the latest release tag')
+        if missing_bump:
+            failures.append('shipped source changed without a pubspec version bump')
         for failure in failures:
             print('release drift: FAIL: ' + failure, file=sys.stderr)
         return int(bool(failures))

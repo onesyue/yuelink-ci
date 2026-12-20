@@ -82,7 +82,7 @@ SNAPSHOT_LIMIT_MARKERS = (
 )
 
 RELEASE_MARKERS = (
-    '[[ ! "$TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]',
+    '[[ ! "$TAG" =~ ^$stable_tag$ ]]',
     "prerelease 发布链已停用",
     'repos/onesyue/yuelink/git/ref/tags/$TAG',
     'repos/onesyue/yuelink/git/tags/$PRIVATE_TAG_OBJECT_SHA',
@@ -129,7 +129,7 @@ RELEASE_MARKERS = (
 )
 
 SOURCE_VERIFIER_MARKERS = (
-    '[[ "$TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+$ ]]',
+    '[[ "$TAG" =~ ^$stable_tag$ ]]',
     '"repos/$REPOSITORY/actions/runs/$RUN_ID"',
     "(.id | tostring) == $run",
     '"repos/$REPOSITORY/actions/workflows/source-attestation.yml"',
@@ -387,7 +387,11 @@ def source_snapshot_issues(release: str) -> list[str]:
         'tag_object="$(git -C "$repo" rev-parse --verify "refs/tags/$tag")"',
         'git -C "$repo" -c gpg.minTrustLevel=fully verify-tag "$tag_object"',
         'tagged_commit="$(git -C "$repo" rev-parse --verify "${tag_object}^{commit}")"',
-        'show "${tagged_commit}:pubspec.yaml"',
+        'git -C "$repo" cat-file tag "$tag_object"',
+        'show "${tagged_commit}:$name"',
+        'read_source_file pubspec.yaml',
+        'read_source_file CHANGELOG.md',
+        'python3 "$script_dir/check-release-changelog.py" "$tag" < "$metadata/CHANGELOG.md"',
     ):
         if marker not in version_text:
             issues.append(f"verify-source-version.sh missing {marker!r}")

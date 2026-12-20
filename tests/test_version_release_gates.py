@@ -11,6 +11,31 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ReleaseChangelogTests(unittest.TestCase):
+    def lint(self, body):
+        return subprocess.run(
+            ['python3', str(ROOT / 'scripts/check-release-changelog.py'), 'v1.2.3'],
+            input=body, capture_output=True,
+        )
+
+    def test_exact_heading_with_optional_date_or_eof(self):
+        for body in (b'## v1.2.3', b'# Releases\r\n## v1.2.3 - 2026-12-01\r\n',
+                     b'~~~md\n## v1.2.3\n~~~~\n## v1.2.3\n## v1.2.2'):
+            with self.subTest(body=body):
+                result = self.lint(body)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ambiguous_or_non_heading_entries_fail(self):
+        for body in (b'', b'## v1.2.30', b'## v1.2.3-pre.1', b'## v1.2.3+1',
+                     b'### v1.2.3', b'## v1.2.3\n## v1.2.3 - duplicate',
+                     b'  ```markdown\n## v1.2.3\n  ```', b'<!--\n## v1.2.3\n-->',
+                     b'## v1.2.3\n\xff'):
+            with self.subTest(body=body):
+                result = self.lint(body)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b'CHANGELOG.md', result.stderr)
+
+
 class SourceTagTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -30,7 +55,8 @@ class SourceTagTests(unittest.TestCase):
         self.git('config', 'user.signingkey', str(self.key))
         self.git('config', 'gpg.ssh.allowedSignersFile', str(allowed))
         (self.repo / 'pubspec.yaml').write_text('version: 1.2.3+4\n')
-        self.git('add', 'pubspec.yaml')
+        (self.repo / 'CHANGELOG.md').write_text('## v1.2.3 - 2026-12-01\n')
+        self.git('add', 'pubspec.yaml', 'CHANGELOG.md')
         self.git('commit', '-qm', 'fixture')
         self.sha = self.git('rev-parse', 'HEAD')
 
@@ -44,7 +70,25 @@ class SourceTagTests(unittest.TestCase):
 
     def test_signed_matching_tag_passes(self):
         self.git('tag', '-s', 'v1.2.3', '-m', 'release')
+        (self.repo / 'CHANGELOG.md').unlink()
         self.assertEqual(self.verify('v1.2.3').returncode, 0)
+
+    def test_uncommitted_changelog_cannot_supply_the_release_heading(self):
+        changelog = self.repo / 'CHANGELOG.md'
+        changelog.write_text('## v1.2.30\n')
+        self.git('commit', '-qam', 'wrong release')
+        self.git('tag', '-s', 'v1.2.3', '-m', 'release')
+        changelog.write_text('## v1.2.3\n')
+        result = self.verify('v1.2.3', self.git('rev-parse', 'HEAD'))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('CHANGELOG.md requires exactly one', result.stderr)
+
+    def test_signed_alias_and_nested_tag_fail(self):
+        self.git('tag', '-s', 'other', '-m', 'release')
+        self.git('update-ref', 'refs/tags/v1.2.3', self.git('rev-parse', 'other'))
+        self.assertIn('signed tag name', self.verify('v1.2.3').stderr)
+        self.git('tag', '-s', 'v1.2.4', 'other', '-m', 'nested')
+        self.assertIn('direct commit binding', self.verify('v1.2.4').stderr)
 
     def test_duplicate_version_declaration_is_rejected(self):
         (self.repo / 'pubspec.yaml').write_text('version: 1.2.3+4\nversion: invalid\n')
@@ -54,14 +98,14 @@ class SourceTagTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('multiple version declarations', result.stderr)
 
-    def test_failed_pubspec_read_cannot_accept_stdout(self):
+    def test_failed_metadata_read_cannot_accept_stdout(self):
         self.git('tag', '-s', 'v1.2.3', '-m', 'release')
         bin_dir = self.repo / 'bin'
         bin_dir.mkdir()
         git = bin_dir / 'git'
         git.write_text('''#!/bin/sh
 for arg do
-    if [ "$arg" = show ]; then
+    if [ "$arg" = "$FAILED_BLOB" ]; then
         "$REAL_GIT" "$@"
         exit 1
     fi
@@ -76,9 +120,12 @@ exec "$REAL_GIT" "$@"
         assert real_git is not None
         env = dict(os.environ, PATH=f'{bin_dir}{os.pathsep}{os.environ["PATH"]}',
                    REAL_GIT=real_git)
-        result = self.verify('v1.2.3', env=env)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('cannot read pubspec.yaml', result.stderr)
+        for name in ('pubspec.yaml', 'CHANGELOG.md'):
+            with self.subTest(name=name):
+                env['FAILED_BLOB'] = f'{self.sha}:{name}'
+                result = self.verify('v1.2.3', env=env)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f'cannot read {name}', result.stderr)
 
     def test_signed_wrong_version_and_wrong_sha_fail(self):
         self.git('tag', '-s', 'v1.2.4', '-m', 'release')
@@ -257,6 +304,28 @@ class SourceServiceIntegrationTests(unittest.TestCase):
 
 
 class WiringTests(unittest.TestCase):
+    def test_noncanonical_tags_fail_before_remote_or_source_reads(self):
+        sha = 'a' * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / 'called'
+            for name in ('gh', 'git'):
+                stub = Path(tmp) / name
+                stub.write_text('#!/bin/sh\ntouch "$MARKER"\nexit 1\n')
+                stub.chmod(0o755)
+            env = dict(os.environ, MARKER=str(marker), PATH=tmp + os.pathsep + os.environ['PATH'])
+            for tag in ('v01.2.3', 'v1.02.3', 'v1.2.03', 'v1.2.3+4', 'v1.2.3\n'):
+                for command in (
+                    ['bash', 'release.sh', tag],
+                    ['bash', 'scripts/verify-source-version.sh', tmp, tag, sha],
+                    ['bash', 'scripts/verify-source-attestation.sh', 'proof', tag, sha, sha, '1'],
+                    ['bash', 'scripts/resolve-release-tag.sh', tag, sha],
+                    ['python3', 'scripts/preserve-source-proof.py', tag, sha, sha, '1'],
+                ):
+                    with self.subTest(tag=tag, entry=command[1]):
+                        result = subprocess.run(command, env=env, cwd=ROOT, capture_output=True)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(marker.exists())
+
     def test_admission_precedes_public_tag_creation(self):
         source = (ROOT / 'release.sh').read_text()
         self.assertLess(source.index('bash scripts/verify-source-version.sh'), source.index('git tag -s'))

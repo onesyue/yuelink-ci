@@ -40,11 +40,12 @@ fi
 
 TAG="${1:-}"
 if [ "$ATTEST_ONLY" -eq 0 ]; then
-  if [ -z "$TAG" ]; then
+  if [ "$#" -ne 1 ] || [ -z "$TAG" ]; then
     echo "用法: ./release.sh <vX.Y.Z> | ./release.sh --attest <source40hex>"; exit 1
   fi
-  if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "::error::仅支持稳定版 vX.Y.Z；prerelease 发布链已停用: ${TAG}"
+  stable_tag="$(python3 scripts/constants.py STABLE_TAG_PATTERN)"
+  if [[ ! "$TAG" =~ ^$stable_tag$ ]]; then
+    echo "::error::仅支持稳定版 vX.Y.Z；prerelease 发布链已停用"
     exit 1
   fi
 fi
@@ -108,12 +109,10 @@ fi
 # Android's upgrade-compatible APK key. Apple Developer ID/notarization and
 # Windows Authenticode are optional publisher identities; each platform records
 # its actual mode and an unavailable platform never blocks unrelated artifacts.
-required_secrets=(SRC_DEPLOY_KEY R2_KEY_ID R2_APP_KEY CLOUDFLARE_R2_CONFIG_TOKEN)
-if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  required_secrets+=(
-    KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
-  )
-fi
+required_secrets=(
+  SRC_DEPLOY_KEY R2_KEY_ID R2_APP_KEY CLOUDFLARE_R2_CONFIG_TOKEN
+  KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+)
 configured_secrets="$(
   gh_read gh secret list -R onesyue/yuelink-ci --json name --jq '.[].name'
 )"

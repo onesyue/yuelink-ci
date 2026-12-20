@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from typing import Any
 
 REPOSITORY = "onesyue/yuelink-ci"
 SCRIPTS = Path(__file__).resolve().parent
-STABLE = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+\Z")
+STABLE = re.compile(runpy.run_path(str(SCRIPTS / "constants.py"))["STABLE_TAG_PATTERN"])
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 PROMOTION_STEP = "Sign root manifest and promote (in-pipeline)"
 

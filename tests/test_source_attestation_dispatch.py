@@ -349,6 +349,13 @@ class SourceAttestationDispatchTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "12345")
 
     def test_invalid_inputs_fail_before_remote_calls(self) -> None:
+        for tag in ("", "v01.2.3", "v1.02.3", "v1.2.03", "v1.2.3\n"):
+            for command in ("ensure", "find-green"):
+                with self.subTest(tag=tag, command=command):
+                    result = self.invoke(command, "--source-sha", SOURCE, "--builder-sha", BUILDER,
+                                         "--tag", tag)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(self.calls(), [])
         for bad in ("not-a-sha", SOURCE.upper(), ""):
             result = self.invoke("ensure", "--source-sha", bad, "--builder-sha", BUILDER)
             self.assertEqual(result.returncode, 2)
