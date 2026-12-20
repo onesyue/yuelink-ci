@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import sys
 from collections.abc import Iterable
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 
@@ -17,25 +21,39 @@ class ProtocolError(ValueError):
     pass
 
 
+def _unique_object(pairs):
+    event = dict(pairs)
+    if len(event) != len(pairs):
+        raise ValueError("duplicate field")
+    return event
+
+
+def _finite_number(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError("non-finite number")
+    return value
+
+
 def count_test_starts(lines: Iterable[str]) -> int:
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_object, parse_float=_finite_number,
+                               parse_constant=_finite_number)
     count = 0
     started = False
     done = False
     for line_number, line in enumerate(lines, start=1):
-        stripped = line.strip()
+        stripped = line.strip(" \t\r\n")
         if not stripped:
             continue
         try:
-            event = json.loads(stripped)
-        except json.JSONDecodeError as error:
+            event = decoder.decode(stripped)
+        except (ValueError, RecursionError) as error:
             # Flutter tooling may print dependency/build-hook status before the
             # machine protocol starts. Once the authenticated protocol stream
             # begins, any non-JSON line is corruption and must fail closed.
-            if not started:
+            if not started and isinstance(error, json.JSONDecodeError) and not stripped.startswith("{"):
                 continue
-            raise ProtocolError(
-                f"malformed Flutter machine JSON at line {line_number}: {error.msg}"
-            ) from error
+            raise ProtocolError(f"malformed Flutter machine JSON at line {line_number}") from None
         if not started:
             if not isinstance(event, dict) or event.get("type") != "start":
                 raise ProtocolError(
@@ -49,12 +67,16 @@ def count_test_starts(lines: Iterable[str]) -> int:
             )
         # Flutter also emits valid JSON arrays for VM service-extension events.
         # They are protocol records, but not testStart records.
-        if not isinstance(event, dict):
+        if isinstance(event, list):
             continue
-        event_type = event.get("type")
+        event_type = event.get("type") if isinstance(event, dict) else None
+        if not isinstance(event_type, str) or not event_type.strip():
+            raise ProtocolError(f"invalid Flutter machine event at line {line_number}")
         if event_type == "start":
             raise ProtocolError(f"duplicate Flutter protocol start at line {line_number}")
         if event_type == "testStart":
+            if "test" in event and not isinstance(event["test"], dict):
+                raise ProtocolError(f"invalid Flutter testStart at line {line_number}")
             count += 1
         elif event_type == "done":
             if event.get("success") is not True:
@@ -75,21 +97,47 @@ def enforce_floor(count: int, minimum: int) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("path", type=Path)
+    parser.add_argument("--json", action="store_true", help="print one JSON diagnostic on stdout")
     parser.add_argument(
         "--minimum",
         type=int,
         default=None,
         help="Ignored. Older callers may still pass a floor; this report does not enforce one.",
     )
-    args = parser.parse_args()
-    del args.minimum
-
-    with args.path.open(encoding="utf-8") as stream:
-        count = count_test_starts(stream)
+    if "--json" in sys.argv[1:]:
+        try:
+            with redirect_stderr(StringIO()):
+                args = parser.parse_args()
+        except SystemExit as exc:
+            if exc.code != 2:
+                raise
+            return _diagnostic(2, error="invalid arguments")
+    else:
+        args = parser.parse_args()
+    try:
+        with args.path.open(encoding="utf-8") as stream:
+            count = count_test_starts(stream)
+    except (ProtocolError, OSError, UnicodeError) as exc:
+        message = str(exc) if isinstance(exc, ProtocolError) else "cannot read Flutter machine report"
+        if args.json:
+            return _diagnostic(1, error=message)
+        print(message, file=sys.stderr)
+        return 1
+    if args.json:
+        return _diagnostic(0, count=count)
     print(f"Flutter tests observed: {count}")
     return 0
+
+
+def _diagnostic(code: int, *, count: int | None = None, error: str | None = None) -> int:
+    report = {"check": "flutter_machine_tests", "ok": code == 0, "exit_code": code,
+              "tests_observed": count}
+    if error:
+        report["error"] = error
+    print(json.dumps(report))
+    return code
 
 
 if __name__ == "__main__":

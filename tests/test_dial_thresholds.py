@@ -1,15 +1,15 @@
 """Exercise the workflow judgement with native-shaped reports and exit codes."""
 
 import json
+import math
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from scripts import dial_thresholds as dial
-
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = "vless-reality"
@@ -30,12 +30,55 @@ class DialThresholdTests(unittest.TestCase):
             (directory / (name + ".json")).write_text(json.dumps(data))
         return gate
 
-    def summarize(self, directory, *args):
+    def summarize(self, directory, *args, option="--summary-json"):
         return subprocess.run(
-            [sys.executable, str(ROOT / "scripts/dial_thresholds.py"), "--summary-json", str(directory), *args],
+            [sys.executable, str(ROOT / "scripts/dial_thresholds.py"), option, str(directory), *args],
             cwd=directory, capture_output=True, text=True, check=False, timeout=15,
             env={**os.environ, "DIALGATE_OUT": str(directory), "GITHUB_STEP_SUMMARY": str(directory / "summary")},
         )
+
+    def test_json_alias_is_read_only_for_valid_empty_and_malformed_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.fixture(directory)
+            candidate = directory / "candidate.json"
+            report = json.loads(candidate.read_text())
+            for sample in report["proxies"]["private-b"]["observations"]:
+                sample["latency_ms"] = 200
+            for raw, code, counts in ((json.dumps(report), 0, {"passed": 2}),
+                                      ("", 1, {"invalid_input": 1}),
+                                      ("private-value", 1, {"invalid_input": 1})):
+                candidate.write_text(raw)
+                before = {p.name: p.read_bytes() for p in directory.iterdir()}
+                result = self.summarize(directory, option="--json")
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout), {
+                    "check": "dial_thresholds", "exit_code": code, "counts": counts,
+                })
+                self.assertEqual({p.name: p.read_bytes() for p in directory.iterdir()}, before)
+
+    def test_decimal_latency_boundaries_do_not_drift_by_one_float(self):
+        for baseline, limit in ((333.4, 433.42), (333.6, 433.68), (0.1, 100.1)):
+            with self.subTest(baseline=baseline):
+                row = {"baseline_ok": 100, "candidate_ok": 100, "baseline_median_ms": baseline,
+                       "candidate_median_ms": limit}
+                self.assertTrue(dial.within_thresholds(row))
+                row["candidate_median_ms"] = math.nextafter(limit, math.inf)
+                self.assertFalse(dial.within_thresholds(row))
+
+    def test_even_median_does_not_shift_the_inclusive_limit(self):
+        for latency, code in ((435.24, 0), (math.nextafter(435.24, math.inf), 1)):
+            result, gate = self.run_dial([latency] * 100, base=[334.7] * 50 + [334.9] * 50)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(gate["rows"][0]["baseline_median_ms"], 334.8)
+
+    def test_json_usage_error_redacts_native_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.summarize(Path(tmp), "--native-status", "private-value", option="--json")
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(json.loads(result.stdout)["exit_code"], 2)
+            self.assertNotIn("private-value", result.stderr + result.stdout)
 
     def test_offline_summary_is_read_only_and_counts_each_protocol_once(self):
         with tempfile.TemporaryDirectory() as tmp:

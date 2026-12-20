@@ -17,7 +17,9 @@ import threading
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext, redirect_stderr
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 
 REQUIRED_TESTS = {
@@ -261,8 +263,14 @@ def relative(path: str, worker: Path, prefix: str) -> str:
     return str(candidate)
 
 
+def _machine_lines(report: Path) -> list[str]:
+    # Only physical newlines separate machine events. A Unicode separator can
+    # also occur inside a JSON string.
+    return report.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+
+
 def cases(report: Path, worker: Path, expected: list[str], counter) -> tuple[int, Counter]:
-    lines = report.read_text().splitlines()
+    lines = _machine_lines(report)
     count = counter.count_test_starts(lines)
     suites, started, finished, reached = {}, {}, set(), set()
     result = Counter()
@@ -330,7 +338,7 @@ def timeout_classification(report: Path) -> str:
     """Admit only known loading/coverage shutdown errors, never test failures."""
     suites, started = {}, {}
     engine_errors = 0
-    for line in report.read_text().splitlines():
+    for line in _machine_lines(report):
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
@@ -380,11 +388,11 @@ def coverage_rows(path: Path, worker: Path) -> set:
     line_hits: dict[str, bool] = {}
     branch_hits: dict[str, bool] = {}
     totals: dict[str, int] = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        if re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]", line):
+            raise ValueError(f"invalid LCOV record at line {number}")
         if not line.strip() or line.startswith("#") or (source is None and line.startswith("TN:")):
             continue
-        if "\x00" in line:
-            raise ValueError(f"invalid LCOV record at line {number}")
         if line.startswith("SF:"):
             if source is not None:
                 raise ValueError(f"missing LCOV end_of_record before line {number}")
@@ -414,7 +422,7 @@ def coverage_rows(path: Path, worker: Path) -> set:
             if kind == "DA":
                 match = re.fullmatch(r"([1-9][0-9]*),([0-9]+)(?:,[^,\s]+)?", payload)
             elif kind == "BRDA":
-                match = re.fullmatch(r"([1-9][0-9]*,e?[0-9]+,[^,]+),([0-9]+|-)", payload)
+                match = re.fullmatch(r"([1-9][0-9]*,e?[0-9]+,[^,\s][^,]*),([0-9]+|-)", payload)
             else:
                 match = re.fullmatch(r"([0-9]+),(.+)", payload)
             if match is None or not payload.rsplit(",", 1)[-1].strip():
@@ -628,13 +636,14 @@ def main(argv: list[str] | None = None) -> None:
                         help="with --json, require 0 to 100 (up to six decimal places) for an offline trace or full run")
     try:
         options = [arg.partition("=")[0] for arg in argv if arg.startswith("--")]
-        if len(options) != len(set(options)):
-            parser.error("repeated option")
-        args = parser.parse_args(argv)
-        if not args.json and (args.lcov is not None or args.min_line_percent is not None):
-            parser.error("--lcov and --min-line-percent require --json")
-        if args.min_line_percent is not None and args.lcov is None and os.environ.get("COVERAGE_JOB_SHARD"):
-            parser.error("--min-line-percent cannot be applied to an individual shard")
+        with redirect_stderr(StringIO()) if "--json" in argv else nullcontext():
+            if len(options) != len(set(options)):
+                parser.error("repeated option")
+            args = parser.parse_args(argv)
+            if not args.json and (args.lcov is not None or args.min_line_percent is not None):
+                parser.error("--lcov and --min-line-percent require --json")
+            if args.min_line_percent is not None and args.lcov is None and os.environ.get("COVERAGE_JOB_SHARD"):
+                parser.error("--min-line-percent cannot be applied to an individual shard")
     except SystemExit as exc:
         if exc.code == 2 and "--json" in argv:
             print(json.dumps({"ok": False, "error": "invalid arguments"}))
@@ -650,7 +659,12 @@ def main(argv: list[str] | None = None) -> None:
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
             KeyError, TypeError, IndexError, AttributeError) as error:
         if args.json:
-            print(json.dumps({"ok": False, **report, "error": str(error), "error_type": type(error).__name__}))
+            # System errors and failed subprocesses can contain local paths or
+            # entire command lines. Only expose the offline validator's messages.
+            message = "coverage run failed"
+            if args.lcov is not None:
+                message = str(error) if type(error) is ValueError else "cannot read LCOV input"
+            print(json.dumps({"ok": False, **report, "error": message, "error_type": type(error).__name__}))
         else:
             print(f"{type(error).__name__}: {error}", file=sys.stderr)
         raise SystemExit(1) from error
@@ -664,12 +678,14 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
     report["thresholds"] = thresholds
     # Keep stdout machine-readable even when Git, Flutter or lcov print progress.
     output = sys.stderr if json_output else None
+    # A dirty checkout must fail the gate without including source in diagnostics.
+    diff_output = subprocess.DEVNULL if json_output else None
     root = Path.cwd()
     out = root / "coverage/source-gate"
     out.mkdir(parents=True, exist_ok=False)
     inventory = partition(root, thresholds=thresholds)
     subprocess.run(["git", "diff", "--exit-code", "HEAD", "--", "test", "lib", "pubspec.lock"],
-                   cwd=root, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
+                   cwd=root, check=True, stdout=diff_output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
     plan, groups, mode, plan_path = execution_plan(root, inventory)
     shard = parse_job_shard(os.environ.get("COVERAGE_JOB_SHARD", ""))
     selected = select_shard(groups, shard)
@@ -866,7 +882,7 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
             for part, (half_report, half_lcov) in enumerate(leaves):
                 max_id = 0
                 rewritten = []
-                for line in half_report.read_text().splitlines():
+                for line in _machine_lines(half_report):
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
@@ -947,7 +963,7 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                     case_union.update(visible)
                     coverage_union.update(rows)
                 completed.append((index, observed, lcov))
-            subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=worker, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
+            subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=worker, check=True, stdout=diff_output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
             return completed
         except BaseException:
             stop.set()
@@ -982,7 +998,7 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                 for future in as_completed(futures):
                     completed.extend(future.result())
             for _, target in gitlinks:
-                subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=target, check=True, stdout=output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
+                subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=target, check=True, stdout=diff_output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
             expected_indexes = [index for index, _ in selected]
             if sorted(index for index, _, _ in completed) != expected_indexes:
                 raise ValueError(

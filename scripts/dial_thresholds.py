@@ -5,10 +5,12 @@ import json
 import math
 import os
 import runpy
-import statistics
 import subprocess
 import sys
 from collections import Counter
+from contextlib import redirect_stderr
+from decimal import Decimal
+from io import StringIO
 from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -29,7 +31,9 @@ TABLE_DIVIDER = "|---|---|---:|---:|---:|---:|:---:|"
 def latency_limit(baseline):
     if baseline is None or baseline == 0:
         return None
-    limit = max(baseline * LATENCY_GROWTH_FACTOR, baseline + LATENCY_SLACK_MS)
+    # Round the decimal limit once, so equality passes and the next float fails.
+    ms = Decimal(str(baseline))
+    limit = float(max(ms * Decimal(str(LATENCY_GROWTH_FACTOR)), ms + LATENCY_SLACK_MS))
     if not math.isfinite(limit):
         raise ValueError("延迟上限超出数值范围")
     return limit
@@ -84,10 +88,17 @@ def measured_median(report, row, role):
     try:
         if any(type(ms) not in (float, int) or not math.isfinite(ms) or ms < 0 for ms in successes):
             raise ValueError("invalid measured latency")
-        median = statistics.median(successes) if successes else None
-        if median is not None and not math.isfinite(median):
+        if not successes:
+            return None
+        successes.sort()
+        middle = len(successes) // 2
+        if len(successes) % 2:
+            return successes[middle]
+        left, right = successes[middle - 1], successes[middle]
+        # Preserve the native numeric range check before decimal averaging.
+        if not math.isfinite((left + right) / 2):
             raise ValueError("延迟中位数超出数值范围")
-        return median
+        return float((Decimal(str(left)) + Decimal(str(right))) / 2)
     except OverflowError as exc:
         raise ValueError("延迟采样超出数值范围") from exc
 
@@ -190,12 +201,23 @@ def resolve_command(command):
 
 
 def summarize(command):
-    parser = argparse.ArgumentParser(description="只读检查本地拨号证据，不运行拨号命令")
-    parser.add_argument("--summary-json", type=Path, required=True, metavar="DIR",
+    parser = argparse.ArgumentParser(description="只读检查本地拨号证据，不运行拨号命令", allow_abbrev=False)
+    parser.add_argument("--summary-json", "--json", type=Path, required=True, metavar="DIR",
                         help="包含 gate.json、baseline.json、candidate.json 的目录")
     parser.add_argument("--native-status", type=int, choices=(0, 1), default=0,
                         help="原生退出码，默认 0。退出码为 1 时还需提供 native.stderr")
-    args = parser.parse_args(command)
+    if any(arg.partition("=")[0] == "--json" for arg in command):
+        try:
+            # argparse may echo untrusted argument values on errors.
+            with redirect_stderr(StringIO()):
+                args = parser.parse_args(command)
+        except SystemExit as exc:
+            if exc.code != 2:
+                raise
+            print(json.dumps({"check": "dial_thresholds", "counts": {"invalid_arguments": 1}, "exit_code": 2}))
+            return 2
+    else:
+        args = parser.parse_args(command)
     try:
         if args.native_status == 1:
             last_error = ""
@@ -213,7 +235,7 @@ def summarize(command):
 
 
 def main(command):
-    if command and command[0].partition("=")[0] in ("--summary-json", "--native-status", "-h", "--help"):
+    if command and command[0].partition("=")[0] in ("--summary-json", "--json", "--native-status", "-h", "--help"):
         return summarize(command)
     if not command or not os.environ.get("DIALGATE_OUT"):
         print("缺少拨号命令或 DIALGATE_OUT 目录", file=sys.stderr)
