@@ -40,6 +40,7 @@ ISOLATED = REQUIRED_TESTS | {
     "test/services/rotating_log_file_test.dart",
 }
 PLAN = Path(__file__).resolve().parents[2] / "tests/fixtures/flutter-coverage-groups-20261028.json"
+COUNTER_PATH = Path(__file__).resolve().parents[1] / "count-flutter-machine-tests.py"
 # This accepted control is immutable. A corrupt plan must not select a different
 # execution mode merely because its source bindings no longer match.
 GROUPED_PLAN_SHA256 = "818d2d37d03aa6666595fb4e8af16881c971d4d8865702e0543ab95a77fdd584"
@@ -253,18 +254,19 @@ def relative(path: str, worker: Path, prefix: str) -> str:
     return str(candidate)
 
 
+def load_counter():
+    spec = importlib.util.spec_from_file_location("machine_counter", COUNTER_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Flutter machine counter is unavailable")
+    counter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(counter)
+    return counter
+
+
 def cases(report: Path, worker: Path, expected: list[str], counter) -> tuple[int, Counter]:
-    lines = report.read_text().splitlines()
-    count = counter.count_test_starts(lines)
     suites, started, finished, reached = {}, {}, set(), set()
     result = Counter()
-    for line in lines:
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue  # The canonical parser rejects corruption after start.
-        if not isinstance(event, dict):
-            continue
+    for event in counter.machine_events(report.read_text(encoding="utf-8").split("\n")):
         kind = event.get("type")
         if kind == "suite":
             suite = event["suite"]
@@ -274,14 +276,14 @@ def cases(report: Path, worker: Path, expected: list[str], counter) -> tuple[int
             suites[suite["id"]] = path
         elif kind == "testStart":
             test = event["test"]
-            if test["id"] in started or test["suiteID"] not in suites:
-                raise ValueError("duplicate test or missing suite identity")
+            if test.get("suiteID") not in suites or not isinstance(test.get("name"), str):
+                raise ValueError("missing suite identity or test name")
             started[test["id"]] = test
         elif kind == "testDone":
             identity = event["testID"]
             if identity not in started or identity in finished or event["result"] != "success":
                 raise ValueError("missing/duplicate/failed test terminal")
-            if type(event["hidden"]) is not bool or type(event["skipped"]) is not bool:
+            if "hidden" not in event or "skipped" not in event:
                 raise ValueError("invalid visible/skip classification")
             finished.add(identity)
             if not event["hidden"]:
@@ -291,7 +293,7 @@ def cases(report: Path, worker: Path, expected: list[str], counter) -> tuple[int
                 result[(path, test["name"].replace(str(worker), "<source>"), event["skipped"])] += 1
     if finished != set(started) or reached != set(expected) or set(suites.values()) != set(expected):
         raise ValueError("requested file or test terminal missing")
-    return count, result
+    return len(started), result
 
 
 ENGINE_SHUTDOWN_ERRORS = {
@@ -318,28 +320,38 @@ def recoverable(exit_code: int, classification: str) -> bool:
     return exit_code == TIMEOUT_EXIT_CODE and classification == "no_recorded_failure"
 
 
-def timeout_classification(report: Path) -> str:
-    """Admit only known loading/coverage shutdown errors, never test failures."""
+def timeout_classification(report: Path, counter=None) -> str:
+    """Admit only known loading/coverage shutdown errors, never corrupt evidence."""
+    if counter is None:
+        counter = load_counter()
+    try:
+        with report.open(encoding="utf-8") as stream:
+            return classify_events(counter.machine_events(stream, partial=True))
+    except ValueError:
+        return "malformed_report"
+
+
+def classify_events(events) -> str:
     suites, started = {}, {}
     engine_errors = 0
-    for line in report.read_text().splitlines():
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict):
-            continue
+    for event in events:
         kind = event.get("type")
         if kind == "suite":
-            suite = event.get("suite", {})
-            suites[suite.get("id")] = suite.get("path")
+            suite = event["suite"]
+            if suite["id"] in suites:
+                return "malformed_report"
+            suites[suite["id"]] = suite["path"]
         elif kind == "testStart":
-            test = event.get("test", {})
-            started[test.get("id")] = test
+            test = event["test"]
+            if test.get("suiteID") not in suites or not test.get("name"):
+                return "malformed_report"
+            started[test["id"]] = test
         elif kind == "testDone" and event.get("result") in {"failure", "error"}:
             return "recorded_failure"
         elif kind == "error":
-            test = started.get(event.get("testID"), {})
+            if type(event.get("testID")) is not int or not isinstance(event.get("error"), str):
+                return "recorded_failure"
+            test = started.get(event["testID"], {})
             path = suites.get(test.get("suiteID"))
             if (not isinstance(path, str) or not path
                     or test.get("name") != "loading " + path
@@ -357,18 +369,27 @@ def timeout_classification(report: Path) -> str:
     return "no_recorded_failure"
 
 
-def coverage_rows(path: Path, worker: Path) -> set:
+def coverage_rows(path: Path, worker: Path, *, workspace: bool = False) -> set:
     rows = set()
     source = None
     line_hits: dict[str, bool] = {}
     totals: dict[str, int] = {}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", line):
+            raise ValueError(f"invalid LCOV control character at line {number}")
         if not line.strip() or line.startswith(("#", "TN:")):
             continue
         if line.startswith("SF:"):
             if source is not None:
                 raise ValueError(f"missing LCOV end_of_record before line {number}")
-            source = relative(line[3:], worker, "lib/")
+            raw = line[3:]
+            if raw != raw.strip() or raw.endswith("/") or "\\" in raw:
+                raise ValueError(f"invalid LCOV source at line {number}")
+            # The live gate accepts only the application tree. Offline workspace
+            # comparisons may also include Dart packages under packages/<name>.
+            source = relative(raw, worker, "" if workspace else "lib/")
+            if not re.fullmatch(r"(?:packages/[^/]+/)?lib/.+", source):
+                raise ValueError(f"invalid LCOV source at line {number}")
         elif line == "end_of_record":
             if source is None:
                 raise ValueError(f"unexpected LCOV end_of_record at line {number}")
@@ -382,10 +403,12 @@ def coverage_rows(path: Path, worker: Path) -> set:
             kind, value = line.split(":", 1)
             if source is None or kind in totals or not re.fullmatch(r"[0-9]+", value):
                 raise ValueError(f"invalid LCOV {kind} at line {number}")
+            if len(value) > 20:
+                raise ValueError(f"invalid LCOV {kind} at line {number}")
             totals[kind] = int(value)
         elif line.startswith(("DA:", "BRDA:", "FNDA:")):
             if source is None:
-                raise ValueError("coverage counter without source")
+                raise ValueError(f"LCOV counter without source at line {number}")
             kind, payload = line.split(":", 1)
             if kind == "DA":
                 match = re.fullmatch(r"([1-9][0-9]*),([0-9]+)(?:,[^,]+)?", payload)
@@ -403,7 +426,8 @@ def coverage_rows(path: Path, worker: Path) -> set:
             if kind == "DA":
                 line_hits[key] = covered or line_hits.get(key, False)
         elif source is None or not re.fullmatch(
-            r"(?:(?:BRF|BRH|FNF|FNH):[0-9]+|(?:FN|FNL|FNA|VER):.+)", line
+            r"(?:(?:BRF|BRH|FNF|FNH):[0-9]+|FN:[0-9]+,.+|FNL:[0-9]+,[0-9]+(?:,[0-9]+)?"
+            r"|FNA:[0-9]+,[0-9]+,.+|VER:.+)", line
         ):
             raise ValueError(f"invalid LCOV record at line {number}")
     if source is not None:
@@ -417,6 +441,32 @@ def line_summary(rows: set) -> dict:
     found, hit = counts[False], counts[True]
     return {"lines_found": found, "lines_hit": hit,
             "line_percent": round(100 * hit / found, 2) if found else None}
+
+
+def package_deltas(rows: set, baseline: set) -> dict:
+    """Compare deduplicated DA counters, rounding only the final difference."""
+    def packages(trace: set) -> dict:
+        grouped = {}
+        for row in trace:
+            source, kind, _, _ = row
+            if kind == "DA":
+                name = "." if source.startswith("lib/") else source.split("/", 2)[1]
+                grouped.setdefault(name, set()).add(row)
+        return grouped
+
+    before, after = packages(baseline), packages(rows)
+    result = {}
+    for name in sorted(before.keys() | after.keys()):
+        old = line_summary(before.get(name, set()))
+        new = line_summary(after.get(name, set()))
+        delta = None
+        if old["lines_found"] and new["lines_found"]:
+            delta = round(100 * (new["lines_hit"] / new["lines_found"]
+                                 - old["lines_hit"] / old["lines_found"]), 2)
+        result[name] = {"baseline": old, "current": new, "delta_pp": delta,
+                        "lines_found_delta": new["lines_found"] - old["lines_found"],
+                        "lines_hit_delta": new["lines_hit"] - old["lines_hit"]}
+    return result
 
 
 def read_text(path: Path) -> str | None:
@@ -564,27 +614,41 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="print one JSON diagnostic on stdout")
     parser.add_argument("--lcov", type=Path, help="with --json, inspect an existing trace offline")
+    parser.add_argument("--baseline-lcov", type=Path,
+                        help="with --json, compare line coverage (delta_pp in percentage points). "
+                             "Use . for lib/ and package names for offline packages/<name>/lib/")
     args = parser.parse_args()
     if not args.json:
-        if args.lcov is not None:
-            parser.error("--lcov requires --json")
+        if args.lcov is not None or args.baseline_lcov is not None:
+            parser.error("--lcov and --baseline-lcov require --json")
         run_coverage()
         return
+    diagnostic = {}
     try:
+        baseline = None
+        if args.baseline_lcov is not None:
+            baseline = coverage_rows(args.baseline_lcov, Path.cwd(), workspace=args.lcov is not None)
+            if not line_summary(baseline)["lines_found"]:
+                raise ValueError("no application lines in baseline LCOV")
         if args.lcov is None:
-            run_coverage(json_output=True)
+            run_coverage(json_output=True, diagnostic=diagnostic, baseline=baseline)
             return
-        summary = line_summary(coverage_rows(args.lcov, Path.cwd()))
-        if not summary["lines_found"]:
-            print(json.dumps({"ok": False, **summary, "error": "no application lines in LCOV"}))
-            raise SystemExit(1)
-        print(json.dumps({"ok": True, **summary}))
+        rows = coverage_rows(args.lcov, Path.cwd(), workspace=baseline is not None)
+        diagnostic.update(line_summary(rows))
+        if baseline is not None:
+            diagnostic["packages"] = package_deltas(rows, baseline)
+        if not diagnostic["lines_found"]:
+            raise ValueError("no application lines in LCOV")
+        print(json.dumps({"ok": True, **diagnostic}))
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
-        print(json.dumps({"ok": False, "error": str(error)}))
+        if isinstance(error, subprocess.TimeoutExpired):
+            diagnostic["timed_out"] = True
+        print(json.dumps({"ok": False, "error": str(error), **diagnostic}))
         raise SystemExit(1) from error
 
 
-def run_coverage(*, json_output: bool = False) -> None:
+def run_coverage(*, json_output: bool = False, diagnostic: dict | None = None,
+                 baseline: set | None = None) -> None:
     # Keep stdout machine-readable even when Git, Flutter or lcov print progress.
     output = sys.stderr if json_output else None
     root = Path.cwd()
@@ -596,6 +660,13 @@ def run_coverage(*, json_output: bool = False) -> None:
     plan, groups, mode, plan_path = execution_plan(root, inventory)
     shard = parse_job_shard(os.environ.get("COVERAGE_JOB_SHARD", ""))
     selected = select_shard(groups, shard)
+    if diagnostic is None:
+        diagnostic = {}
+    diagnostic.update(shard=f"{shard[0]}/{shard[1]}" if shard else None,
+                      groups=len(selected), files=sum(len(tests) for _, tests in selected),
+                      inventory_groups=len(groups), inventory_files=len(inventory),
+                      groups_completed=0, tests_observed=0, visible_skips=0, hidden=0,
+                      failed_attempts={})
     (out / "inventory.json").write_text(json.dumps(inventory, indent=2) + "\n")
     assignments = {path: ("macos_integration" if path == MACOS_TEST else "source_contract")
                    for group in inventory for path in group}
@@ -624,24 +695,32 @@ def run_coverage(*, json_output: bool = False) -> None:
         raise
     receipt["workers"] = capacity
     source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root).decode().strip()
-    spec = importlib.util.spec_from_file_location(
-        "machine_counter", Path(__file__).resolve().parents[1] / "count-flutter-machine-tests.py"
-    )
-    counter = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(counter)
+    counter = load_counter()
     stop = threading.Event()
     case_union = Counter()
     coverage_union = set()
     union_lock = threading.Lock()
     receipt["source_sha"] = source
     receipt["sdk"] = json.loads(subprocess.check_output(["flutter", "--version", "--machine"], cwd=root, text=True, timeout=_LIMITS["COVERAGE_FLUTTER_VERSION_TIMEOUT_SECONDS"]))
-    if any(receipt["sdk"].get(key) != value for key, value in plan["sdk"].items()):
+    if not isinstance(receipt["sdk"], dict) or any(
+            receipt["sdk"].get(key) != value for key, value in plan["sdk"].items()):
         raise ValueError("grouping SDK differs from reviewed baseline")
-    receipt["counter_sha256"] = hashlib.sha256(Path(spec.origin).read_bytes()).hexdigest()
+    receipt["counter_sha256"] = hashlib.sha256(COUNTER_PATH.read_bytes()).hexdigest()
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
 
     def execute(worker: Path, assignments: list[tuple[int, list[str]]]) -> list[tuple[int, int, Path]]:
         completed = []
+
+        def record_failure(report: Path, code: int | None) -> str:
+            classification = timeout_classification(report, counter)
+            failure = {"classification": classification, "exit_code": code, "report": report.name}
+            attempt = report.stem.removesuffix(".initial")
+            with union_lock:
+                diagnostic["failed_attempts"][attempt] = {
+                    **failure, "timed_out": code is None or code == TIMEOUT_EXIT_CODE,
+                }
+            (out / f"{attempt}.timeout.json").write_text(json.dumps(failure, indent=2) + "\n")
+            return classification
 
         def clear_compiler_cache() -> None:
             cache = worker / "build/test_cache"
@@ -672,6 +751,10 @@ def run_coverage(*, json_output: bool = False) -> None:
                     result = run_flutter_worker(
                         timed_command(command, out / f"{attempt}.resource.txt"), worker, log)
                 group_receipt["exit_code"] = result.returncode
+            except subprocess.TimeoutExpired:
+                # The outer worker deadline is not a recoverable Flutter exit.
+                record_failure(report, None)
+                raise
             finally:
                 raw_resource = read_text(out / f"{attempt}.resource.txt")
                 metrics = {}
@@ -697,50 +780,31 @@ def run_coverage(*, json_output: bool = False) -> None:
             shutil.copyfile(report, original)
             if lcov is not None and lcov.is_file():
                 shutil.copyfile(lcov, out / f"{attempt}.initial.info")
-            classification = timeout_classification(original)
-            (out / f"{attempt}.timeout.json").write_text(json.dumps({
-                "classification": classification, "exit_code": exit_code, "report": original.name,
-            }, indent=2) + "\n")
-            return classification
+            return record_failure(original, exit_code)
 
         def retry_single(index: int, attempt: str, path: str) -> tuple[Path, Path]:
-            """Re-run one file once after an engine shutdown fault; never twice."""
+            """Report the retry's own evidence, even if its failure mode changed."""
             retry_report = out / f"{attempt}.retry.jsonl"
             retry_lcov = out / f"{attempt}.retry.info"
             result = invoke(index, [path], retry_report, retry_lcov)
-            if result.returncode:
-                clear_compiler_cache()
-                classification = timeout_classification(retry_report)
-                (out / f"{attempt}.retry.timeout.json").write_text(json.dumps({
-                    "classification": classification, "exit_code": result.returncode,
-                    "report": retry_report.name,
-                }, indent=2) + "\n")
-                if classification == "recorded_failure":
-                    raise ValueError(f"single-file retry for {path} recorded a failure; see {retry_report.name}")
+            code = result.returncode
+            if not code:
+                return retry_report, retry_lcov
+            clear_compiler_cache()
+            classification = record_failure(retry_report, code)
+            if classification == "recorded_failure":
+                raise ValueError(f"single-file retry for {path} recorded a failure; see {retry_report.name}")
+            if not recoverable(code, classification):
+                raise ValueError(
+                    f"single-file retry for {path} failed (exit {code}, {classification}); "
+                    f"see {retry_report.name}")
+            if classification == "engine_shutdown_fault":
                 raise ValueError(
                     f"engine shutdown fault timed out for file {path}; "
                     f"single-file retry limit reached; see {retry_report.name}")
-            return retry_report, retry_lcov
-
-        def retry_pure_timeout(index: int, attempt: str, path: str) -> tuple[Path, Path]:
-            """Re-run one file once after a timeout with no recorded test failure."""
-            retry_report = out / f"{attempt}.retry.jsonl"
-            retry_lcov = out / f"{attempt}.retry.info"
-            result = invoke(index, [path], retry_report, retry_lcov)
-            if result.returncode:
-                clear_compiler_cache()
-                classification = timeout_classification(retry_report)
-                (out / f"{attempt}.retry.timeout.json").write_text(json.dumps({
-                    "classification": classification, "exit_code": result.returncode,
-                    "report": retry_report.name,
-                }, indent=2) + "\n")
-                if classification == "recorded_failure":
-                    raise ValueError(
-                        f"single-file retry for {path} recorded a failure; see {retry_report.name}")
-                raise ValueError(
-                    f"infra-timeout: group {index} file {path} timed out after one retry "
-                    f"with no recorded test failure; see {retry_report.name}")
-            return retry_report, retry_lcov
+            raise ValueError(
+                f"infra-timeout: group {index} file {path} timed out after one retry "
+                f"with no recorded test failure; see {retry_report.name}")
 
         def stitch(index: int, tests: list[str], report: Path, lcov: Path) -> None:
             """Bisect engine-fault timeouts and stitch validated successful leaves."""
@@ -774,6 +838,7 @@ def run_coverage(*, json_output: bool = False) -> None:
                     cases(half_report, worker, half, counter)
                     if not half_lcov.is_file():
                         raise ValueError(f"coverage report missing for group {index} half {half_path}")
+                    coverage_rows(half_lcov, worker)
                     leaves.append((half_report, half_lcov))
 
             split(tests)
@@ -783,35 +848,41 @@ def run_coverage(*, json_output: bool = False) -> None:
             for part, (half_report, half_lcov) in enumerate(leaves):
                 max_id = 0
                 rewritten = []
-                for line in half_report.read_text().splitlines():
+                for line in half_report.read_text().split("\n"):
                     try:
                         event = json.loads(line)
                     except json.JSONDecodeError:
-                        rewritten.append(line)
+                        # Each leaf was validated independently. Its preamble
+                        # cannot appear in the middle of the stitched stream.
                         continue
                     if isinstance(event, dict):
                         for record in (event, event.get("suite", {}), event.get("test", {})):
+                            if not isinstance(record, dict):
+                                continue
                             for key in ("id", "suiteID", "testID"):
-                                if isinstance(record.get(key), int):
+                                if type(record.get(key)) is int:
                                     max_id = max(max_id, record[key])
                         for key in ("suiteID", "testID"):
-                            if key in event:
+                            if type(event.get(key)) is int:
                                 event[key] += offset
                     if isinstance(event, dict) and event.get("type") == "suite":
                         event["suite"]["id"] += offset
                     elif isinstance(event, dict) and event.get("type") == "testStart":
                         event["test"]["id"] += offset
                         event["test"]["suiteID"] += offset
-                    elif isinstance(event, dict) and event.get("type") == "done" and part != len(leaves) - 1:
-                        continue
-                    elif isinstance(event, dict) and event.get("type") == "start" and part != 0:
+                    elif isinstance(event, dict) and (
+                        (event.get("type") == "done" and part != len(leaves) - 1)
+                        or (event.get("type") == "start" and part != 0)
+                    ):
                         continue
                     rewritten.append(json.dumps(event))
                 parts.append("\n".join(rewritten) + ("\n" if rewritten else ""))
-                coverage.append(half_lcov.read_text())
+                trace = half_lcov.read_text()
+                if trace.strip():
+                    coverage.append(trace)
                 offset += max_id + 1
             report.write_text("".join(parts))
-            lcov.write_text("".join(coverage))
+            lcov.write_text("\n".join(coverage))
 
         try:
             for index, tests in assignments:
@@ -834,22 +905,14 @@ def run_coverage(*, json_output: bool = False) -> None:
                         raise subprocess.CalledProcessError(code, result.args)
                     if len(tests) > 1:
                         stitch(index, tests, report, lcov)
-                    elif classification == "engine_shutdown_fault":
+                    else:
                         retry_report, retry_lcov = retry_single(index, str(index), tests[0])
                         shutil.copyfile(retry_report, report)
                         shutil.copyfile(retry_lcov, lcov)
-                    else:
-                        if (code == TIMEOUT_EXIT_CODE
-                                and classification == "no_recorded_failure"):
-                            retry_report, retry_lcov = retry_pure_timeout(
-                                index, str(index), tests[0])
-                            shutil.copyfile(retry_report, report)
-                            shutil.copyfile(retry_lcov, lcov)
-                        else:
-                            raise subprocess.CalledProcessError(code, result.args)
                 observed, visible = cases(report, worker, tests, counter)
                 if not lcov.is_file():
                     raise ValueError(f"coverage report missing for file {index}")
+                rows = coverage_rows(lcov, worker)
                 lines = lcov.read_text().splitlines(keepends=True)
                 for i, line in enumerate(lines):
                     if not line.startswith("SF:"):
@@ -861,10 +924,14 @@ def run_coverage(*, json_output: bool = False) -> None:
                         raise ValueError("coverage source escaped the exact application tree")
                     lines[i] = "SF:" + path + "\n"
                 lcov.write_text("".join(lines))
-                rows = coverage_rows(lcov, worker)
                 with union_lock:
                     case_union.update(visible)
                     coverage_union.update(rows)
+                    diagnostic["groups_completed"] += 1
+                    diagnostic["tests_observed"] += observed
+                    diagnostic["hidden"] += observed - sum(visible.values())
+                    diagnostic["visible_skips"] += sum(
+                        count for (_, _, skipped), count in visible.items() if skipped)
                 completed.append((index, observed, lcov))
             subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=worker, check=True, stdout=output)
             return completed
@@ -910,17 +977,6 @@ def run_coverage(*, json_output: bool = False) -> None:
             observed = sum(count for _, count, _ in completed)
             if shard is None:
                 counter.enforce_floor(observed, MINIMUM_TESTS)
-            else:
-                # One shard is not the corpus. The join job enforces the floor.
-                (out / "shard.json").write_text(json.dumps({
-                    "schema": 1,
-                    "shard": shard[0],
-                    "count": shard[1],
-                    "indexes": expected_indexes,
-                    "files": [path for _, tests in selected for path in tests],
-                    "observed": observed,
-                    "source_sha": source,
-                }, indent=2) + "\n")
             case_rows = [[*identity, count] for identity, count in sorted(case_union.items())]
             summary = {"cases_sha256": digest(case_rows), "coverage_sha256": digest(sorted(coverage_union)),
                        "visible_cases": sum(case_union.values()),
@@ -944,6 +1000,9 @@ def run_coverage(*, json_output: bool = False) -> None:
                             for argument in ("--add-tracefile", str(path))]
                 subprocess.run(["lcov", *coverage, "--output-file", "coverage/lcov.info"],
                                cwd=root, check=True, stdout=output)
+                merged = coverage_rows(root / "coverage/lcov.info", root)
+                if lines["lines_found"] and not line_summary(merged)["lines_found"]:
+                    raise ValueError("merged coverage report is empty")
             receipt["tests_complete"] = True
         finally:
             receipt["resources_after"] = resource_snapshot()
@@ -960,14 +1019,24 @@ def run_coverage(*, json_output: bool = False) -> None:
             receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
             if cleanup_errors:
                 raise RuntimeError("owned worktree cleanup failed")
+    # Only publish a joinable shard once the merge and worktree cleanup succeeded.
+    if shard is not None:
+        (out / "shard.json").write_text(json.dumps({
+            "schema": 1,
+            "shard": shard[0],
+            "count": shard[1],
+            "indexes": expected_indexes,
+            "files": [path for _, tests in selected for path in tests],
+            "observed": observed,
+            "source_sha": source,
+        }, indent=2) + "\n")
     receipt["status"] = "COMPLETE"
     receipt["cleanup_complete"] = True
     receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
     if json_output:
-        print(json.dumps({"ok": True, "tests_observed": observed,
-                          "shard": f"{shard[0]}/{shard[1]}" if shard else None,
-                          "groups": len(selected), "files": sum(len(tests) for _, tests in selected),
-                          "inventory_groups": len(groups), "inventory_files": len(inventory), **lines}))
+        if baseline is not None:
+            diagnostic["packages"] = package_deltas(coverage_union, baseline)
+        print(json.dumps({"ok": True, **diagnostic, **lines}))
     else:
         print(f"Flutter tests observed: {observed}; complete file inventory: {len(groups)} groups/{len(inventory)} files", flush=True)
 
