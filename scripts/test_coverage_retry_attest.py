@@ -6,7 +6,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -334,3 +334,103 @@ def test_merge_failure_does_not_publish_partial_output(join):
         stitch.main()
     assert not (output / "lcov.info").exists()
     assert not (output / "shard-summary.json").exists()
+
+
+@pytest.mark.parametrize("expired", [None, 0, "false", False])
+def test_ambiguous_live_receipt_across_pages_fails_without_output(tmp_path, expired):
+    selector = load("select-source-reuse-artifact")
+    flutter = {"name": "source-reuse-flutter-9-1", "expired": False}
+    service = {"name": "source-reuse-service-9-1", "expired": False}
+    pages = tmp_path / "pages"
+    pages.write_text(
+        json.dumps(
+            [
+                {"total_count": 3, "artifacts": [flutter, service]},
+                {"total_count": 3, "artifacts": [flutter | {"expired": expired}]},
+            ]
+        )
+    )
+    output = tmp_path / "out"
+    assert (
+        selector.main(
+            [
+                "--run-id",
+                "9",
+                "--current-attempt",
+                "1",
+                "--pages",
+                str(pages),
+                "--github-output",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert not output.exists()
+
+
+def test_shifted_page_cannot_mask_a_missing_artifact():
+    selector = load("select-source-reuse-artifact")
+    with pytest.raises(selector.SelectionError):
+        selector.flatten_pages([{"total_count": 2, "artifacts": [{"id": 7}]}] * 2)
+    with pytest.raises(selector.SelectionError):
+        selector.flatten_pages([{"total_count": True, "artifacts": [{"id": 1}]}])
+
+
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired("gh", 1), UnicodeError()])
+def test_artifact_read_failure_is_controlled(failure, tmp_path, capsys):
+    selector = load("select-source-reuse-artifact")
+    selector.fetch_pages = Mock(side_effect=failure)
+    output = tmp_path / "out"
+    assert (
+        selector.main(["--run-id", "9", "--current-attempt", "1", "--github-output", str(output)]) == 1
+    )
+    assert "::error::" in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(("seconds", "keep"), [(-1, False), (0, True), (1, True)])
+def test_retention_cutoff_is_inclusive_in_utc(seconds, keep):
+    retention = load("actions-retention")
+
+    def at_cutoff(days):
+        instant = NOW - timedelta(days=days) + timedelta(seconds=seconds)
+        return instant.astimezone(timezone(timedelta(hours=8))).isoformat()
+
+    run = {"status": "completed", "created_at": at_cutoff(retention.RUN_RETENTION_DAYS)}
+    cache = {"last_accessed_at": at_cutoff(retention.CACHE_RETENTION_DAYS)}
+    assert bool(retention.run_keep_reason(run, NOW, retention.Keep())) is keep
+    assert bool(retention.artifact_keep_reason(run, NOW, retention.Keep(), set())) is keep
+    assert bool(retention.cache_keep_reason(cache, NOW)) is keep
+
+
+def test_invalid_newer_timestamp_protects_old_record():
+    retention = load("actions-retention")
+    item = {"status": "completed", "created_at": "2025-01-01T00:00:00Z", "updated_at": "invalid"}
+    assert retention.run_keep_reason(item, NOW, retention.Keep()) == "no-timestamp"
+    assert retention.artifact_keep_reason(item, NOW, retention.Keep(), set()) == "no-timestamp"
+
+
+@pytest.mark.parametrize("body", [b"{", b"{}", b"null", b'{"workflow_runs":[null]}'])
+def test_malformed_retention_listing_stops_before_deletion(body):
+    retention = load("actions-retention")
+    transport = Mock(return_value=(200, {}, body))
+    env = {"GITHUB_REPOSITORY": "sample/project", "GITHUB_TOKEN": "synthetic"}
+    assert retention.main([], env=env, transport=transport, sleep=lambda _: None, now=NOW) == 1
+    transport.assert_called_once()
+    assert transport.call_args.args[0] == "GET"
+
+
+def test_retention_exit_codes_with_no_live_api_or_sleep():
+    retention = load("actions-retention")
+    retention.__doc__ = None  # Python -OO removes module docstrings.
+    sleep = Mock()
+    transport = Mock()
+    env = {"GITHUB_REPOSITORY": "sample/project", "GITHUB_TOKEN": "synthetic"}
+    assert retention.main([], env={}, transport=transport, sleep=sleep, now=NOW) == 2
+    transport.assert_not_called()
+    transport.return_value = (429, {"Retry-After": str(retention.WAIT_CEILING_SECONDS + 1)}, b"{}")
+    assert retention.main([], env=env, transport=transport, sleep=sleep, now=NOW) == 3
+    sleep.assert_called_once_with(retention.READ_PAUSE)
+    transport.return_value = (200, {}, b'{"workflow_runs":[],"artifacts":[],"actions_caches":[]}')
+    assert retention.main([], env=env, transport=transport, sleep=sleep, now=NOW) == 0

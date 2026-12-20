@@ -40,13 +40,14 @@ def flatten_pages(pages: object) -> list[dict[str, object]]:
     if not isinstance(pages, list) or not pages:
         raise SelectionError("artifact list is empty or not a page array")
     artifacts: list[dict[str, object]] = []
+    seen_ids: set[int] = set()
     total: int | None = None
     for page in pages:
         if not isinstance(page, dict):
             raise SelectionError("artifact page is not an object")
         page_total = page.get("total_count")
         page_artifacts = page.get("artifacts")
-        if not isinstance(page_total, int) or page_total < 0:
+        if type(page_total) is not int or page_total < 0:
             raise SelectionError("artifact page is missing total_count")
         if not isinstance(page_artifacts, list):
             raise SelectionError("artifact page is missing artifacts")
@@ -57,6 +58,12 @@ def flatten_pages(pages: object) -> list[dict[str, object]]:
         for item in page_artifacts:
             if not isinstance(item, dict):
                 raise SelectionError("artifact entry is not an object")
+            # A repeated row can hide a missing artifact even with a stable total.
+            if "id" in item:
+                ident = item["id"]
+                if type(ident) is not int or ident <= 0 or ident in seen_ids:
+                    raise SelectionError("制品编号无效或重复")
+                seen_ids.add(ident)
             artifacts.append(item)
         if len(page_artifacts) == 0 and len(artifacts) != total:
             raise SelectionError("artifact page ended before total_count")
@@ -87,11 +94,17 @@ def select_artifact(
     seen: set[str] = set()
     for item in artifacts:
         name = item.get("name")
-        match = pattern.fullmatch(name) if isinstance(name, str) else None
-        if match is None or item.get("expired") is not False:
+        if not isinstance(name, str):
+            continue
+        match = pattern.fullmatch(name)
+        if match is None:
             continue
         attempt = int(match.group(1))
         if attempt > current:
+            continue
+        if type(item.get("expired")) is not bool:
+            raise SelectionError("无法确认候选制品的过期状态")
+        if item["expired"]:
             continue
         if name in seen:
             raise SelectionError(f"ambiguous {kind} receipt name")
@@ -170,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             for kind in KINDS
         }
+    except (subprocess.TimeoutExpired, UnicodeError):
+        print("::error::读取制品列表超时或编码无效", file=sys.stderr)
+        return 1
     except (SelectionError, OSError, json.JSONDecodeError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1

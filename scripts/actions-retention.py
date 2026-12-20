@@ -158,8 +158,10 @@ class Client:
     def paginate(self, path, key, params=None):
         items = []
         for page in range(1, PAGE_CAP + 1):
-            _, data = self.request("GET", path, {**(params or {}), "per_page": PER_PAGE, "page": page})
-            batch = (data or {}).get(key) or []
+            status, data = self.request("GET", path, {**(params or {}), "per_page": PER_PAGE, "page": page})
+            batch = data.get(key) if isinstance(data, dict) else None
+            if not isinstance(batch, list) or not all(isinstance(item, dict) for item in batch):
+                raise ApiError(status, "清理列表响应格式无效，已停止清理")
             items.extend(batch)
             if len(batch) < PER_PAGE:
                 return items
@@ -207,8 +209,16 @@ def parse_ts(value):
 
 
 def newest(*values):
-    stamps = [stamp for stamp in map(parse_ts, values) if stamp is not None]
-    return max(stamps) if stamps else None
+    # A malformed update may be newer than an otherwise deletable creation.
+    stamps = []
+    for value in values:
+        if value is None:
+            continue
+        stamp = parse_ts(value)
+        if stamp is None:
+            return None
+        stamps.append(stamp)
+    return max(stamps, default=None)
 
 
 @dataclass(frozen=True)
@@ -387,7 +397,7 @@ def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
 
 def main(argv=None, env=None, transport=urllib_transport, sleep=time.sleep, now=None) -> int:
     env = os.environ if env is None else env
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--repo", default=env.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--dry-run", action="store_true",
                         default=env.get("RETENTION_DRY_RUN", "").lower() in ("1", "true", "yes"))
