@@ -5,6 +5,9 @@ The release environment supplies the values. When they are unset this script
 leaves the file bytes unchanged: a missing `rollout` means percent 100, and a
 missing `forcePlatforms` keeps `force: hard` global.
 
+--dry-run validates the proposed update without writing it. In --json mode
+would_change describes the proposal, and changed records an actual write.
+
 Lowering percent to 0, or publishing the next manifest without hard, takes
 effect on the next client check. An already-upgraded client is not downgraded.
 Version comparison only moves forward, so a rollback build must use a higher
@@ -60,6 +63,8 @@ def load_verifier(path: Path):
 def _present(value: str | None) -> str | None:
     if value is None:
         return None
+    if not isinstance(value, str):
+        raise TypeError("rollout arguments must be strings")
     stripped = value.strip()
     return stripped or None
 
@@ -128,9 +133,11 @@ def apply_rollout(
     if salt_text is not None and percent_text is not None:
         if re.fullmatch(r"(?:0|[1-9][0-9]?|100)", percent_text) is None:
             raise ValueError("rollout percent must be an integer from 0 to 100")
-        manifest["rollout"] = {"salt": salt_text, "percent": int(percent_text)}
-        changed = True
-    if force_platforms is not None:
+        rollout = {"salt": salt_text, "percent": int(percent_text)}
+        if manifest.get("rollout") != rollout:
+            manifest["rollout"] = rollout
+            changed = True
+    if force_platforms is not None and manifest.get("forcePlatforms") != force_platforms:
         manifest["forcePlatforms"] = list(force_platforms)
         changed = True
     return changed
@@ -139,25 +146,40 @@ def apply_rollout(
 def validate_candidate(manifest: dict) -> None:
     # The unsigned candidate does not yet carry promotionEvidence. Check the
     # inputs we are about to edit without applying signed-manifest policy.
+    if not isinstance(manifest, dict) or "sig" in manifest:
+        raise ValueError("expected an unsigned candidate")
+    if type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 1:
+        raise ValueError("candidate schemaVersion must be integer 1")
+    if manifest.get("channel") != "stable":
+        raise ValueError("candidate channel must be stable")
     version = manifest.get("version")
     if not isinstance(version, str) or not release_drift.STABLE_VERSION.fullmatch(version):
         raise ValueError("candidate version must be canonical X.Y.Z")
     platforms = manifest.get("platforms")
     if not isinstance(platforms, dict) or not platforms:
         raise ValueError("candidate platforms must be a non-empty object")
-    for asset in platforms.values():
-        if (not isinstance(asset, dict)
-                or not isinstance(asset.get("url"), str) or not asset["url"].strip()
-                or not isinstance(asset.get("sha256"), str)
-                or not re.fullmatch("[0-9a-f]{64}", asset["sha256"])):
+    for name, asset in platforms.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
+            raise ValueError("invalid candidate platform name")
+        if (
+            not isinstance(asset, dict)
+            or not isinstance(asset.get("url"), str)
+            or not re.fullmatch(r"https://[^\s/?#]+/\S+", asset["url"])
+            or not isinstance(asset.get("sha256"), str)
+            or not re.fullmatch("[0-9a-f]{64}", asset["sha256"])
+        ):
             raise ValueError("candidate artifact requires a URL and SHA-256")
 
 
-def write_candidate(path: Path, manifest: dict) -> None:
+def encode_candidate(manifest: dict) -> bytes:
     encoded = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     raw = (encoded + "\n").encode("utf-8")
     if len(raw) > release_drift.MAX_MANIFEST_BYTES:
         raise ValueError("updated manifest exceeds size limit")
+    return raw
+
+
+def write_candidate(path: Path, raw: bytes) -> None:
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory) / path.name
         staged.write_bytes(raw)
@@ -168,6 +190,7 @@ def write_candidate(path: Path, manifest: dict) -> None:
 def main() -> int:
     parser = release_drift.ReleaseParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--dry-run", action="store_true", help="预览并校验变更，保留原文件")
     parser.add_argument(
         "--verifier",
         type=Path,
@@ -215,18 +238,45 @@ def main() -> int:
             forced = apply_force_policy(manifest, load_force_policy(args.force_policy))
             stage = "invalid_rollout"
             verifier._validate_rollout_extension(manifest)
-            if rollout or forced:
-                stage = "write_failed"
-                write_candidate(args.manifest, manifest)
+            # Only expose bounded scalars, even with a custom verifier.
+            percent = manifest["rollout"]["percent"] if "rollout" in manifest else 100
+            platforms = manifest.get("forcePlatforms", [])
+            if type(percent) is not int or not 0 <= percent <= 100 or not isinstance(platforms, list):
+                raise ValueError("invalid rollout summary")
+            platform_count = len(platforms)
+            would_change = rollout or forced
+            if would_change:
+                raw = encode_candidate(manifest)
+                if not args.dry_run:
+                    stage = "write_failed"
+                    write_candidate(args.manifest, raw)
     except (Exception, SystemExit) as exc:
         if args.json:
-            return release_drift.diagnostic("update_rollout", 1, stage, changed=False)
+            return release_drift.diagnostic(
+                "update_rollout", 1, stage, changed=False, dry_run=args.dry_run
+            )
         if isinstance(exc, SystemExit):
             raise
-        print(str(exc) if isinstance(exc, ValueError) else "cannot apply update rollout", file=sys.stderr)
+        print(
+            str(exc) if isinstance(exc, ValueError) else "cannot apply update rollout", file=sys.stderr
+        )
         return 1
     if args.json:
-        return release_drift.diagnostic("update_rollout", 0, changed=rollout or forced, force_policy_applied=forced)
+        return release_drift.diagnostic(
+            "update_rollout",
+            0,
+            dry_run=args.dry_run,
+            would_change=would_change,
+            changed=would_change and not args.dry_run,
+            channel="stable",
+            percent=percent,
+            force_platforms_count=platform_count,
+            force_policy_matched=forced,
+            force_policy_applied=forced and not args.dry_run,
+        )
+    if args.dry_run:
+        decision = "有变更" if would_change else "无变更"
+        print(f"预演完成，稳定渠道灰度比例为 {percent}%，{decision}，未写入文件。")
     return 0
 
 
