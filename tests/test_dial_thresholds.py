@@ -8,11 +8,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import dial_thresholds as dial
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL = "vless-reality"
+PLATFORMS = ("windows", "macos", "linux", "android")
 
 
 class DialThresholdTests(unittest.TestCase):
@@ -198,7 +200,7 @@ class DialThresholdTests(unittest.TestCase):
             result = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/dial_thresholds.py"), sys.executable, "-c",
                  producer, diagnostic or dial.NATIVE_VERDICT_FAILURE, str(int(reason is not None))],
-                env={**os.environ, "DIALGATE_OUT": tmp}, cwd=tmp, capture_output=True, text=True,
+                env={**os.environ, "DIALGATE_OUT": tmp}, cwd=tmp, capture_output=True, text=True, check=False,
             )
             return result, json.loads((directory / "gate.json").read_text())
 
@@ -235,3 +237,184 @@ class DialThresholdTests(unittest.TestCase):
         ]:
             result, _ = self.run_dial(candidate, reason=reason, diagnostic=diagnostic)
             self.assertNotEqual(result.returncode, 0)
+
+    def compare(self, root, *args, code=0):
+        def snapshot():
+            return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/dial_thresholds.py"), *args],
+            env={**os.environ, "DIALGATE_OUT": str(root), "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                 "PYTHONIOENCODING": "ascii"},
+            cwd=root, capture_output=True, encoding="utf-8", check=False, timeout=15,
+        )
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(snapshot(), before)
+        if "--json" in args:
+            self.assertEqual(json.loads(result.stdout)["exit_code"], code)
+        return result.stdout
+
+    def test_simulation_is_repeatable_and_includes_both_inclusive_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = self.compare(root, "--simulate", "--json")
+            self.assertEqual(raw, self.compare(root, "--json", "--simulate"))
+            doc = json.loads(raw)
+            self.assertEqual(doc["percentile"], 50)
+            self.assertEqual([r["platform"] for r in doc["rows"]], list(PLATFORMS))
+            for row in doc["rows"]:
+                self.assertEqual(row, {
+                    "platform": row["platform"], "protocol": None, "result": "passed",
+                    "baseline_ok": 100, "candidate_ok": 99, "success_delta": -1,
+                    "success_minimum": 99, "success_margin": 0,
+                    "baseline_ms": 100, "candidate_ms": 200, "latency_delta_ms": 100,
+                    "latency_limit_ms": 200, "latency_margin_ms": 0,
+                })
+            table = self.compare(root, "--simulate")
+            self.assertEqual(table.count("通过"), len(PLATFORMS))
+            self.assertIn("| windows | — | 100→99 | -1 | 99 | 0 | 100→200 | 100 | 200 | 0 |", table)
+
+    def test_matrix_drives_order_and_rejects_duplicate_or_missing_platforms(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "matrix.yml"
+            first = "- name: runner\n  platform: test\n"
+            with patch.object(dial, "MATRIX", path):
+                path.write_text(first + "- name: second\n  platform: other\n")
+                rows = dial.matrix_diff(None, None, 50)
+                self.assertEqual([r["platform"] for r in rows], ["test", "other"])
+                for text in ("", first * 2, first + "- name: b\n  platform: test\n", "- name: a\n"):
+                    path.write_text(text)
+                    with self.assertRaises(ValueError):
+                        dial.matrix_platforms()
+
+    def test_signed_margins_and_zero_baselines(self):
+        pairs = {
+            "android": {"baseline": [0] * 100, "candidate": [None] * 100},
+            "linux": {"baseline": [None] * 100, "candidate": [999] * 95 + [None] * 5},
+            "macos": {"baseline": [100] * 100, "candidate": [90] * 98 + [None] * 2},
+            "windows": {"baseline": [333.4] * 100, "candidate": [433.43] * 100},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pairs.json").write_text(json.dumps(pairs))
+            raw = self.compare(root, "--simulate", "pairs.json", "--json", code=1)
+            windows, macos, linux, android = json.loads(raw)["rows"]
+            self.assertEqual(windows["latency_margin_ms"], -0.01)
+            self.assertEqual(windows["result"], "latency_failed")
+            self.assertEqual(macos["success_margin"], -1)
+            self.assertEqual(macos["latency_delta_ms"], -10)
+            self.assertEqual(macos["result"], "success_drop_failed")
+            self.assertEqual(linux["result"], "passed")
+            self.assertEqual(linux["success_minimum"], 95)
+            self.assertIsNone(linux["latency_delta_ms"])
+            self.assertEqual(android["result"], "success_rate_failed")
+            self.assertEqual(android["success_margin"], -99)
+            for row in (linux, android):
+                self.assertIsNone(row["latency_limit_ms"])
+                self.assertIsNone(row["latency_margin_ms"])
+            table = self.compare(root, "--simulate", "pairs.json", code=1)
+            self.assertIn("| -0.01 | 延迟超限 |", table)
+            self.assertIn("成功数下降", table)
+
+    def test_percentiles_interpolate_successes_and_do_not_change_gate_median(self):
+        values = [40, 0, 20, 10, 30]
+        for p, expected in [(0, 0), (12.5, 5), (50, 20), (95, 38), (100, 40)]:
+            self.assertEqual(dial.percentile(values, p), expected)
+        self.assertEqual(values, [40, 0, 20, 10, 30])
+        self.assertIsNone(dial.percentile([], 50))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pair = {"baseline": [100] * 100, "candidate": [100] * 90 + [400] * 9 + [None]}
+            (root / "pairs.json").write_text(json.dumps(dict.fromkeys(PLATFORMS, pair)))
+            self.compare(root, "--simulate", "pairs.json", "--json")
+            raw = self.compare(root, "--simulate", "pairs.json", "--percentile", "95", "--json", code=1)
+            self.assertEqual(json.loads(raw)["rows"][0]["latency_margin_ms"], -200)
+
+    def test_invalid_percentiles_and_bad_options_are_bounded(self):
+        for p in (True, None, -1, 101, math.nan, math.inf):
+            with self.assertRaises(ValueError):
+                dial.percentile([], p)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for value in ("-0.01", "100.1", "nan", "inf", "private-value"):
+                raw = self.compare(root, "--simulate", "--percentile", value, "--json", code=2)
+                self.assertEqual(json.loads(raw)["error"], "invalid_arguments")
+                self.assertNotIn(value, raw)
+            self.compare(root, "--diff", ".", "--percentile", "99", "--json", code=2)
+            self.compare(root, "--simulate", "--diff", ".", "--json", code=2)
+
+    def test_missing_and_nonfinite_samples_never_become_a_passing_example(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "pairs.json"
+            valid = [1] * 100
+            path.write_text(json.dumps({
+                "windows": {"baseline": valid, "candidate": []},
+                "macos": {"baseline": valid[:-1], "candidate": valid},
+                "linux": {"baseline": valid, "candidate": valid},
+            }))
+            raw = self.compare(root, "--simulate", path.name, "--json", code=1)
+            self.assertEqual([row["result"] for row in json.loads(raw)["rows"]],
+                             ["invalid_input", "invalid_input", "passed", "invalid_input"])
+            for text in ('null', '{"linux":NaN}', '{"linux":1e999}', '{"bogus":{}}', '{"linux":1,"linux":2}'):
+                path.write_text(text)
+                raw = self.compare(root, "--simulate", path.name, "--json", code=1)
+                self.assertEqual(json.loads(raw)["error"], "invalid_input")
+                self.assertNotIn("NaN", raw)
+        for value in (-1, math.nan, math.inf, True, "10", 10 ** 400):
+            with self.assertRaises(ValueError):
+                dial.simulate({"baseline": valid, "candidate": valid[:-1] + [value]}, 50)
+
+    def test_invalid_direct_threshold_inputs_and_zero_denominator(self):
+        row = {"baseline_ok": 100, "candidate_ok": 100, "protocol": PROTOCOL,
+               "baseline_samples": 100, "candidate_samples": 100,
+               "baseline_median_ms": 100, "candidate_median_ms": 200}
+        for role in ("candidate", "baseline"):
+            for value in (math.nan, math.inf, -1, None, True):
+                self.assertFalse(dial.within_thresholds({**row, role + "_median_ms": value}))
+            invalid = {**row, role + "_samples": 0}
+            self.assertFalse(dial.within_thresholds(invalid))
+            self.assertIn("n/a", dial.format_row("linux", invalid, False))
+            del invalid[role + "_samples"]
+            self.assertIn("n/a", dial.format_row("linux", invalid, False))
+
+    def test_artifact_diff_recomputes_measurements_and_preserves_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for platform in PLATFORMS:
+                folder = root / ("dial-gate-" + platform)
+                folder.mkdir()
+                gate = self.fixture(folder)
+                gate["platform"] = platform
+                gate["rows"][0]["candidate_median_ms"] = 999
+                if platform == "linux":
+                    gate["pass"] = gate["rows"][0]["pass"] = False
+                if platform == "android":
+                    gate["rows"][0]["rounds"][0]["success_pass"] = False
+                gate["rows"].reverse()
+                (folder / "gate.json").write_text(json.dumps(gate))
+            raw = self.compare(root, "--diff", ".", "--json", code=1)
+            rows = json.loads(raw)["rows"]
+            self.assertEqual([(r["platform"], r["protocol"]) for r in rows],
+                             [(p, name) for p in PLATFORMS for name in ("private-a", "private-b")])
+            self.assertEqual([r["result"] for r in rows[::2]],
+                             ["passed", "passed", "native_refused", "round_failed"])
+            self.assertTrue(all(r["latency_margin_ms"] == -1 for r in rows[1::2]))
+            table = self.compare(root, "--diff", ".", code=1)
+            self.assertEqual(table.count("延迟超限"), 4)
+            self.assertIn("轮次未通过", table)
+            (root / "dial-gate-windows" / "candidate.json").unlink()
+            (root / "dial-gate-macos" / "gate.json").write_bytes(
+                (root / "dial-gate-linux" / "gate.json").read_bytes())
+            gate_path = root / "dial-gate-android" / "gate.json"
+            gate = json.loads(gate_path.read_text())
+            gate["rows"].pop()
+            gate_path.write_text(json.dumps(gate))
+            raw = self.compare(root, "--diff", ".", "--json", code=1)
+            self.assertEqual([r for r in json.loads(raw)["rows"] if r["result"] == "invalid_input"], [
+                {"platform": "windows", "result": "invalid_input"},
+                {"platform": "macos", "result": "invalid_input"},
+                {"platform": "android", "result": "invalid_input"},
+            ])
