@@ -6,6 +6,8 @@ not a projection of one. Write mode is refused by sync-build.sh. build.yml
 calls plan, validate, build-matrix, publish and the dial gate. A missing
 called workflow, a missing marker, or a private checkout without the deploy
 key fails closed.
+
+Use --json for a single diagnostic without paths or workflow values.
 """
 
 from __future__ import annotations
@@ -83,29 +85,43 @@ def composed_text(path: Path) -> str:
     A missing sibling raises. The dial workflow is reached by
     composed_workflow(), because the orchestrator calls it by path.
     """
-    parts = [path.read_text(encoding="utf-8")]
+    parts = [read_workflow(path)]
     for name in CALLED.values():
         sibling = path.parent / name
         if not sibling.is_file():
             raise FileNotFoundError(sibling)
-        parts.append(sibling.read_text(encoding="utf-8"))
+        parts.append(read_workflow(sibling))
     return "\n".join(parts)
 
 
 _LOCAL_USES = re.compile(
-    r"uses:\s+\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)\b"
+    r"""(?m)^[ \t]*uses:[ \t]*(['"]?)\./\.github/workflows/([^\n]*)$"""
 )
+_WORKFLOW_NAME = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
+
+
+class WorkflowError(ValueError):
+    """A diagnostic built only from fixed labels, safe for CI output."""
+
+
+def workflow_label(path: Path) -> str:
+    # A checkout directory or arbitrary local reference can contain a token.
+    known = {"build.yml", *CALLED.values(), "dial-gate.yml", "dial_platform_matrix.yml"}
+    return path.name if path.name in known else "<workflow>"
 
 
 def read_workflow(path: Path) -> str:
+    label = workflow_label(path)
+    if path.is_symlink() or not path.is_file():
+        raise WorkflowError(f"expected a regular workflow file: {label}")
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
-        raise ValueError(f"public build workflow is not UTF-8: {path}") from error
+        raise WorkflowError(f"public build workflow is not UTF-8: {label}") from error
     if not text.strip():
-        raise ValueError(f"public build workflow is empty: {path}")
+        raise WorkflowError(f"public build workflow is empty: {label}")
     if "\0" in text:
-        raise ValueError(f"public build workflow contains a null byte: {path}")
+        raise WorkflowError(f"public build workflow contains a null byte: {label}")
     return text
 
 
@@ -116,32 +132,47 @@ def composed_workflow(path: Path) -> str:
     A missing called file fails closed instead of looking like a smaller
     workflow. Remote actions are not workflows and are left unread.
     """
-    repo = path.resolve()
-    while not (repo / ".github" / "workflows").is_dir():
-        if repo.parent == repo:
-            raise FileNotFoundError(f"no workflow directory above {path}")
-        repo = repo.parent
+    path = path.absolute()
+    directory = path.parent
+    repo = directory.parent.parent
+    if directory != repo / ".github" / "workflows":
+        raise WorkflowError("expected a workflow in .github/workflows")
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise WorkflowError("workflow directory must not be a symlink")
     seen: set[Path] = set()
+    active: set[Path] = set()
     parts: list[str] = []
 
     def add(item: Path) -> None:
-        resolved = item.resolve()
-        if resolved in seen:
+        if item in active:
+            raise WorkflowError(
+                f"cyclic reusable workflow reference: {workflow_label(item)}"
+            )
+        if item in seen:
             return
-        seen.add(resolved)
         if not item.is_file():
             raise FileNotFoundError(f"reusable workflow is missing: {item}")
         text = read_workflow(item)
         parts.append(text)
-        for name in _LOCAL_USES.findall(text):
-            add(repo / ".github" / "workflows" / name)
+        active.add(item)
+        for quote, target in _LOCAL_USES.findall(text):
+            name = re.split(r"[ \t]+#", target, maxsplit=1)[0].rstrip()
+            if not name.endswith(quote) or not _WORKFLOW_NAME.fullmatch(
+                name.removesuffix(quote)
+            ):
+                raise WorkflowError(
+                    f"invalid local workflow reference in {workflow_label(item)}"
+                )
+            add(directory / name.removesuffix(quote))
+        active.remove(item)
+        seen.add(item)
 
     add(path)
     joined = "\n".join(parts)
     marker = "scripts/pr_platform_scope.py"
     if marker in joined:
         matrix = repo / "scripts" / "dial_platform_matrix.yml"
-        if not matrix.is_file():
+        if matrix.parent.is_symlink() or not matrix.is_file():
             raise FileNotFoundError(f"dial platform matrix is missing: {matrix}")
         parts.append(read_workflow(matrix))
     return "\n".join(parts)
@@ -166,6 +197,11 @@ def expected_secret_mappings(job: str) -> list[str]:
                       + value + " || '' }}")
         lines.append(f"\n      {key}: {expression}")
     return ["".join(lines)]
+
+
+def _declarations(text: str, name: str) -> set[str]:
+    values = re.findall(rf"(?m)^[ \t]*{name}[ \t]*:(.*)$", text)
+    return {re.split(r"[ \t]+#", value, maxsplit=1)[0].strip() for value in values}
 
 
 def issues(text: str) -> list[str]:
@@ -204,22 +240,14 @@ def issues(text: str) -> list[str]:
             )
     installers = set(INSTALLER.findall(text))
     if len(installers) != 1 or not all(re.search(r"@[0-9a-f]{40}$", item) for item in installers):
-        found.append(
-            f"expected one setup-flutter installer, found {sorted(installers)}"
-        )
-    envs = set(
-        re.findall(r"(?m)^[ ]*YUELINK_FLUTTER_INSTALLER:\s*(\S+)\s*$", text)
-    )
+        found.append("expected one setup-flutter installer pinned to a full commit")
+    envs = _declarations(text, "YUELINK_FLUTTER_INSTALLER")
     if envs != installers:
-        found.append(
-            "YUELINK_FLUTTER_INSTALLER "
-            f"{sorted(envs)} must match setup-flutter {sorted(installers)}"
-        )
+        found.append("YUELINK_FLUTTER_INSTALLER must match setup-flutter")
     for name in ("FLUTTER_VERSION", "GO_VERSION"):
-        pins = set(re.findall(rf"(?m)^[ \t]*{name}:[ \t]*(.*?)[ \t]*$", text))
-        values = {pin[1:-1] for pin in pins if re.fullmatch(r"'[0-9]+(?:\.[0-9]+)+'", pin)}
-        if len(values) != 1 or len(pins) != 1:
-            found.append(f"{name} must be one pinned value, found {sorted(values)}")
+        pins = _declarations(text, name)
+        if len(pins) != 1 or not all(re.fullmatch(r"'[0-9]+(?:\.[0-9]+)+'", pin) for pin in pins):
+            found.append(f"{name} must be one pinned value")
     if "validate" not in build_job_needs(text):
         found.append("build job must need validate")
     if not re.search(r"(?m)^  preflight:\s*$", text):
@@ -233,7 +261,7 @@ def issues(text: str) -> list[str]:
     android = re.search(
         r"uses:\s*android-actions/setup-android@\S+.*?(?=\n      - )",
         text,
-        re.S,
+        re.DOTALL,
     )
     packages = (
         []
@@ -247,16 +275,13 @@ def issues(text: str) -> list[str]:
         ]
     )
     if packages != ["platform-tools"]:
-        found.append(
-            "Android SDK packages must explicitly be platform-tools; "
-            f"saw {packages}"
-        )
+        found.append("Android SDK packages must explicitly be platform-tools")
     return found
 
 
 def workflow_issues(path: Path) -> list[str]:
     if not path.is_file():
-        return [f"missing public workflow {path}"]
+        return [f"missing public workflow {workflow_label(path)}"]
     missing = [name for name in CALLED.values() if not (path.parent / name).is_file()]
     if missing:
         return [f"missing reusable workflow {name}" for name in missing]
@@ -268,29 +293,45 @@ def main(argv: list[str]) -> int:
     as_json = "--json" in args
     if as_json:
         args.remove("--json")
-    if len(args) != 1:
-        usage = "usage: check_public_build.py <build.yml>"
-        if as_json:
-            print(json.dumps({"ok": False, "issues": [usage]}, sort_keys=True))
-        else:
-            print(usage, file=sys.stderr)
-        return 2
-    path = Path(args[0])
-    try:
-        found = workflow_issues(path)
-    except (OSError, ValueError) as exc:
-        found = [str(exc)]
+    if len(args) != 1 or "--json" in args:
+        found = ["usage: check_public_build.py <build.yml> [--json]"]
+        code = 2
+        label = None
+    else:
+        path = Path(args[0])
+        label = workflow_label(path)
+        try:
+            found = workflow_issues(path)
+        except WorkflowError as exc:
+            found = [str(exc)]
+        except FileNotFoundError:
+            found = ["missing referenced workflow or dial platform matrix"]
+        except RecursionError:
+            found = ["public workflow references are nested too deeply"]
+        except (OSError, ValueError):
+            found = ["could not read public workflow inputs"]
+        code = int(bool(found))
     if as_json:
-        print(json.dumps({
-            "ok": not found, "workflow": str(path), "issues": sorted(found),
-        }, sort_keys=True))
-        return int(bool(found))
-    if found:
+        print(
+            json.dumps(
+                {
+                    "check": "public_build",
+                    "ok": not found,
+                    "exit_code": code,
+                    "workflow": label,
+                    "issues": sorted(found),
+                },
+                sort_keys=True,
+            )
+        )
+    elif code == 2:
+        print(found[0], file=sys.stderr)
+    elif found:
         for item in found:
             print(f"::error::{item}", file=sys.stderr)
-        return 1
-    print("public build workflow self-check passed")
-    return 0
+    else:
+        print("public build workflow self-check passed")
+    return code
 
 
 if __name__ == "__main__":

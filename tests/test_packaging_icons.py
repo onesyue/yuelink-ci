@@ -204,6 +204,132 @@ class BuilderPackagingSurfaceTests(unittest.TestCase):
 
 
 class SourcePackagingManifestGateTests(unittest.TestCase):
+    def _diagnostic(self, *args: str, status: int) -> dict:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/check_packaging_icons.py"),
+                "--json",
+                *args,
+            ],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, status, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("private-token-fixture", result.stdout)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["exit_code"], status)
+        self.assertIs(data["ok"], status == 0)
+        return data
+
+    def test_json_usage_missing_manifest_and_compare_output_are_safe(self) -> None:
+        self._diagnostic("--private-token-fixture", status=2)
+        with tempfile.TemporaryDirectory(prefix="private-token-fixture") as tmp:
+            args = ("--source-root", tmp, "--require-all-targets")
+            missing = self._diagnostic(*args, status=1)
+            self.assertEqual(missing["issues"], ["BRAND-MANIFEST-MISSING"])
+            root = Path(tmp)
+            self._build_source_fixture(root)
+            passed = self._diagnostic(*args, status=0)
+            self.assertGreater(passed["counts"]["compare_samples"], 0)
+            (root / gate.BRAND_CHECKER_REL).write_text(
+                "raise SystemExit('private-token-fixture\\nFAKE: detail')\n",
+                encoding="utf-8",
+            )
+            failed = self._diagnostic(*args, status=1)
+            self.assertEqual(failed["issues"], ["BRAND-ARTIFACT-MISMATCH"])
+
+    def test_manifest_size_must_match_raster_even_with_matching_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_source_fixture(root)
+            by_path = {row["path"]: row for row in manifest["targets"]}
+            for path in (
+                "assets/dmg_background.png",
+                "assets/icon.png",
+                "windows/wizard_small.bmp",
+            ):
+                target = by_path[path]
+                original = target["size"]
+                with self.subTest(path=target["path"]):
+                    target["size"] = [100, 101]
+                    (root / gate.BRAND_MANIFEST_REL).write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(
+                        gate.PackagingIconError, "size differs"
+                    ):
+                        gate.verify_packaging_inputs(root)
+                target["size"] = original
+
+    def test_manifest_dimensions_must_be_positive_integers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_source_fixture(root)
+            for size in (
+                None,
+                True,
+                0,
+                -1,
+                2**31,
+                32.0,
+                "32",
+                [32],
+                [32, False],
+                [32, 1, 2],
+            ):
+                with self.subTest(size=size):
+                    manifest["targets"][0]["size"] = size
+                    (root / gate.BRAND_MANIFEST_REL).write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(
+                        gate.PackagingIconError, "BRAND-MANIFEST-INVALID"
+                    ):
+                        gate.load_brand_manifest(root)
+
+    def test_png_and_ico_checks_run_before_small_samples_are_filtered(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {"targets": [{"path": "test.ico", "variant": "full"}]}
+            blob = bytearray(make_ico_with_png_frames((16, 32)))
+            blob[6] = 17
+            (root / "test.ico").write_bytes(blob)
+            with self.assertRaisesRegex(gate.PackagingIconError, "dimensions disagree"):
+                gate.stage_compare_artifacts(root, manifest, root / "stage")
+
+            png = make_png(32, 32)
+            for data in (png[:24], png[:29] + b"bad!" + png[33:], make_png(0, 32)):
+                with (
+                    self.subTest(length=len(data)),
+                    self.assertRaisesRegex(
+                        gate.PackagingIconError, "BRAND-ARTIFACT-MISMATCH"
+                    ),
+                ):
+                    gate._png_dimensions(data, "icon.png", require_crc=True)
+
+    def test_ico_directory_matches_declared_sizes_including_256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = self._build_source_fixture(root)
+            icon = next(
+                row for row in manifest["targets"] if row["path"].endswith(".ico")
+            )
+            icon["sizes"] = icon.pop("size")
+            path = root / gate.BRAND_MANIFEST_REL
+            path.write_text(json.dumps(manifest))
+            gate.verify_packaging_inputs(root)
+            icon["sizes"] = [16, 32, 128]
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(gate.PackagingIconError, "ICO sizes differ"):
+                gate.verify_packaging_inputs(root)
+            for sizes in ([16, True], [32, 32], [0], [257]):
+                with self.subTest(sizes=sizes):
+                    icon["sizes"] = sizes
+                    path.write_text(json.dumps(manifest))
+                    with self.assertRaisesRegex(
+                        gate.PackagingIconError, "BRAND-MANIFEST-INVALID"
+                    ):
+                        gate.load_brand_manifest(root)
+
     def test_staging_never_overwrites_an_earlier_sample(self) -> None:
         for suffix, data in [(".png", make_png(32, 32)), (".ico", make_ico_with_png_frames((32,)))]:
             with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:

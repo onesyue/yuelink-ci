@@ -140,6 +140,52 @@ class DiagnosticTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(cache.PlanError):
                 cache.toolchain(matrix.replace(pins[name], bad))
 
+    def test_public_diagnostic_omits_paths_and_workflow_values(self) -> None:
+        secret = "private-token-fixture"
+        repo = self.root / secret
+        entry = repo / ".github/workflows/build.yml"
+        missing = self.diagnostic(PUBLIC, "--json", str(entry), status=1)
+        self.assertNotIn(secret, str(missing))
+        shutil.copytree(BUILD.parent, entry.parent)
+        (repo / "scripts").mkdir()
+        matrix = Path("scripts/dial_platform_matrix.yml")
+        shutil.copyfile(ROOT / matrix, repo / matrix)
+        clean = self.diagnostic(PUBLIC, str(entry), "--json")
+        self.assertEqual((clean["workflow"], clean["exit_code"]), ("build.yml", 0))
+        self.assertNotIn(secret, str(clean))
+        build = entry.parent / "build-matrix.yml"
+        content = build.read_text(encoding="utf-8")
+        build.write_text(
+            content.replace("packages: platform-tools", f"packages: {secret}")
+            + f"\nYUELINK_FLUTTER_INSTALLER: {secret}\n"
+            + f"uses: onesyue/yuelink-ci/.github/actions/setup-flutter@{secret}\n",
+            encoding="utf-8",
+        )
+        failed = self.diagnostic(PUBLIC, "--json", str(entry), status=1)
+        self.assertEqual(failed["exit_code"], 1)
+        self.assertIn("platform-tools", str(failed["issues"]))
+        self.assertIn("setup-flutter", str(failed["issues"]))
+        self.assertNotIn(secret, str(failed))
+
+    def test_public_rejects_invalid_missing_and_cyclic_nested_workflows(self) -> None:
+        entry = self.root / ".github/workflows/build.yml"
+        entry.parent.mkdir(parents=True)
+        for name in public.CALLED.values():
+            (entry.parent / name).write_text("jobs: {}\n", encoding="utf-8")
+        for target, issue in (
+            ("./.github/workflows/../private-token-fixture.yml", "invalid local"),
+            (
+                "'./.github/workflows/private-token-fixture.yml' # local",
+                "missing referenced",
+            ),
+            ('"./.github/workflows/build.yml"', "cyclic"),
+        ):
+            with self.subTest(target=target):
+                entry.write_text(f"uses: {target}\n", encoding="utf-8")
+                result = self.diagnostic(PUBLIC, "--json", str(entry), status=1)
+                self.assertIn(issue, result["issues"][0])
+                self.assertNotIn("private-token-fixture", str(result))
+
     def test_matrix_rejects_invalid_json_rows_and_duplicates(self) -> None:
         row = {"platform": "android", "os": "ubuntu-24.04"}
         for literal in (

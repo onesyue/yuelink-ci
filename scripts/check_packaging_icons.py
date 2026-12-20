@@ -14,7 +14,7 @@ This gate operates on two layers:
    - Every icon/artwork path referenced by build-matrix.yml, stable_preflight.py,
      windows/installer.iss, windows/runner/Runner.rc, scripts/build_linux.sh,
      and AppIcon.appiconset/Contents.json must be declared in
-     brand/brand-assets.manifest.json with matching SHA-256 bytes.
+     brand/brand-assets.manifest.json with matching SHA-256 bytes and raster dimensions.
    - No manifest digest or file digest may match RETIRED_LOGO_SHA256.
    - Packaging PNGs (>=32px) and embedded .ico PNG frames (>=32px) stage cleanly
      under <platform>__<variant>__<stem>.png for --compare-artifacts verification.
@@ -30,6 +30,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -43,6 +44,7 @@ BUILDER_ICON_FLOOR = 9
 COMPARE_WIRING_FLOOR = 8
 BUILDER_FILE_FLOOR = 40
 COMPARE_SAMPLE_PX = 32
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 ALLOWED_COMPARE_PLATFORMS = frozenset(
     {
@@ -329,7 +331,7 @@ def _normalize_rel(raw: str) -> str:
     cleaned = raw.replace("\\", "/").strip().strip("\"'")
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
-    if not cleaned or cleaned.startswith("/"):
+    if not cleaned or cleaned.startswith("/") or ":" in cleaned or not cleaned.isprintable():
         raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
     parts: list[str] = []
     for part in cleaned.split("/"):
@@ -486,7 +488,7 @@ def audit_builder_surfaces(
 
     for required in (matrix_path, publish_path, preflight_path):
         rel = required.relative_to(builder_root).as_posix()
-        if required.is_symlink():
+        if required.is_symlink() or not required.resolve().is_relative_to(builder_root.resolve()):
             problems.append(f"BUILDER-SURFACE-SYMLINK: {rel}")
         elif not required.is_file():
             problems.append(f"BUILDER-SURFACE-MISSING: {rel}")
@@ -611,9 +613,105 @@ def _read_json_object(path: Path, category: str) -> dict:
     return data
 
 
+def _source_path(root: Path, relative: str) -> Path:
+    path = root / relative
+    if path.is_symlink():
+        raise PackagingIconError(f"PACKAGING-ICON-SYMLINK: {relative}")
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {relative} escapes root")
+    return path
+
+
+def _raster_size(entry: dict, path: str) -> tuple[int, int]:
+    size = entry.get("size")
+    width, height = size if isinstance(size, list) and len(size) == 2 else (size, size)
+    if (
+        type(width) is not int
+        or type(height) is not int
+        or not 0 < width < 2**31
+        or not 0 < height < 2**31
+    ):
+        raise PackagingIconError(
+            f"BRAND-MANIFEST-INVALID: {path} needs a positive size or [width, height]"
+        )
+    return width, height
+
+
+def _bmp_dimensions(raw: bytes, label: str) -> tuple[int, int]:
+    if len(raw) >= 26 and raw.startswith(b"BM"):
+        header_size = struct.unpack_from("<I", raw, 14)[0]
+        if header_size == 12:
+            return struct.unpack_from("<HH", raw, 18)
+        if header_size >= 40 and len(raw) >= 14 + header_size:
+            width, height = struct.unpack_from("<ii", raw, 18)
+            return width, abs(height)  # Top-down bitmaps use a negative height.
+    raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {label} invalid BMP header")
+
+
+def _ico_sizes(entry: dict, path: str) -> set[int]:
+    sizes = entry.get("sizes", entry.get("size"))
+    if (
+        not isinstance(sizes, list)
+        or not sizes
+        or not all(type(value) is int and 1 <= value <= 256 for value in sizes)
+        or len(set(sizes)) != len(sizes)
+    ):
+        raise PackagingIconError(
+            f"BRAND-MANIFEST-INVALID: {path} needs unique ICO sizes from 1 to 256"
+        )
+    return set(sizes)
+
+
+def _png_dimensions(
+    raw: bytes, label: str, *, require_crc: bool = False
+) -> tuple[int, int]:
+    # Preflight can supply just the dimension header. The CLI requires a complete IHDR.
+    error = f"BRAND-ARTIFACT-MISMATCH: {label}"
+    if len(raw) < 24 or not raw.startswith(PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR"):
+        raise PackagingIconError(f"{error} invalid PNG header")
+    width, height = struct.unpack_from(">II", raw, 16)
+    if not 0 < width < 2**31 or not 0 < height < 2**31:
+        raise PackagingIconError(f"{error} invalid PNG dimensions")
+    if (require_crc or len(raw) > 24) and (
+        len(raw) < 33 or zlib.crc32(raw[12:29]) != int.from_bytes(raw[29:33], "big")
+    ):
+        raise PackagingIconError(f"{error} invalid PNG IHDR checksum")
+    return width, height
+
+
+def _ico_frames(blob: bytes, rel_path: str) -> Iterable[tuple[int, int, bytes]]:
+    if len(blob) < 6:
+        raise PackagingIconError(
+            f"BRAND-ARTIFACT-MISMATCH: {rel_path} truncated ICO header"
+        )
+    reserved, ico_type, count = struct.unpack_from("<HHH", blob, 0)
+    if (reserved, ico_type) != (0, 1) or count < 1 or len(blob) < 6 + count * 16:
+        raise PackagingIconError(
+            f"BRAND-ARTIFACT-MISMATCH: {rel_path} invalid ICO directory"
+        )
+    for idx in range(count):
+        w, h, _, _, _, _, length, offset = struct.unpack_from(
+            "<BBBBHHII", blob, 6 + idx * 16
+        )
+        if not length or offset < 6 + count * 16 or offset + length > len(blob):
+            raise PackagingIconError(
+                f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} out of bounds"
+            )
+        dim_w = w or 256
+        dim_h = h or 256
+        frame = blob[offset : offset + length]
+        if frame.startswith(PNG_SIGNATURE) and _png_dimensions(
+            frame, rel_path, require_crc=True
+        ) != (dim_w, dim_h):
+            raise PackagingIconError(
+                f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} dimensions disagree"
+            )
+        yield dim_w, dim_h, frame
+
+
 def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
-    manifest_path = source_root / BRAND_MANIFEST_REL
-    if manifest_path.is_symlink() or not manifest_path.is_file():
+    manifest_path = _source_path(source_root, BRAND_MANIFEST_REL)
+    if not manifest_path.is_file():
         raise PackagingIconError(f"BRAND-MANIFEST-MISSING: missing brand manifest: {BRAND_MANIFEST_REL}")
     manifest = _read_json_object(manifest_path, "BRAND-MANIFEST-INVALID")
     if (
@@ -638,12 +736,19 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
             or not isinstance(digest, str)
             or SHA256_RE.fullmatch(digest) is None
             or not isinstance(variant, str)
-            or not variant
+            or not variant.strip()
+            or variant.strip() != variant
         ):
             raise PackagingIconError(
                 f"BRAND-MANIFEST-INVALID: malformed target {raw_path!r} in {BRAND_MANIFEST_REL}"
             )
         norm = _normalize_rel(raw_path)
+        if raw_path != norm:
+            raise PackagingIconError(f"BRAND-MANIFEST-INVALID: non-canonical target {raw_path!r}")
+        if norm.lower().endswith((".png", ".bmp")):
+            _raster_size(entry, norm)
+        elif norm.lower().endswith(".ico"):
+            _ico_sizes(entry, norm)
         if norm in by_path:
             raise PackagingIconError(
                 f"BRAND-MANIFEST-INVALID: duplicate target {norm} in {BRAND_MANIFEST_REL}"
@@ -721,7 +826,10 @@ def _parse_appiconset_catalog(contents_path: Path, prefix: str) -> set[str]:
         if "filename" not in item:
             continue  # An unassigned catalog slot has no filename.
         filename = item["filename"]
-        if not isinstance(filename, str) or not filename.strip():
+        if (
+            not isinstance(filename, str) or not filename.strip() or filename != filename.strip()
+            or filename in {".", ".."} or "/" in filename or "\\" in filename
+        ):
             raise PackagingIconError("PACKAGING-CATALOG-INVALID: 图标文件名无效")
         found.add(_normalize_rel(f"{prefix}/{filename}"))
     if not found:
@@ -739,18 +847,18 @@ def collect_packaging_inputs(
         raise PackagingIconError("\n".join(audit.problems))
     paths = set(audit.packaging_paths)
 
-    iss_path = source_root / "windows/installer.iss"
+    iss_path = _source_path(source_root, "windows/installer.iss")
     if iss_path.is_file():
         iss_icons = _parse_inno_setup_icons(iss_path)
         if not iss_icons:
             raise PackagingIconError("PACKAGING-SCAN-EMPTY: windows/installer.iss yielded no icons")
         paths |= iss_icons
 
-    rc_path = source_root / "windows/runner/Runner.rc"
+    rc_path = _source_path(source_root, "windows/runner/Runner.rc")
     if rc_path.is_file():
         paths |= _parse_runner_rc_icons(rc_path)
 
-    linux_script = source_root / "scripts/build_linux.sh"
+    linux_script = _source_path(source_root, "scripts/build_linux.sh")
     if linux_script.is_file():
         linux_icons = _parse_linux_script_icons(linux_script)
         if not linux_icons:
@@ -761,7 +869,7 @@ def collect_packaging_inputs(
         "macos/Runner/Assets.xcassets/AppIcon.appiconset",
         "ios/Runner/Assets.xcassets/AppIcon.appiconset",
     ):
-        contents = source_root / catalog_prefix / "Contents.json"
+        contents = _source_path(source_root, f"{catalog_prefix}/Contents.json")
         if contents.is_file():
             paths |= _parse_appiconset_catalog(contents, catalog_prefix)
 
@@ -769,15 +877,9 @@ def collect_packaging_inputs(
 
 
 def _verify_file_within_root(source_root: Path, rel_path: str) -> Path:
-    root_resolved = source_root.resolve()
-    candidate = source_root / rel_path
-    if candidate.is_symlink():
-        raise PackagingIconError(f"PACKAGING-ICON-SYMLINK: {rel_path}")
+    candidate = _source_path(source_root, rel_path)
     if not candidate.is_file():
         raise PackagingIconError(f"MISSING-PACKAGING-ICON: {rel_path}")
-    resolved = candidate.resolve()
-    if resolved != root_resolved and root_resolved not in resolved.parents:
-        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {rel_path} escapes root")
     return candidate
 
 
@@ -786,6 +888,7 @@ def verify_packaging_inputs(
     *,
     builder_root: Path = BUILDER_ROOT,
     require_all_manifest_targets: bool = False,
+    require_png_crc: bool = False,
 ) -> tuple[PackagingReport, dict]:
     manifest, by_path = load_brand_manifest(source_root)
     packaging_paths = collect_packaging_inputs(source_root, builder_root=builder_root)
@@ -798,18 +901,19 @@ def verify_packaging_inputs(
 
     paths_to_hash = set(packaging_paths)
     for target_path in by_path:
-        if require_all_manifest_targets or (source_root / target_path).exists():
+        if require_all_manifest_targets or _source_path(source_root, target_path).exists():
             paths_to_hash.add(target_path)
 
     for rel_path in sorted(paths_to_hash):
         file_path = _verify_file_within_root(source_root, rel_path)
-        raw_digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        raw = file_path.read_bytes()
+        raw_digest = hashlib.sha256(raw).hexdigest()
         if raw_digest in RETIRED_LOGO_SHA256:
             label = RETIRED_LOGO_SHA256[raw_digest]
             raise PackagingIconError(
                 f"RETIRED-LOGO-HASH: {rel_path} matches {label} ({raw_digest})"
             )
-        actual_digest = file_digest(file_path)
+        actual_digest = file_digest(file_path) if file_path.suffix.lower() in TEXT_SUFFIXES else raw_digest
         if actual_digest in RETIRED_LOGO_SHA256:
             label = RETIRED_LOGO_SHA256[actual_digest]
             raise PackagingIconError(
@@ -821,6 +925,19 @@ def verify_packaging_inputs(
                 f"PACKAGING-ICON-HASH-DRIFT: {rel_path} sha256={actual_digest} "
                 f"expected={expected_digest}"
             )
+        suffix = file_path.suffix.lower()
+        if suffix in {".png", ".bmp"}:
+            dimensions = (
+                _png_dimensions(raw, rel_path, require_crc=require_png_crc)
+                if suffix == ".png" else _bmp_dimensions(raw, rel_path)
+            )
+            if dimensions != _raster_size(by_path[rel_path], rel_path):
+                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} size differs from manifest")
+        elif suffix == ".ico":
+            sizes = _ico_sizes(by_path[rel_path], rel_path)
+            actual = {(width, height) for width, height, _ in _ico_frames(raw, rel_path)}
+            if actual != {(size, size) for size in sizes}:
+                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO sizes differ from manifest")
 
     return PackagingReport(tuple(packaging_paths), len(by_path)), manifest
 
@@ -868,7 +985,7 @@ def stage_compare_artifacts(
         rel_path = _normalize_rel(entry["path"])
         if selected is not None and rel_path not in selected:
             continue
-        candidate = source_root / rel_path
+        candidate = _source_path(source_root, rel_path)
         if not candidate.is_file():
             continue
         variant = entry["variant"]
@@ -880,11 +997,7 @@ def stage_compare_artifacts(
 
         if suffix == ".png":
             raw_bytes = candidate.read_bytes()
-            if len(raw_bytes) < 24 or raw_bytes[:8] != b"\x89PNG\r\n\x1a\n":
-                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} is not a valid PNG")
-            _, tag, width, height = struct.unpack_from(">I4sII", raw_bytes, 8)
-            if tag != b"IHDR":
-                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} missing IHDR")
+            width, height = _png_dimensions(raw_bytes, rel_path)
             if width < COMPARE_SAMPLE_PX or height < COMPARE_SAMPLE_PX:
                 continue
             platform = _platform_for_target(rel_path)
@@ -892,25 +1005,10 @@ def stage_compare_artifacts(
             stage(out_name, raw_bytes)
         elif suffix == ".ico":
             blob = candidate.read_bytes()
-            if len(blob) < 6:
-                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} truncated ICO header")
-            reserved, ico_type, count = struct.unpack_from("<HHH", blob, 0)
-            if (reserved, ico_type) != (0, 1) or count < 1 or len(blob) < 6 + count * 16:
-                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} invalid ICO directory")
-            for idx in range(count):
-                w, h, _, _, _, _, length, offset = struct.unpack_from(
-                    "<BBBBHHII", blob, 6 + idx * 16
-                )
-                if not length or offset < 6 + count * 16 or offset + length > len(blob):
-                    raise PackagingIconError(
-                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} out of bounds"
-                    )
-                dim_w = w or 256
-                dim_h = h or 256
-                frame = blob[offset : offset + length]
-                if dim_w >= COMPARE_SAMPLE_PX and dim_h >= COMPARE_SAMPLE_PX and frame.startswith(
-                    b"\x89PNG\r\n\x1a\n"
-                ):
+            for idx, (dim_w, dim_h, frame) in enumerate(_ico_frames(blob, rel_path)):
+                if not frame.startswith(PNG_SIGNATURE):
+                    continue  # ICO also permits bitmap frames.
+                if dim_w >= COMPARE_SAMPLE_PX and dim_h >= COMPARE_SAMPLE_PX:
                     out_name = f"windows__{variant}__{stem_token}_{dim_w}_{idx}.png"
                     stage(out_name, frame)
 
@@ -927,8 +1025,8 @@ def run_compare_artifacts(
     *,
     paths: Iterable[str] | None = None,
 ) -> list[str]:
-    checker = source_root / BRAND_CHECKER_REL
-    if checker.is_symlink() or not checker.is_file():
+    checker = _source_path(source_root, BRAND_CHECKER_REL)
+    if not checker.is_file():
         raise PackagingIconError(f"BRAND-CHECKER-MISSING: {BRAND_CHECKER_REL}")
     with tempfile.TemporaryDirectory(prefix="yuelink-compare-artifacts-") as temp_dir:
         stage_dir = Path(temp_dir)
@@ -955,17 +1053,46 @@ def run_compare_artifacts(
     return staged
 
 
+def _root_arg(value: str) -> Path:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("expected a non-empty directory path")
+    return Path(value)
+
+
+class _Parser(argparse.ArgumentParser):
+    json_errors = False
+
+    def error(self, message):
+        if self.json_errors:
+            print(
+                json.dumps(
+                    {
+                        "check": "packaging_icons",
+                        "ok": False,
+                        "exit_code": 2,
+                        "counts": {},
+                        "issues": ["invalid arguments; see --help"],
+                    },
+                    sort_keys=True,
+                )
+            )
+            self.exit(2)
+        super().error(message)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    parser = _Parser(description=__doc__, allow_abbrev=False)
+    parser.json_errors = "--json" in argv
     parser.add_argument(
         "--builder-root",
-        type=Path,
+        type=_root_arg,
         default=BUILDER_ROOT,
         help="Path to the yuelink-ci repository root",
     )
     parser.add_argument(
         "--source-root",
-        type=Path,
+        type=_root_arg,
         default=None,
         help="Optional path to a YueLink source checkout for manifest and --compare-artifacts checks",
     )
@@ -974,8 +1101,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Require every target listed in brand-assets.manifest.json to exist on disk",
     )
-    parser.add_argument("--summary-json", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="Report counts and issue codes as JSON")
+    output.add_argument("--summary-json", action="store_true",
                         help="离线输出分类计数，指定源码目录时仍运行本地品牌校验器")
+    if argv.count("--json") > 1:
+        parser.error("duplicate option")
     args = parser.parse_args(argv)
     counts: Counter[str] = Counter()
     message = ""
@@ -991,6 +1122,7 @@ def main(argv: list[str] | None = None) -> int:
                 source_root,
                 builder_root=builder,
                 require_all_manifest_targets=args.require_all_targets,
+                require_png_crc=True,
             )
             counts.update(inputs=len(report.checked_paths), manifest_targets=report.manifest_targets)
             staged = run_compare_artifacts(source_root, manifest)
@@ -1012,11 +1144,15 @@ def main(argv: list[str] | None = None) -> int:
         problems = ("PACKAGING-INPUT-INVALID: 无法读取或验证图标检查输入",)
 
     code = int(bool(problems))
-    if args.summary_json:
+    if args.summary_json or args.json:
         # Each problem starts with a gate-owned code. Never split the detail
         # into lines: checker output and paths can contain arbitrary text.
-        counts.update(problem.partition(":")[0] for problem in problems)
-        print(json.dumps({"check": "packaging_icons", "counts": counts, "exit_code": code}, sort_keys=True))
+        issues = sorted(problem.partition(":")[0] for problem in problems)
+        counts.update(issues)
+        result = {"check": "packaging_icons", "counts": counts, "exit_code": code}
+        if args.json:
+            result.update(ok=not problems, issues=issues)
+        print(json.dumps(result, sort_keys=True))
     elif problems:
         print("\n".join(problems), file=sys.stderr)
     else:
