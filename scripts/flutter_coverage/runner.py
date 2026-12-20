@@ -15,12 +15,12 @@ import sys
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext, redirect_stderr
 from decimal import Decimal
 from io import StringIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 REQUIRED_TESTS = {
     "test/services/user_custom_rules_test.dart",
@@ -58,8 +58,12 @@ GROUP_WEIGHT_BUDGET = _LIMITS["GROUP_WEIGHT_BUDGET"]
 
 
 
-def _floor(actual: float, minimum: float, *, enabled: bool = True) -> dict:
-    return {"actual": actual, "minimum": minimum, "passed": actual >= minimum if enabled else None}
+def _floor(actual: float, minimum: float, reason: str, *, enabled: bool = True) -> dict:
+    passed = actual >= minimum if enabled else None
+    check = {"actual": actual, "minimum": minimum, "passed": passed}
+    if passed is False:
+        check["reason"] = reason
+    return check
 
 
 def partition(root: Path, *, thresholds: dict | None = None) -> list[list[str]]:
@@ -68,7 +72,7 @@ def partition(root: Path, *, thresholds: dict | None = None) -> list[list[str]]:
     ).decode().split("\0")
     tests = sorted(p for p in tracked if p.endswith("_test.dart"))
     if thresholds is not None:
-        thresholds["inventory_files"] = _floor(len(tests), MINIMUM_FILES)
+        thresholds["inventory_files"] = _floor(len(tests), MINIMUM_FILES, "测试文件数低于最低要求")
     actual = sorted(str(p.relative_to(root)) for p in (root / "test").rglob("*_test.dart"))
     if tests != actual or len(tests) < MINIMUM_FILES:
         raise ValueError("test inventory differs from the complete tracked corpus or scan floor")
@@ -373,16 +377,32 @@ def timeout_classification(report: Path) -> str:
     return "no_recorded_failure"
 
 
-def _lcov_source(raw: str, worker: Path) -> str:
-    if not raw.isprintable() or raw != raw.strip() or "\\" in raw or raw.endswith("/"):
+def _lcov_source(raw: str, worker: Path, *, allow_packages: bool = False) -> str:
+    # Interpret the trace's separators independently of the host OS. Never
+    # discard an arbitrary absolute prefix just because it contains "lib".
+    raw = raw.replace("\\", "/")
+    if (not raw.isprintable() or raw != raw.strip() or raw.startswith("//")
+            or raw.endswith(("/", "/."))):
         raise ValueError("invalid LCOV source")
     try:
-        return relative(raw, worker, "lib/")
+        if re.match(r"^[a-zA-Z]:/", raw):
+            path = PureWindowsPath(raw).relative_to(PureWindowsPath(str(worker)))
+        else:
+            path = PurePosixPath(raw)
+            if path.is_absolute():
+                path = path.relative_to(worker)
     except ValueError as exc:
         raise ValueError("LCOV source escaped the exact application tree") from exc
+    parts = path.parts
+    application = len(parts) >= 2 and parts[0] == "lib"
+    package = allow_packages and len(parts) >= 4 and parts[0] == "packages" and parts[2] == "lib"
+    if not (application or package) or ".." in parts or ":" in path.as_posix():
+        raise ValueError("LCOV source escaped the exact application tree")
+    return path.as_posix()
 
 
-def coverage_rows(path: Path, worker: Path) -> set:
+def coverage_rows(path: Path, worker: Path, *, sources: set[str] | None = None,
+                  allow_packages: bool = False) -> set:
     rows = set()
     source = None
     line_hits: dict[str, bool] = {}
@@ -396,7 +416,10 @@ def coverage_rows(path: Path, worker: Path) -> set:
         if line.startswith("SF:"):
             if source is not None:
                 raise ValueError(f"missing LCOV end_of_record before line {number}")
-            source = _lcov_source(line[3:], worker)
+            try:
+                source = _lcov_source(line[3:], worker, allow_packages=allow_packages)
+            except ValueError as exc:
+                raise ValueError(f"{exc} at line {number}") from exc
         elif line == "end_of_record":
             if source is None:
                 raise ValueError(f"unexpected LCOV end_of_record at line {number}")
@@ -406,6 +429,10 @@ def coverage_rows(path: Path, worker: Path) -> set:
                     raise ValueError(f"LCOV {prefix} totals disagree with counters at line {number}")
             if "FNF" in totals and totals.get("FNH", 0) > totals["FNF"]:
                 raise ValueError(f"invalid LCOV function totals at line {number}")
+            # Empty sources belong in diagnostics but never in the counter
+            # union, whose digest is checked against the reviewed baseline.
+            if sources is not None:
+                sources.add(source)
             line_hits.clear()
             branch_hits.clear()
             totals.clear()
@@ -414,17 +441,20 @@ def coverage_rows(path: Path, worker: Path) -> set:
             kind, value = line.split(":", 1)
             if source is None or kind in totals or not re.fullmatch(r"[0-9]+", value):
                 raise ValueError(f"invalid LCOV {kind} at line {number}")
-            totals[kind] = int(value)
+            try:
+                totals[kind] = int(value)
+            except ValueError as exc:
+                raise ValueError(f"invalid LCOV {kind} at line {number}") from exc
         elif line.startswith(("DA:", "BRDA:", "FNDA:")):
             if source is None:
-                raise ValueError("coverage counter without source")
+                raise ValueError(f"LCOV counter without source at line {number}")
             kind, payload = line.split(":", 1)
             if kind == "DA":
                 match = re.fullmatch(r"([1-9][0-9]*),([0-9]+)(?:,[^,\s]+)?", payload)
             elif kind == "BRDA":
                 match = re.fullmatch(r"([1-9][0-9]*,e?[0-9]+,[^,\s][^,]*),([0-9]+|-)", payload)
             else:
-                match = re.fullmatch(r"([0-9]+),(.+)", payload)
+                match = re.fullmatch(r"([0-9]+),(\S.*)", payload)
             if match is None or not payload.rsplit(",", 1)[-1].strip():
                 raise ValueError(f"invalid LCOV {kind} at line {number}")
             key, hits = match.groups() if kind != "FNDA" else (match[2], match[1])
@@ -446,12 +476,31 @@ def coverage_rows(path: Path, worker: Path) -> set:
     return rows
 
 
-def line_summary(rows: set) -> dict:
-    # Each distinct counter has a False row and, if ever hit, a True row.
-    counts = Counter(hit for _, kind, _, hit in rows if kind == "DA")
+def _line_metrics(counts: Counter) -> dict:
     found, hit = counts[False], counts[True]
     return {"lines_found": found, "lines_hit": hit,
             "line_percent": round(100 * hit / found, 2) if found else None}
+
+
+def line_summary(rows: set, *, sources: set[str] | None = None) -> dict:
+    # Each distinct counter has a False row and, if ever hit, a True row.
+    if sources is None:
+        return _line_metrics(Counter(hit for _, kind, _, hit in rows if kind == "DA"))
+    by_file = {source: Counter() for source in sources}
+    for source, kind, _, hit in rows:
+        if kind == "DA":
+            by_file[source][hit] += 1
+    by_package = defaultdict(Counter)
+    total = Counter()
+    for source, counts in by_file.items():
+        package = source.split("/", 2)[1] if source.startswith("packages/") else "."
+        by_package[package].update(counts)
+        total.update(counts)
+    return {
+        **_line_metrics(total),
+        "per_file": {path: _line_metrics(by_file[path]) for path in sorted(by_file)},
+        "per_package": {name: _line_metrics(by_package[name]) for name in sorted(by_package)},
+    }
 
 
 def read_text(path: Path) -> str | None:
@@ -606,14 +655,15 @@ def _percent(value: str) -> Decimal:
     return Decimal(value)
 
 
-def _check_lines(report: dict, rows: set, minimum: Decimal | None, *, shard: bool = False) -> None:
-    summary = line_summary(rows)
+def _check_lines(report: dict, rows: set, minimum: Decimal | None, *, shard: bool = False,
+                 sources: set[str] | None = None) -> None:
+    summary = line_summary(rows, sources=sources)
     report.update(summary)
     found = summary["lines_found"]
-    # Offline summaries without a requested threshold have a fixed JSON schema.
-    if "thresholds" in report or minimum is not None:
+    if "thresholds" in report or minimum is not None or not found:
         thresholds = report.setdefault("thresholds", {})
-        thresholds["lines_found"] = _floor(found, 1, enabled=not shard)
+        no_lines = "LCOV 中没有可统计的应用代码行"
+        thresholds["lines_found"] = _floor(found, 1, no_lines, enabled=not shard)
         if minimum is not None:
             # Compare before rounding the display percentage. No lines is never 0%.
             scaled_hits = 100 * summary["lines_hit"]
@@ -621,10 +671,34 @@ def _check_lines(report: dict, rows: set, minimum: Decimal | None, *, shard: boo
                 "actual": scaled_hits / found if found else None, "minimum": float(minimum),
                 "passed": found > 0 and scaled_hits >= minimum * found,
             }
+            if not thresholds["line_percent"]["passed"]:
+                thresholds["line_percent"]["reason"] = "行覆盖率低于最低要求" if found else no_lines
     if not found and not shard:
         raise ValueError("no application lines in LCOV")
     if minimum is not None and not report["thresholds"]["line_percent"]["passed"]:
         raise ValueError("line coverage below minimum")
+
+
+class _MissingLCOV(FileNotFoundError):
+    """A missing worker output, identified only by its non-sensitive stage."""
+
+
+def _json_error(error: Exception, report: dict, *, offline: bool) -> str:
+    # System errors and failed subprocesses can contain paths or command lines.
+    if offline:
+        if isinstance(error, FileNotFoundError):
+            return "LCOV 输入文件不存在"
+        if isinstance(error, IsADirectoryError):
+            return "LCOV 输入路径是目录"
+        if isinstance(error, UnicodeDecodeError):
+            return "LCOV 输入文件不是有效的 UTF-8 文本"
+        return str(error) if type(error) is ValueError else "cannot read LCOV input"
+    if isinstance(error, _MissingLCOV):
+        return str(error)
+    for check in report.get("thresholds", {}).values():
+        if check["passed"] is False:
+            return check["reason"]
+    return "coverage run failed"
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -654,17 +728,16 @@ def main(argv: list[str] | None = None) -> None:
         if args.lcov is None:
             run_coverage(json_output=args.json, report=report, minimum=args.min_line_percent)
             return
-        _check_lines(report, coverage_rows(args.lcov, Path.cwd()), args.min_line_percent)
+        sources = set()
+        rows = coverage_rows(args.lcov, Path.cwd(), sources=sources, allow_packages=True)
+        _check_lines(report, rows, args.min_line_percent, sources=sources)
         print(json.dumps({"ok": True, **report}))
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
             KeyError, TypeError, IndexError, AttributeError) as error:
         if args.json:
-            # System errors and failed subprocesses can contain local paths or
-            # entire command lines. Only expose the offline validator's messages.
-            message = "coverage run failed"
-            if args.lcov is not None:
-                message = str(error) if type(error) is ValueError else "cannot read LCOV input"
-            print(json.dumps({"ok": False, **report, "error": message, "error_type": type(error).__name__}))
+            message = _json_error(error, report, offline=args.lcov is not None)
+            error_type = "FileNotFoundError" if isinstance(error, _MissingLCOV) else type(error).__name__
+            print(json.dumps({"ok": False, **report, "error": message, "error_type": error_type}))
         else:
             print(f"{type(error).__name__}: {error}", file=sys.stderr)
         raise SystemExit(1) from error
@@ -731,6 +804,7 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
     stop = threading.Event()
     case_union = Counter()
     coverage_union = set()
+    coverage_sources = set()
     union_lock = threading.Lock()
     receipt["source_sha"] = source
     receipt["sdk"] = json.loads(subprocess.check_output(["flutter", "--version", "--machine"], cwd=root, text=True, timeout=_LIMITS["COVERAGE_FLUTTER_VERSION_TIMEOUT_SECONDS"]))
@@ -788,6 +862,9 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                 (out / f"{attempt}.execution.json").write_text(json.dumps(group_receipt, indent=2) + "\n")
             if result is None:
                 raise RuntimeError("flutter group produced no result")
+            # Check before a successful retry can be copied over the original.
+            if json_output and result.returncode == 0 and not lcov.is_file():
+                raise _MissingLCOV(f"任务 {attempt} 缺少 LCOV 输出文件")
             return result
 
         def preserve(attempt: str, report: Path, lcov: Path | None, exit_code: int) -> str:
@@ -958,10 +1035,12 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                     path = _lcov_source(line[3:].rstrip("\r\n"), worker)
                     lines[i] = "SF:" + path + "\n"
                 lcov.write_text("".join(lines))
-                rows = coverage_rows(lcov, worker)
+                sources = set()
+                rows = coverage_rows(lcov, worker, sources=sources if json_output else None)
                 with union_lock:
                     case_union.update(visible)
                     coverage_union.update(rows)
+                    coverage_sources.update(sources)
                 completed.append((index, observed, lcov))
             subprocess.run(["git", "diff", "--exit-code", "HEAD"], cwd=worker, check=True, stdout=diff_output, timeout=_LIMITS["COVERAGE_GIT_TIMEOUT_SECONDS"])
             return completed
@@ -1006,7 +1085,8 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                     else "coverage shard did not execute its groups")
             observed = sum(count for _, count, _ in completed)
             report["tests_observed"] = observed
-            thresholds["tests_observed"] = _floor(observed, MINIMUM_TESTS, enabled=shard is None)
+            thresholds["tests_observed"] = _floor(
+                observed, MINIMUM_TESTS, "实际执行的测试数低于最低要求", enabled=shard is None)
             if shard is None:
                 counter.enforce_floor(observed, MINIMUM_TESTS)
             else:
@@ -1032,7 +1112,8 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                 raise ValueError("full-corpus case/skip or coverage union differs from reviewed baseline")
             # Source-contract tests may execute no application library lines.
             # Flutter still emits their empty LCOV file; absent output refuses.
-            _check_lines(report, coverage_union, minimum, shard=shard is not None)
+            _check_lines(report, coverage_union, minimum, shard=shard is not None,
+                         sources=coverage_sources if json_output else None)
             nonempty = [path for _, _, path in sorted(completed) if path.stat().st_size]
             if not nonempty:
                 (root / "coverage/lcov.info").write_text("")
@@ -1042,6 +1123,8 @@ def run_coverage(*, json_output: bool = False, report: dict | None = None,
                 merged = out / "merged.info"
                 subprocess.run(["lcov", *coverage, "--output-file", str(merged)],
                                cwd=root, check=True, stdout=output, timeout=_LIMITS["COVERAGE_MERGE_TIMEOUT_SECONDS"])
+                if json_output and not merged.is_file():
+                    raise _MissingLCOV("缺少合并后的 LCOV 输出文件")
                 merged_rows = coverage_rows(merged, root)
                 if ({row for row in merged_rows if row[1] == "DA"}
                         != {row for row in coverage_union if row[1] == "DA"}):

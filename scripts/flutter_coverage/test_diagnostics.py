@@ -44,8 +44,63 @@ def test_lcov_counts_distinct_lines_across_records(tmp_path):
         "SF:lib/b.dart\nDA:1,1\nend_of_record\n"
     )
     data = diagnostic(tmp_path, COVERAGE, "--lcov", trace)
-    assert data == {"ok": True, "lines_found": 3, "lines_hit": 2, "line_percent": 66.67}
+    total = {"lines_found": 3, "lines_hit": 2, "line_percent": 66.67}
+    assert data == {
+        "ok": True,
+        **total,
+        "per_file": {
+            "lib/a.dart": {"lines_found": 2, "lines_hit": 1, "line_percent": 50},
+            "lib/b.dart": {"lines_found": 1, "lines_hit": 1, "line_percent": 100},
+        },
+        "per_package": {".": total},
+    }
     assert not (tmp_path / "coverage").exists()
+
+
+def test_sorted_file_and_package_metrics_are_independent_of_record_order(tmp_path):
+    trace = tmp_path / "lcov.info"
+    records = [
+        "SF:packages\\z\\lib\\empty.dart\nLF:0\nLH:0\nend_of_record\n",
+        "SF:packages/a/lib/src/b.dart\nDA:1,0\nDA:2,0\nend_of_record\n",
+        "SF:.\\packages\\a\\lib\\src\\b.dart\nDA:1,3\nend_of_record\n",
+        "SF:packages/a/lib/a.dart\nDA:1,1\nend_of_record\n",
+        f"SF:{tmp_path.resolve()}/lib/a.dart\nDA:1,0\nend_of_record\n",
+        "SF:lib\\.\\a.dart\nDA:1,1\nend_of_record\n",
+    ]
+    trace.write_bytes("".join(records).replace("\n", "\r\n").encode())
+    data = diagnostic(tmp_path, COVERAGE, "--lcov", trace)
+    trace.write_text("".join(reversed(records)))
+    assert json.dumps(diagnostic(tmp_path, COVERAGE, "--lcov", trace)) == json.dumps(data)
+    assert list(data["per_file"]) == [
+        "lib/a.dart",
+        "packages/a/lib/a.dart",
+        "packages/a/lib/src/b.dart",
+        "packages/z/lib/empty.dart",
+    ]
+    assert list(data["per_package"]) == [".", "a", "z"]
+    empty = {"lines_found": 0, "lines_hit": 0, "line_percent": None}
+    assert data["per_file"]["packages/z/lib/empty.dart"] == empty
+    assert data["per_package"]["z"] == empty
+    assert data["per_package"]["a"] == {
+        "lines_found": 3, "lines_hit": 2, "line_percent": 66.67,
+    }
+    assert data["line_percent"] == 75
+    # Live worker traces must still be restricted to the application.
+    with pytest.raises(ValueError, match="LCOV"):
+        coverage_rows(trace, tmp_path)
+
+
+def test_windows_worker_uses_only_its_own_application_tree(tmp_path):
+    trace = tmp_path / "lcov.info"
+    worker = Path(r"C:\checkout")
+    trace.write_text("SF:c:\\checkout\\lib\\a.dart\nDA:1,1\nend_of_record\n")
+    assert coverage_rows(trace, worker) == {
+        ("lib/a.dart", "DA", "1", False), ("lib/a.dart", "DA", "1", True),
+    }
+    for source in (r"D:\checkout\lib\a.dart", r"C:\other\lib\a.dart", r"lib\..\a.dart"):
+        trace.write_text(f"SF:{source}\nDA:1,1\nend_of_record\n")
+        with pytest.raises(ValueError, match="LCOV"):
+            coverage_rows(trace, worker)
 
 
 @pytest.mark.parametrize(
@@ -58,6 +113,7 @@ def test_no_lines_is_not_a_percentage(tmp_path, text):
     data = diagnostic(tmp_path, COVERAGE, "--lcov", trace, expected=1)
     assert data["lines_found"] == data["lines_hit"] == 0
     assert data["line_percent"] is None
+    assert list(data["per_file"]) == (["lib/a.dart"] if "SF:" in text else [])
 
 
 @pytest.mark.parametrize(
@@ -78,6 +134,8 @@ def test_no_lines_is_not_a_percentage(tmp_path, text):
         "LF:0",
         "LH:0",
         "LF:1\nLF:1",
+        "LF:" + "9" * 5000,
+        "FNDA:1, name",
         "garbage",
         "SF:lib/b.dart",
     ],
@@ -103,6 +161,23 @@ def test_lcov_errors_are_json(tmp_path, raw):
     trace = tmp_path / "lcov.info"
     trace.write_bytes(raw)
     diagnostic(tmp_path, COVERAGE, "--lcov", trace, expected=1)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "DA:1,1", "SF:lib/.", r"SF:lib\a.dart\.", r"SF:packages\a\lib\..\b.dart",
+        "SF:packages/a/test/file.dart", "SF:/outside/lib/file.dart",
+        r"SF:\\server\share\lib\a.dart", "SF:lib/a.dart:stream",
+    ],
+)
+def test_bad_record_reports_location_without_partial_metrics(tmp_path, entry):
+    trace = tmp_path / "lcov.info"
+    trace.write_text(f"SF:lib/a.dart\nDA:1,1\nend_of_record\n{entry}\n")
+    data = diagnostic(tmp_path, COVERAGE, "--lcov", trace, expected=1)
+    assert "line 4" in data["error"]
+    assert "per_file" not in data
+    assert "lines_found" not in data
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -137,6 +212,8 @@ def test_json_gate_keeps_child_output_off_stdout(monkeypatch, empty):
         assert data["tests_observed"] == 5
         assert data["lines_found"] == data["lines_hit"] == (0 if empty else 1)
         assert data["line_percent"] == (None if empty else 100)
+        assert list(data["per_file"]) == ([] if empty else ["lib/a.dart"])
+        assert list(data["per_package"]) == ([] if empty else ["."])
     finally:
         fixture.doCleanups()
 
