@@ -39,6 +39,13 @@ minimum overrides weaker local Git configuration. Missing trust, unsigned tags,
 version mismatch or fetch failures stop admission with an explicit error.
 Existing GitHub signature verification and attestation checks remain in force.
 
+Stable tags use `vX.Y.Z` with ASCII decimal components and no leading zeros.
+The signed tag must name the requested release and point directly to the
+attested commit. The builder reads both `pubspec.yaml` and `CHANGELOG.md`
+from that commit. The changelog must contain exactly one `## vX.Y.Z` heading
+for this release. A space or tab can separate the version from a date or
+other text. Fenced examples and HTML comments do not count.
+
 ## Read-only drift monitor
 
 ```bash
@@ -49,9 +56,11 @@ The monitor refreshes origin/master and tags, then prints master SHA, latest
 reachable stable tag, pubspec version and the version advertised by
 `https://yuetong.app/update.json` (the primary endpoint in
 `lib/modules/updater/update_checker.dart`). It exits 1 if the channel differs from
-the tag, or the first untagged shipped-source change entered the master
-first-parent history more than 24 hours ago. A later docs commit does not reset
-the clock. This observes an advertised version, not package/runtime health or
+the tag or the pubspec version regresses. Shipped-source changes require a
+strictly higher version immediately. With a valid bump, the first untagged
+shipped-source change warns for 24 hours on the master first-parent history
+and fails afterward. A later docs commit does not reset the clock.
+This observes an advertised version, not package/runtime health or
 proof of a complete live release. No schedule, tag or release is created.
 
 Missing source history or unavailable/malformed channel responses report UNKNOWN

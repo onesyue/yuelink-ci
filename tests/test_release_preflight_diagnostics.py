@@ -261,6 +261,12 @@ class DriftTests(unittest.TestCase):
     def test_summary_distinguishes_regression_drift_warning_and_unknown(self):
         for changes, status, issues in (
             ({"version": "1.2.10"}, "pass", []),
+            ({"version": "1.2.3"}, "pass", []),
+            ({"version": "1.2.3", "first_shipped_at": 99999}, "fail", ["source_version_unchanged"]),
+            ({"version": "1.2.3", "first_shipped_at": 0},
+             "fail", ["source_version_unchanged", "untagged_overdue"]),
+            ({"tag": "v1.2.10", "version": "1.2.9", "channel": b'{"version":"1.2.10"}'},
+             "fail", ["source_regression"]),
             ({"first_shipped_at": 13600}, "warn", []),
             ({"version": "1.2.2"}, "fail", ["source_regression"]),
             ({"channel": b'{"version":"1.2.2"}', "first_shipped_at": 1},
@@ -279,6 +285,9 @@ class DriftTests(unittest.TestCase):
                 self.assertEqual((report["status"], report["issues"]), (status, issues))
                 self.assertEqual(report["exit_code"], code)
         self.assertEqual(self.monitor(version="1.2.2")[0], 1)
+        code, _, errors = self.monitor(version="1.2.3", first_shipped_at=99999)
+        self.assertEqual(code, 1)
+        self.assertIn("without a pubspec version bump", errors)
 
     def test_drift_is_symmetric_and_combines_independent_failures(self):
         for tag, version in (("v1.2.10", "1.2.9"), ("v1.2.9", "1.2.10")):

@@ -15,7 +15,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CI_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 version="${1:-}"
-if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+stable_version="$(python3 "$SCRIPT_DIR/constants.py" STABLE_VERSION_PATTERN)"
+ver_ok() { [[ "$1" =~ ^$stable_version$ ]]; }
+if [ "$#" -ne 1 ] || ! ver_ok "$version"; then
   echo "usage: $0 X.Y.Z" >&2
   exit 2
 fi
@@ -30,13 +32,19 @@ yt_push="$YUETO_ROOT/scripts/yt-push"
 
 FLOOR_PATHS=('tests/fixtures/update-manifest-v1.json' ':(glob)tests/fixtures/update-manifest-v*.json')
 
-ver_ok() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
-key() { local IFS=.; read -r -a p <<<"$1"; printf "%d %d %d" "${p[0]}" "${p[1]}" "${p[2]}"; }
+# Canonical decimal components compare by digit count, then byte order.
+# Shell integer conversion can truncate large components.
 at_least() { # at_least A B : A >= B
-  local a b; read -r -a a <<<"$(key "$1")"; read -r -a b <<<"$(key "$2")"
+  local LC_ALL=C i
+  local -a a b
+  IFS=. read -r -a a <<<"$1"
+  IFS=. read -r -a b <<<"$2"
   for i in 0 1 2; do
-    (( a[i] > b[i] )) && return 0
-    (( a[i] < b[i] )) && return 1
+    (( ${#a[i]} > ${#b[i]} )) && return 0
+    (( ${#a[i]} < ${#b[i]} )) && return 1
+    [[ "${a[i]}" == "${b[i]}" ]] && continue
+    [[ "${a[i]}" > "${b[i]}" ]]
+    return
   done
   return 0
 }
@@ -108,17 +116,29 @@ origin_ledger() {
   printf '%s\n' "$v"
 }
 
+# Reject ambiguous JSON and validate before command substitution trims newlines.
+manifest_version() {
+  python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from release_drift import STABLE_VERSION, read_manifest
+version = read_manifest(sys.stdin.buffer)["version"]
+if not isinstance(version, str) or not STABLE_VERSION.fullmatch(version):
+    sys.exit(1)
+print(version)
+' "$SCRIPT_DIR" 2>/dev/null
+}
+
 # origin_floor : yuelink-ci origin/master replay floor version.
 origin_floor() {
   fetch_master "$CI_ROOT"
   git -C "$CI_ROOT" show origin/master:tests/fixtures/update-manifest-v1.json 2>/dev/null |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null ||
+    manifest_version ||
     fail "cannot read the replay floor on yuelink-ci origin/master"
 }
 
 local_floor() {
-  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' \
-    "$CI_ROOT/tests/fixtures/update-manifest-v1.json" 2>/dev/null || fail "cannot read the local replay floor"
+  manifest_version < "$CI_ROOT/tests/fixtures/update-manifest-v1.json" || fail "cannot read the local replay floor"
 }
 
 only_paths_changed() { # only_paths_changed REPO RANGE ledger|floor ; prints stray paths
@@ -243,7 +263,7 @@ trap 'rm -f "$live_manifest"' EXIT
 while :; do
   live=""
   if curl -fsSL --max-time 25 -H 'Cache-Control: no-cache' "$url" -o "$live_manifest" 2>/dev/null; then
-    live="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "$live_manifest" 2>/dev/null || true)"
+    live="$(manifest_version < "$live_manifest" || true)"
   fi
   [ "$live" = "$version" ] && break
   if ver_ok "$live" && ! at_least "$version" "$live"; then

@@ -349,6 +349,7 @@ class BaselineSelectionTests(unittest.TestCase):
                 dict(api.release, id=8, draft=True),
                 dict(api.release, id=9, prerelease=True),
                 dict(api.release, id=10, tag_name="v1.3.177-rc1"),
+                dict(api.release, id=11, tag_name="v1.3.0177"),
             ]
         )
         self.assertEqual(mod.select(api, CUTOFF)["tag"], TAG)

@@ -38,7 +38,7 @@ WORKFLOW_NAME = "Source attestation"
 WORKFLOW_FILE = "source-attestation.yml"
 WORKFLOW_PATH = f".github/workflows/{WORKFLOW_FILE}"
 HEX_40 = re.compile(r"[0-9a-f]{40}")
-STABLE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+STABLE_TAG = re.compile(_LIMITS["STABLE_TAG_PATTERN"])
 RUN_ID_RE = re.compile(r"[1-9][0-9]*")
 ACTIVE_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -231,7 +231,7 @@ def cmd_find_green(args: argparse.Namespace) -> int:
     if not HEX_40.fullmatch(args.source_sha) or not HEX_40.fullmatch(args.builder_sha):
         print("::error::source_sha and builder_sha must be 40 lowercase hex", file=sys.stderr)
         return 2
-    if args.tag and not STABLE_TAG.fullmatch(args.tag):
+    if args.tag is not None and not STABLE_TAG.fullmatch(args.tag):
         print("::error::tag must be stable vX.Y.Z", file=sys.stderr)
         return 2
     workflow_id = active_workflow_id()
@@ -239,7 +239,7 @@ def cmd_find_green(args: argparse.Namespace) -> int:
         args.source_sha, args.builder_sha, workflow_id, status_filter="success"
     )
     reusable = find_verified_green_run(
-        runs, args.source_sha, args.builder_sha, explicit_tag=args.tag
+        runs, args.source_sha, args.builder_sha, explicit_tag=args.tag or ""
     )
     if not reusable:
         return 1
@@ -276,13 +276,13 @@ def cmd_ensure(args: argparse.Namespace) -> int:
     if not HEX_40.fullmatch(args.source_sha) or not HEX_40.fullmatch(args.builder_sha):
         print("::error::source_sha and builder_sha must be 40 lowercase hex", file=sys.stderr)
         return 2
-    if args.tag and not STABLE_TAG.fullmatch(args.tag):
+    if args.tag is not None and not STABLE_TAG.fullmatch(args.tag):
         print("::error::tag must be stable vX.Y.Z", file=sys.stderr)
         return 2
     workflow_id = active_workflow_id()
     runs = list_matching_runs(args.source_sha, args.builder_sha, workflow_id)
     reusable = find_verified_green_run(
-        runs, args.source_sha, args.builder_sha, explicit_tag=args.tag
+        runs, args.source_sha, args.builder_sha, explicit_tag=args.tag or ""
     )
     if reusable:
         print(
@@ -338,7 +338,7 @@ def build_parser() -> argparse.ArgumentParser:
     ensure = sub.add_parser("ensure", help="reuse green/active run or dispatch once")
     ensure.add_argument("--source-sha", required=True)
     ensure.add_argument("--builder-sha", required=True)
-    ensure.add_argument("--tag", default="")
+    ensure.add_argument("--tag")
 
     check = sub.add_parser(
         "check-existing", help="detect an earlier verified green run on the same builder"
@@ -352,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     find_green.add_argument("--source-sha", required=True)
     find_green.add_argument("--builder-sha", required=True)
-    find_green.add_argument("--tag", default="")
+    find_green.add_argument("--tag")
     return parser
 
 

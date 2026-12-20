@@ -181,7 +181,7 @@ def preserve(
 
 def _release_id(args: argparse.Namespace) -> int:
     if (
-        not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag)
+        not re.fullmatch(_LIMITS["STABLE_TAG_PATTERN"], args.tag)
         or not all(
             re.fullmatch(r"[0-9a-f]{40}", v) for v in (args.source, args.builder)
         )

@@ -16,6 +16,7 @@ gh_read() {
 
 REPOSITORY=onesyue/yuelink-ci
 WORKFLOW_PATH=.github/workflows/source-attestation.yml
+stable_tag="$(python3 "$SCRIPT_DIR/constants.py" STABLE_TAG_PATTERN)"
 
 # Each contract marker lives once. The mutation check deletes the first copy
 # only; a second copy would leave the deleted gate looking present.
@@ -144,9 +145,9 @@ if [ "${1:-}" = "--same-source" ]; then
   proof_dir="$lookup_root/proof"
   mkdir -p "$proof_dir"
   download_attestation_proof "$proof_dir"
-  release_tag="$(jq -er --arg source "$SOURCE_COMMIT" '
+  release_tag="$(jq -er --arg source "$SOURCE_COMMIT" --arg pattern "$stable_tag" '
     select(.sourceSha == $source
-           and (.releaseTag | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+           and (.releaseTag | test("\\A" + $pattern + "\\z"))
            and (.workflowSha | test("^[0-9a-f]{40}$")))
     | .releaseTag
   ' "$proof_dir/source-attestation.json")" || {
@@ -210,7 +211,7 @@ done
 }
 WORKFLOW_IDENTITY=onesyue/yuelink-ci/.github/workflows/source-attestation.yml
 
-[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+[[ "$TAG" =~ ^$stable_tag$ ]] &&
   [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
   [[ "$BUILDER_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
   [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]] || {

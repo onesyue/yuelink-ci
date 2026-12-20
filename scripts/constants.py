@@ -22,6 +22,10 @@ ACTIONS_OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 SLSA_PROVENANCE_PREDICATE = "https://slsa.dev/provenance/v1"
 CLOUDFLARE_API_ORIGIN = "https://api.cloudflare.com"
 
+# Shared by Python fullmatch, Bash ERE and jq. Callers anchor the whole input.
+STABLE_VERSION_PATTERN = r"(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}"
+STABLE_TAG_PATTERN = "v" + STABLE_VERSION_PATTERN
+
 # --- Timeouts and intervals, in seconds unless the name says otherwise. ---
 
 ANTIFREEZE_GIT_TIMEOUT_SECONDS = 30

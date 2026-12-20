@@ -4,7 +4,8 @@ set -euo pipefail
 REF_NAME="${1:?stable release tag required}"
 TRIGGER_COMMIT="${2:-}"
 REPOSITORY=onesyue/yuelink-ci
-[[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 2
+stable_tag="$(python3 "$(dirname "$0")/constants.py" STABLE_TAG_PATTERN)"
+[[ "$REF_NAME" =~ ^$stable_tag$ ]] || exit 2
 if [ -n "$TRIGGER_COMMIT" ] && [[ ! "$TRIGGER_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   exit 2
 fi
@@ -55,9 +56,11 @@ jq -e --arg tag "$REF_NAME" --arg builder "$TRIGGER_COMMIT" '
   echo "::error::public tag is not exact builder + verified/valid"
   exit 1
 }
-tag_message="$(jq -er '.message' <<<"$tag_json")"
-if ! { [ "$(grep -Ec '^ATTESTED_SOURCE_COMMIT=[0-9a-f]{40}$' <<<"$tag_message")" -eq 1 ] &&
-       [ "$(grep -Ec '^SOURCE_ATTESTATION_RUN_ID=[1-9][0-9]*$' <<<"$tag_message")" -eq 1 ]; }; then
+tag_message="$(jq -er '.message | strings' <<<"$tag_json")"
+if ! { [ "$(grep -c '^ATTESTED_SOURCE_COMMIT=' <<<"$tag_message")" -eq 1 ] &&
+       [ "$(grep -c '^SOURCE_ATTESTATION_RUN_ID=' <<<"$tag_message")" -eq 1 ] &&
+       grep -Eq '^ATTESTED_SOURCE_COMMIT=[0-9a-f]{40}$' <<<"$tag_message" &&
+       grep -Eq '^SOURCE_ATTESTATION_RUN_ID=[1-9][0-9]*$' <<<"$tag_message"; }; then
   echo "::error::public signed tag lacks one closed source binding"
   exit 1
 fi

@@ -115,7 +115,7 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
             self.g(self.ci, "config", k, v)
         (self.ci / "scripts/lib").mkdir(parents=True)
         for rel in ("scripts/record-ledger-after-golive.sh", "scripts/advance-replay-floor.py",
-                    "scripts/verify-update-manifest.py", "scripts/brand_literals.py",
+                    "scripts/verify-update-manifest.py", "scripts/brand_literals.py", "scripts/release_drift.py",
                     "scripts/lib/client_support_policy.py", "scripts/constants.py"):
             shutil.copy2(ROOT / rel, self.ci / rel)
         (self.ci / "tests/fixtures").mkdir(parents=True)
@@ -372,8 +372,26 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         self.assertEqual(self.origin_floor(), "1.3.211")
 
     def test_bad_version_is_refused(self) -> None:
-        ran = subprocess.run(["bash", str(SCRIPT), "v1.3"], capture_output=True, text=True)
-        self.assertEqual(ran.returncode, 2)
+        for version in ("v1.3", "01.3.205", "1.03.205", "1.3.0205"):
+            with self.subTest(version=version):
+                ran = subprocess.run(["bash", str(SCRIPT), version], capture_output=True, text=True)
+                self.assertEqual(ran.returncode, 2)
+
+    def test_large_patch_components_cannot_collapse_to_the_same_integer(self) -> None:
+        ran = self.run_script("1.3.10000000000000000000", arg="1.3.9999999999999999999")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("never moves the ledger", ran.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_live_version_must_match_before_shell_newline_trimming(self) -> None:
+        ran = self.run_script("1.3.205\n")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_duplicate_live_version_never_reaches_recorder(self) -> None:
+        ran = self.run_script("1.3.205", raw=b'{"version":"1.3.206","version":"1.3.205"}')
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertFalse(self.marker.exists())
 
     def test_release_sh_requires_ledger_roots_before_tagging(self) -> None:
         source = RELEASE.read_text()
