@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,7 +41,7 @@ def events() -> list[dict]:
 
 
 class AuthStorageTests(unittest.TestCase):
-    def summary(self, data: list[dict], code: int = 0) -> dict:
+    def summary(self, data: list, code: int = 0) -> dict:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "machine"
@@ -111,7 +113,8 @@ class AuthStorageTests(unittest.TestCase):
         self.assertEqual(self.summary(skipped_required)["status"], "failed")
 
     def run_fixture(
-        self, failing_stage: str | None = None, interrupt: Exception | None = None
+        self, failing_stage: str | None = None, interrupt: Exception | None = None,
+        *, diagnostic=False, sdk=None, machine=None,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -136,10 +139,10 @@ class AuthStorageTests(unittest.TestCase):
                 if destination.name == "identity":
                     destination.write_text(("a" if cwd == source else "b") * 40)
                 elif destination.name == "sdk":
-                    destination.write_text(json.dumps({"frameworkVersion": "3.47.8"}))
+                    destination.write_text(sdk if sdk is not None else '{"frameworkVersion":"3.47.8"}')
                 elif destination.name == "machine":
                     destination.write_text(
-                        "".join(json.dumps(e) + "\n" for e in events())
+                        "".join(json.dumps(e) + "\n" for e in (events() if machine is None else machine))
                     )
                 else:
                     destination.write_text(SECRET)
@@ -149,11 +152,82 @@ class AuthStorageTests(unittest.TestCase):
                 patch.dict(os.environ, RUNNER_TEMP=str(root)),
                 patch.object(verify, "capture", side_effect=capture),
             ):
-                code = verify.verify(args)
+                if diagnostic:
+                    code, self.report = self.run_cli([
+                        "--checkout", str(source), "--receipt", str(args.receipt),
+                        "--expected-source", args.expected_source, "--expected-builder", args.expected_builder,
+                        "--json",
+                    ])
+                else:
+                    code = verify.verify(args)
             receipt = json.loads(args.receipt.read_text())
             self.assertNotIn(SECRET, args.receipt.read_text())
             self.assertEqual(list(root.glob("auth-raw-*")), [])
             return code, receipt, commands
+
+    def run_cli(self, argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = verify.main(argv)
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertNotIn(SECRET, stdout.getvalue())
+        if "--json" not in argv:
+            self.assertEqual(stdout.getvalue(), "")
+            return code, {}
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["check"], "auth_storage_verify")
+        self.assertEqual(report["exit_code"], code)
+        self.assertIs(report["ok"], code == 0)
+        self.assertEqual(bool(report["issues"]), code != 0)
+        return code, report
+
+    def test_json_reports_counts_without_exporting_receipt_or_raw_logs(self):
+        code, receipt, _ = self.run_fixture(diagnostic=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.report["counts"], receipt["counts"])
+        self.assertNotIn("source", self.report)
+        self.assertNotIn("paths", self.report)
+        failed = events()
+        failed[1]["test"]["name"] = SECRET
+        failed[2]["result"] = "failure"
+        code, receipt, _ = self.run_fixture(diagnostic=True, machine=failed)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.report["stage"], "tests")
+        self.assertEqual(self.report["counts"]["failed"], 1)
+        self.assertNotIn("failure_name_sha256", self.report)
+        self.assertEqual(receipt["status"], "failed")
+        code, _, _ = self.run_fixture("pub", subprocess.TimeoutExpired([SECRET], 1), diagnostic=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.report["issues"], ["timeout"])
+        self.assertEqual(self.report["stage"], "dependencies")
+
+    def test_bad_sdk_and_invalid_protocol_fail_without_raw_data(self):
+        for sdk in ("null", "[]", SECRET, '{"frameworkVersion":0,"frameworkVersion":"3.47.8"}'):
+            code, receipt, _ = self.run_fixture(diagnostic=True, sdk=sdk)
+            self.assertEqual(code, 1)
+            self.assertEqual(receipt["stage"], "sdk")
+            self.assertEqual(self.report["stage"], "sdk")
+        for event in ({"type": []}, {"type": "suite", "suite": {"id": 0, "path": SECRET}}):
+            data = events()
+            data.insert(-1, event)
+            code, _, _ = self.run_fixture(diagnostic=True, machine=data)
+            self.assertEqual(code, 1)
+            self.assertEqual(self.report["protocol_diagnostics"]["invalid_events"], 1)
+
+    def test_cli_errors_are_silent_or_one_safe_object(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, clear=True):
+            path = Path(directory) / "receipt.json"
+            args = ["--checkout", directory, "--expected-source", "a" * 40,
+                    "--expected-builder", "b" * 40, "--receipt", str(path)]
+            self.assertEqual(self.run_cli(args)[0], 1)
+            self.assertEqual(self.run_cli(["--json", *args])[0], 1)
+            os.environ["RUNNER_TEMP"] = directory
+            for extra in (["--json"], ["--unknown", SECRET]):
+                self.assertEqual(self.run_cli(["--json", *args, *extra])[0], 2)
+            self.assertEqual(self.run_cli(["--json"])[0], 2)
+            args[3] = SECRET
+            self.assertEqual(self.run_cli([*args, "--json"])[0], 1)
+            self.assertFalse(path.exists())
 
     def test_runner_uses_full_modules_locked_dependencies_and_machine(self):
         code, receipt, commands = self.run_fixture()
@@ -196,9 +270,9 @@ class AuthStorageTests(unittest.TestCase):
         match = re.search(
             r"(?m)^  linux_auth_storage:\n(.*?)(?=^  [A-Za-z0-9_]+:\n|\Z)",
             text,
-            re.S,
+            re.DOTALL,
         )
-        self.assertIsNotNone(match)
+        assert match is not None
         job = match.group(0)
         self.assertIn("inputs.run_pr_checks", job)
         self.assertIn("ubuntu-24.04", job)
@@ -218,7 +292,7 @@ class AuthStorageTests(unittest.TestCase):
 
     def test_pinned_flutter_started_process_array_never_exports_uri(self):
         for uri in (None, SECRET):
-            data = events()
+            data: list = events()
             data.insert(
                 1, [{"event": "test.startedProcess", "params": {"vmServiceUri": uri}}]
             )
@@ -248,7 +322,7 @@ class AuthStorageTests(unittest.TestCase):
                 }
             ],
         ):
-            data = events()
+            data = list(events())
             data.insert(1, bad)
             actual = self.summary(data)
             self.assertEqual(actual["status"], "failed")

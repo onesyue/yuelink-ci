@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import plistlib
 import re
 import struct
 import subprocess
@@ -35,6 +36,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 BUILDER_ROOT = Path(__file__).resolve().parents[1]
 BRAND_MANIFEST_REL = "brand/brand-assets.manifest.json"
@@ -332,16 +334,16 @@ def _normalize_rel(raw: str) -> str:
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
     if not cleaned or cleaned.startswith("/") or ":" in cleaned or not cleaned.isprintable():
-        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
+        raise PackagingIconError("PACKAGING-PATH-INVALID: invalid relative path")
     parts: list[str] = []
     for part in cleaned.split("/"):
         if part in ("", "."):
             continue
         if part == "..":
-            raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
+            raise PackagingIconError("PACKAGING-PATH-INVALID: parent traversal")
         parts.append(part)
     if not parts:
-        raise PackagingIconError(f"PACKAGING-PATH-INVALID: {raw!r}")
+        raise PackagingIconError("PACKAGING-PATH-INVALID: empty path")
     return "/".join(parts)
 
 
@@ -503,9 +505,9 @@ def audit_builder_surfaces(
         return BuilderAudit((), (), 0, ("BUILDER-SURFACE-ENCODING: 构建配置不是有效的 UTF-8 文本",))
 
     for match in FAIL_OPEN_ICON_RE.finditer(matrix_text):
-        snippet = " ".join(match.group(0).split())
+        line = matrix_text.count("\n", 0, match.start()) + 1
         problems.append(
-            f"PACKAGING-ICON-FAIL-OPEN: .github/workflows/build-matrix.yml ({snippet})"
+            f"PACKAGING-ICON-FAIL-OPEN: .github/workflows/build-matrix.yml (line {line})"
         )
 
     packaging_paths = sorted(
@@ -578,7 +580,7 @@ def audit_builder_surfaces(
         for url in ICON_URL_RE.findall(text):
             trimmed = url.rstrip(".,;:)")
             if VERSIONED_QUERY_RE.search(trimmed) is None:
-                problems.append(f"UNVERSIONED-ICON-URL: {rel} -> {trimmed}")
+                problems.append(f"UNVERSIONED-ICON-URL: {rel}")
         for digest, label in RETIRED_LOGO_SHA256.items():
             if digest in lowered:
                 problems.append(f"RETIRED-LOGO-HASH: {rel} embeds {label} ({digest})")
@@ -598,6 +600,9 @@ def audit_builder_surfaces(
 
 
 def _read_json_object(path: Path, category: str) -> dict:
+    def invalid_constant(value: str) -> None:
+        raise ValueError("non-finite number")
+
     def unique_object(pairs: list[tuple[str, object]]) -> dict:
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -605,7 +610,8 @@ def _read_json_object(path: Path, category: str) -> dict:
         return obj
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object,
+                          parse_constant=invalid_constant)
     except (OSError, ValueError, RecursionError) as exc:
         raise PackagingIconError(f"{category}: 无法读取有效的 JSON 对象") from exc
     if not isinstance(data, dict):
@@ -677,13 +683,14 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
             or not isinstance(variant, str)
             or not variant.strip()
             or variant.strip() != variant
+            or not variant.isprintable()
         ):
             raise PackagingIconError(
-                f"BRAND-MANIFEST-INVALID: malformed target {raw_path!r} in {BRAND_MANIFEST_REL}"
+                f"BRAND-MANIFEST-INVALID: malformed target in {BRAND_MANIFEST_REL}"
             )
         norm = _normalize_rel(raw_path)
         if raw_path != norm:
-            raise PackagingIconError(f"BRAND-MANIFEST-INVALID: non-canonical target {raw_path!r}")
+            raise PackagingIconError("BRAND-MANIFEST-INVALID: non-canonical target")
         if norm.lower().endswith(".png"):
             _png_size(entry, norm)
         if norm in by_path:
@@ -774,6 +781,35 @@ def _parse_appiconset_catalog(contents_path: Path, prefix: str) -> set[str]:
     return found
 
 
+def _validate_info_plist(path: Path) -> None:
+    error = "PACKAGING-PLIST-INVALID: invalid Runner/Info.plist icon configuration"
+    try:
+        data = plistlib.loads(path.read_bytes())
+    # plistlib can raise AttributeError for malformed XML dates.
+    except (OSError, ValueError, TypeError, LookupError, OverflowError, RecursionError,
+            AttributeError, ExpatError, plistlib.InvalidFileException) as exc:
+        raise PackagingIconError(error) from exc
+    if not isinstance(data, dict):
+        raise PackagingIconError(error)
+    # Catalog-based builds may omit icon keys or leave CFBundleIconFile empty.
+    icons = [data]
+    for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        group = data.get(key, {})
+        if not isinstance(group, dict):
+            raise PackagingIconError(error)
+        if "CFBundlePrimaryIcon" in group:
+            icons.append(group["CFBundlePrimaryIcon"])
+    for icon in icons:
+        if not isinstance(icon, dict):
+            raise PackagingIconError(error)
+        for key in ("CFBundleIconFile", "CFBundleIconName"):
+            if key in icon and not isinstance(icon[key], str):
+                raise PackagingIconError(error)
+        files = icon.get("CFBundleIconFiles", [])
+        if not isinstance(files, list) or any(not isinstance(item, str) or not item.strip() for item in files):
+            raise PackagingIconError(error)
+
+
 def collect_packaging_inputs(
     source_root: Path,
     *,
@@ -802,13 +838,16 @@ def collect_packaging_inputs(
             raise PackagingIconError("PACKAGING-SCAN-EMPTY: scripts/build_linux.sh yielded no icons")
         paths |= linux_icons
 
-    for catalog_prefix in (
-        "macos/Runner/Assets.xcassets/AppIcon.appiconset",
-        "ios/Runner/Assets.xcassets/AppIcon.appiconset",
-    ):
+    for platform in ("macos", "ios"):
+        plist = _source_path(source_root, f"{platform}/Runner/Info.plist")
+        if plist.exists():
+            _validate_info_plist(plist)
+        catalog_prefix = f"{platform}/Runner/Assets.xcassets/AppIcon.appiconset"
         contents = _source_path(source_root, f"{catalog_prefix}/Contents.json")
         if contents.is_file():
             paths |= _parse_appiconset_catalog(contents, catalog_prefix)
+        elif contents.parent.exists():
+            raise PackagingIconError(f"PACKAGING-CATALOG-MISSING: {catalog_prefix}/Contents.json")
 
     return sorted(paths)
 
@@ -989,14 +1028,13 @@ def run_compare_artifacts(
                 str(stage_dir),
                 "--json",
             ],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             check=False,
         )
         if completed.returncode != 0:
-            detail = (completed.stdout or completed.stderr).strip()
             raise PackagingIconError(
-                f"BRAND-ARTIFACT-MISMATCH: check_brand_parity.py --compare-artifacts failed: {detail}"
+                f"BRAND-ARTIFACT-MISMATCH: check_brand_parity.py --compare-artifacts failed ({completed.returncode})"
             )
     return staged
 

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import check_bot_handle as bot
 from scripts import check_public_build as public
@@ -51,6 +52,9 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         data = json.loads(result.stdout)
         self.assertIs(data["ok"], status == 0)
+        if script in (PUBLIC, BOT):
+            self.assertEqual(data["exit_code"], status)
+            self.assertEqual(data["check"], "public_build" if script == PUBLIC else "bot_handle")
         self.assertEqual(list(data), sorted(data))
         if status:
             self.assertTrue(data["issues"])
@@ -93,10 +97,28 @@ class DiagnosticTests(unittest.TestCase):
         )
         self.assertNotIn(bot.RETIRED_HANDLE, str(bad))
 
+    def test_bot_invalid_arguments_and_incomplete_walk_are_distinct(self) -> None:
+        for arg in ("", "  ", "--json", "--unknown"):
+            self.diagnostic(BOT, "--json", arg, status=2)
+        file = self.root / "private-fixture"
+        file.touch()
+        for path in (file, file.with_suffix(".missing")):
+            report = self.diagnostic(BOT, "--json", str(path), status=1)
+            self.assertEqual(report["scanned"], 0)
+            self.assertTrue(report["errors"])
+            self.assertNotIn(file.name, str(report))
+        with patch.object(bot, "candidate_files", side_effect=PermissionError(file.name)):
+            failed = bot.scan(self.root)
+        self.assertTrue(failed.errors)
+        self.assertNotIn(file.name, str(failed.errors))
+
     def test_public_default_and_json(self) -> None:
         plain = self.cli(PUBLIC, str(BUILD))
         self.assertEqual(plain.stdout, "public build workflow self-check passed\n")
         self.assertEqual(self.diagnostic(PUBLIC, str(BUILD), "--json")["issues"], [])
+        relative = ".github/workflows/build.yml"
+        missing_entry = self.diagnostic(PUBLIC, relative, "--json", status=1)
+        self.assertEqual(missing_entry["workflow"], relative)
         entry = self.root / ".github/workflows/build.yml"
         entry.parent.mkdir(parents=True)
         entry.touch()
@@ -139,6 +161,32 @@ class DiagnosticTests(unittest.TestCase):
         for name, bad in (("ndk", ".."), ("xcode", "26.")):
             with self.subTest(name=name), self.assertRaises(cache.PlanError):
                 cache.toolchain(matrix.replace(pins[name], bad))
+
+    def test_public_config_errors_never_echo_input_values(self) -> None:
+        marker = "private-fixture"
+        entry = self.root / marker / ".github/workflows/build.yml"
+        entry.parent.mkdir(parents=True)
+        for name in public.CALLED.values():
+            (entry.parent / name).write_text("jobs: {}\n")
+        installer = f"onesyue/yuelink-ci/.github/actions/setup-flutter@{marker}@{SHA}"
+        entry.write_text(
+            f"uses: {installer}\nYUELINK_FLUTTER_INSTALLER: {installer}\n"
+            f"YUELINK_FLUTTER_INSTALLER: {marker} extra\n"
+            f"uses: android-actions/setup-android@v3\n  packages: {marker}\n      - name: next\n"
+        )
+        plain = self.cli(PUBLIC, str(entry), status=1)
+        report = self.diagnostic(PUBLIC, "--json", str(entry), status=1)
+        for text in (plain.stderr, str(report)):
+            self.assertNotIn(marker, text)
+            self.assertIn("expected one setup-flutter", text)
+            self.assertIn("YUELINK_FLUTTER_INSTALLER", text)
+            self.assertIn("platform-tools", text)
+        entry.write_bytes(b"\xff")
+        self.assertNotIn(marker, str(self.diagnostic(PUBLIC, "--json", str(entry), status=1)))
+        android = "uses: android-actions/setup-android@v3\n  packages: platform-tools{}\n      - name: next\n"
+        for suffix, valid in ((" # comment", True), ("#invalid", False)):
+            issues = public.issues(android.format(suffix))
+            self.assertEqual(any("platform-tools" in item for item in issues), not valid)
 
     def test_matrix_rejects_invalid_json_rows_and_duplicates(self) -> None:
         row = {"platform": "android", "os": "ubuntu-24.04"}

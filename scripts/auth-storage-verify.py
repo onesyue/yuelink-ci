@@ -8,8 +8,9 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import runpy
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -48,6 +49,13 @@ def exact_sha(value: str) -> str:
     return value
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate field")
+    return data
+
+
 def summarize(log: Path, source: Path, exit_code: int) -> dict:
     """Consume test_core JSON events; names/messages/paths never pass through."""
     suites: dict[int, str | None] = {}
@@ -80,7 +88,7 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
             continue
         try:
             try:
-                event = json.loads(line)
+                event = json.loads(line, object_pairs_hook=_unique_object)
             except json.JSONDecodeError:
                 diagnostics["non_json_lines"] += 1
                 malformed = True
@@ -110,8 +118,12 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 diagnostics["started_process_events"] += 1
                 continue
             kind = event["type"]
+            if not isinstance(kind, str) or not kind.strip():
+                raise ValueError("invalid event type")
             if kind == "suite":
                 suite = event["suite"]
+                if type(suite["id"]) is not int or suite["id"] in suites:
+                    raise ValueError("invalid suite")
                 path = Path(suite["path"])
                 relative = (
                     str(path.resolve().relative_to(source.resolve()))
@@ -129,12 +141,17 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 suites[suite["id"]] = relative if known else None
             elif kind == "testStart":
                 test = event["test"]
+                if (type(test["id"]) is not int or type(test["suiteID"]) is not int
+                        or not isinstance(test["name"], str)):
+                    raise ValueError("invalid test")
                 if test["id"] in tests:
                     diagnostics["duplicate_starts"] += 1
                     raise ValueError("duplicate test")
                 tests[test["id"]] = test
             elif kind == "testDone":
                 ident = event["testID"]
+                if type(ident) is not int:
+                    raise ValueError("invalid completion id")
                 if ident not in tests:
                     diagnostics["completion_without_start"] += 1
                     raise ValueError("unknown completion")
@@ -176,7 +193,7 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                     diagnostics["unsuccessful_done"] += 1
                     malformed = True
             # Other protocol events contain arbitrary diagnostics; discard them.
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, OSError, RuntimeError):
             diagnostics["invalid_events"] += 1
             malformed = True
     diagnostics["missing_completions"] = len(set(tests) - completed)
@@ -223,7 +240,10 @@ def verify(args: argparse.Namespace) -> int:
         exact_sha(args.expected_builder),
     )
     source, builder = args.checkout.resolve(), Path(__file__).resolve().parents[1]
-    temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    runner_temp = os.environ.get("RUNNER_TEMP", "")
+    if not runner_temp.strip():
+        raise ValueError("runner temp")
+    temp = Path(runner_temp).resolve()
     output = args.receipt.resolve()
     if not output.is_relative_to(temp) or output.exists():
         raise ValueError("receipt location")
@@ -265,11 +285,10 @@ def verify(args: argparse.Namespace) -> int:
             receipt["exit_code"] = capture(
                 ["flutter", "--version", "--machine"], source, raw / "sdk", env=env
             )
-            if (
-                receipt["exit_code"] != 0
-                or json.loads((raw / "sdk").read_text()).get("frameworkVersion")
-                != "3.47.8"
-            ):
+            if receipt["exit_code"] != 0:
+                raise ValueError("sdk")
+            sdk = json.loads((raw / "sdk").read_text(), object_pairs_hook=_unique_object)
+            if not isinstance(sdk, dict) or sdk.get("frameworkVersion") != receipt["sdk"]:
                 raise ValueError("sdk")
             receipt["stage"] = "dependencies"
             receipt["exit_code"] = capture(
@@ -309,22 +328,59 @@ def verify(args: argparse.Namespace) -> int:
         receipt["outcome"] = "timeout"
     except KeyboardInterrupt:
         receipt["outcome"] = "cancelled"
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RuntimeError):
         receipt["outcome"] = "verification_failed"
     finally:
+        if "outcome" in receipt:
+            receipt["status"] = "failed"
+            result = 1
         output.write_text(json.dumps(receipt, indent=2) + "\n")
+    if getattr(args, "json", False):
+        _diagnostic(result, receipt.get("outcome", "tests_failed"), receipt)
     return result
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def _diagnostic(code: int, issue: str, receipt: dict | None = None) -> None:
+    # Never serialize the full receipt, raw process output or arguments.
+    receipt = receipt or {}
+    print(json.dumps({
+        "check": "auth_storage_verify", "ok": code == 0, "exit_code": code,
+        "stage": receipt.get("stage", "arguments" if code == 2 else "setup"),
+        "issues": [issue] if code else [],
+        "counts": receipt.get("counts", {}),
+        "protocol_diagnostics": receipt.get("protocol_diagnostics", {}),
+        "required_regressions_passed": receipt.get("required_regressions_passed", 0),
+    }, sort_keys=True))
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse can include arbitrary argument values in its error text.
+        raise argparse.ArgumentError(None, "invalid arguments")
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--checkout", type=Path, required=True)
     parser.add_argument("--expected-source", required=True)
     parser.add_argument("--expected-builder", required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--json", action="store_true", help="Print a redacted verification summary")
     try:
-        return verify(parser.parse_args())
-    except (OSError, ValueError):
+        if argv.count("--json") > 1:
+            parser.error("duplicate option")
+        return verify(parser.parse_args(argv))
+    except argparse.ArgumentError:
+        if "--json" in argv:
+            _diagnostic(2, "invalid_arguments")
+        else:
+            parser.print_usage(sys.stderr)
+            print(f"{parser.prog}: error: invalid arguments", file=sys.stderr)
+        return 2
+    except (OSError, ValueError, RuntimeError):
+        if "--json" in argv:
+            _diagnostic(1, "invalid_verification_input")
         return 1  # Never emit exception text, paths, configuration or environment.
 
 

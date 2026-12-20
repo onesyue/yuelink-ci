@@ -15,6 +15,7 @@ A missing root, an empty walk, an unreadable file, or a symlink fails closed.
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import sys
 from dataclasses import asdict, dataclass
@@ -75,6 +76,10 @@ class ScanResult:
 
 
 def candidate_files(root: Path) -> list[Path]:
+    def walk_error(error: OSError) -> None:
+        # A partial walk could still clear the minimum file count.
+        raise error
+
     found: list[Path] = []
     for entry in ROOT_ENTRIES:
         path = root / entry
@@ -86,15 +91,14 @@ def candidate_files(root: Path) -> list[Path]:
             continue
         if not path.is_dir():
             continue
-        for file in path.rglob("*"):
-            if not file.is_symlink() and not file.is_file():
-                continue
-            relative = file.relative_to(root)
-            if any(part in EXCLUDE_DIRS for part in relative.parts):
-                continue
-            if file.suffix not in SUFFIXES:
-                continue
-            found.append(file)
+        for directory, dirs, files in os.walk(path, onerror=walk_error):
+            dirs[:] = [name for name in dirs if name not in EXCLUDE_DIRS]
+            parent = Path(directory)
+            found.extend(parent / name for name in dirs if (parent / name).is_symlink())
+            for name in files:
+                file = parent / name
+                if file.suffix in SUFFIXES and (file.is_symlink() or file.is_file()):
+                    found.append(file)
     return sorted(found)
 
 
@@ -107,7 +111,13 @@ def scan(root: Path) -> ScanResult:
     paths: list[str] = []
     hits: list[Hit] = []
     errors: list[str] = []
-    for file in candidate_files(root):
+    try:
+        if not root.is_dir():
+            return ScanResult((), (), ("scan root is not a directory",))
+        candidates = candidate_files(root)
+    except (OSError, ValueError, RecursionError):
+        return ScanResult((), (), ("cannot enumerate scan files",))
+    for file in candidates:
         relative = file.relative_to(root).as_posix()
         paths.append(relative)
         if file.is_symlink():
@@ -143,10 +153,11 @@ def main(argv: list[str] | None = None) -> int:
     as_json = "--json" in args
     if as_json:
         args.remove("--json")
-    if len(args) > 1:
+    if len(args) > 1 or (args and (not args[0].strip() or args[0].startswith("--"))):
         usage = "usage: check_bot_handle.py [root]"
         if as_json:
-            print(json.dumps({"ok": False, "issues": [usage]}, sort_keys=True))
+            print(json.dumps({"check": "bot_handle", "ok": False, "exit_code": 2,
+                              "issues": [usage]}, sort_keys=True))
         else:
             print(usage, file=sys.stderr)
         return 2
@@ -156,7 +167,9 @@ def main(argv: list[str] | None = None) -> int:
     if as_json:
         hits = sorted(result.hits, key=lambda hit: (hit.path, hit.label))
         print(json.dumps({
+            "check": "bot_handle",
             "ok": not problems,
+            "exit_code": int(bool(problems)),
             "scanned": result.count,
             "min_files": MIN_FILES,
             "hits": [asdict(hit) for hit in hits],
