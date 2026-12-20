@@ -46,12 +46,14 @@ VERSION = r"[0-9]+(?:\.[0-9]+)+"
 
 
 class PlanError(RuntimeError):
-    pass
+    def __init__(self, message: str, issue: str = "invalid_cache_plan"):
+        super().__init__(message)
+        self.issue = issue
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
-        print(json.dumps({"ok": False, "issues": [message]}, sort_keys=True))
+        print(json.dumps({"ok": False, "issues": ["usage"]}, sort_keys=True))
         self.exit(2)
 
 
@@ -321,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         for name in ("RUNNER_OS", "RUNNER_ARCH", "RUNNER_TEMP", "GITHUB_SHA"):
             value = os.environ.get(name, "")
             if not value.strip() or "\n" in value or "\r" in value:
-                raise PlanError(f"missing or malformed {name}")
+                raise PlanError(f"missing or malformed {name}", name)
         if not re.fullmatch(r"[0-9a-f]{40}", os.environ["GITHUB_SHA"]):
             raise PlanError("GITHUB_SHA must be 40 lowercase hex")
         ctx = {
@@ -348,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except (PlanError, OSError, UnicodeError) as error:
         if as_json:
-            report(ok=False, issues=[str(error)])
+            report(ok=False, issues=[error.issue if isinstance(error, PlanError) else "unreadable_input"])
         else:
             print(f"::error::{error}", file=sys.stderr)
         return 1

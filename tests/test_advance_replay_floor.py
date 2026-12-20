@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -44,6 +45,37 @@ class AdvanceReplayFloor(unittest.TestCase):
 
     def test_same_root_is_noop(self) -> None:
         self.assertEqual(tool.plan(CURRENT, floor_raw=CURRENT, fixtures=self.tmp), [])
+
+    def test_diagnostic_rejections_are_redacted_and_leave_no_writes(self) -> None:
+        duplicate = b'{"private-marker":1,"private-marker":2}'
+        for old, new, expected in (
+            (duplicate, V211, "invalid_floor"),
+            (duplicate, duplicate, "invalid_floor"),
+            (V210, duplicate, "manifest_rejected"),
+            (V211, V210, "manifest_rejected"),
+            (V211, V211 + b"\n", "not_newer"),
+            (V210 + b" " * tool.MAX_BYTES, V211, "invalid_floor"),
+        ):
+            with self.subTest(expected=expected):
+                floor = self.tmp / tool.FLOOR.name
+                floor.write_bytes(old)
+                candidate = self.tmp / "private-marker"
+                candidate.write_bytes(new)
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"), str(candidate), "--json"],
+                    env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual((result.returncode, result.stderr), (2, ""))
+                self.assertNotIn("private-marker", result.stdout)
+                report = json.loads(result.stdout)
+                self.assertEqual((report["issues"], report["writes"]), ([expected], []))
+                self.assertEqual({p: p.read_bytes() for p in self.tmp.iterdir()}, {floor: old, candidate: new})
+
+    def test_oversize_floor_is_refused_even_for_in_memory_plan(self) -> None:
+        oversized = V210 + b" " * tool.MAX_BYTES
+        with self.assertRaisesRegex(SystemExit, "size limit"):
+            tool.plan(oversized, floor_raw=oversized, fixtures=self.tmp)
 
     def test_older_root_refused(self) -> None:
         with self.assertRaisesRegex(SystemExit, "REFUSED"):

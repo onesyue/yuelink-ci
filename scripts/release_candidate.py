@@ -1,6 +1,5 @@
 """Compute the next stable tag and require its hosted pre-tag receipt."""
 
-import argparse
 import re
 import runpy
 import subprocess
@@ -14,7 +13,7 @@ from constants import (
     MAX_UPDATE_MANIFEST_BYTES,
 )
 from release_drift import STABLE_TAG as TAG_PATTERN
-from release_drift import STABLE_VERSION, parse_object
+from release_drift import STABLE_VERSION, ReleaseParser, diagnostic, parse_object
 from source_attestation_dispatch import PAGE_SIZE, REPOSITORY
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -93,7 +92,7 @@ def pages(endpoint: str, field: str):
     page = 1
     while True:
         rows = github(f"{endpoint}{separator}per_page={PAGE_SIZE}&page={page}")[field]
-        if not isinstance(rows, list):
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("invalid Actions receipt page")
         yield from rows
         if len(rows) < PAGE_SIZE:
@@ -104,6 +103,10 @@ def pages(endpoint: str, field: str):
 class ReceiptError(ValueError):
     """A local admission decision safe to show without echoing external evidence."""
 
+    def __init__(self, message: str, issue: str = "invalid_receipt"):
+        super().__init__(message)
+        self.issue = issue
+
 
 def _positive_integer(value: object) -> int:
     if type(value) is not int or value < 1:
@@ -113,14 +116,14 @@ def _positive_integer(value: object) -> int:
 
 def require_receipt(tag: str, source: str, builder: str, attestation: str) -> None:
     if not isinstance(tag, str) or not TAG_PATTERN.fullmatch(tag):
-        raise ReceiptError("release tag must be live + 1 patch")
+        raise ReceiptError("release tag must be live + 1 patch", "invalid_tag")
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (source, builder)):
         raise ReceiptError("invalid receipt commit")
     if not re.fullmatch("[1-9][0-9]*", attestation):
         raise ReceiptError("invalid attestation run")
     expected = live_tag()
     if tag != expected:
-        raise ReceiptError(f"release tag must be live + 1 patch ({expected})")
+        raise ReceiptError(f"release tag must be live + 1 patch ({expected})", "not_next_patch")
 
     endpoint = f"workflows/{WORKFLOW}/runs?event=workflow_dispatch&branch=master&head_sha={builder}"
     runs = (r for r in pages(endpoint, "workflow_runs")
@@ -138,42 +141,54 @@ def require_receipt(tag: str, source: str, builder: str, attestation: str) -> No
         if run is None or number > run["run_number"]:
             run = record
     if run is None:
-        raise ReceiptError("missing release dry-run receipt for this source and builder")
+        raise ReceiptError("missing release dry-run receipt for this source and builder", "missing_receipt")
     if (run["status"], run["conclusion"]) != ("completed", "success"):
-        raise ReceiptError("latest release dry run is not green")
+        raise ReceiptError("latest release dry run is not green", "dry_run_failed")
 
     run_id = _positive_integer(run["id"])
     attempt = _positive_integer(run["run_attempt"])
     proof_run = github(f"runs/{attestation}")
     if (proof_run["status"], proof_run["conclusion"]) != ("completed", "success"):
-        raise ReceiptError("source attestation is not green")
+        raise ReceiptError("source attestation is not green", "attestation_failed")
     proof_attempt = _positive_integer(proof_run["run_attempt"])
     name = f"Pre-tag receipt {tag} {attestation}/{proof_attempt}"
     jobs = pages(f"runs/{run_id}/attempts/{attempt}/jobs", "jobs")
     if not any(j["name"] == name and j["status"] == "completed" and j["conclusion"] == "success"
                for j in jobs):
-        raise ReceiptError("missing successful receipt job for the intended tag and attestation attempt")
+        raise ReceiptError("missing successful receipt job for the intended tag and attestation attempt",
+                           "missing_receipt_job")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ReleaseParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("next-tag")
     receipt = commands.add_parser("require")
     for field in ("tag", "source", "builder", "attestation"):
         receipt.add_argument(field)
-    args = parser.parse_args()
+    args = parser.parse_cli("release_candidate")
+    if isinstance(args, int):
+        return args
     try:
         if args.command == "next-tag":
-            print(live_tag())
+            tag = live_tag()
+            if args.json:
+                return diagnostic("release_candidate", 0, command=args.command, tag=tag)
+            print(tag)
         else:
             require_receipt(args.tag, args.source, args.builder, args.attestation)
     except ReceiptError as exc:
+        if args.json:
+            return diagnostic("release_candidate", 1, exc.issue, command=args.command)
         print(f"NOT-READY release candidate: {exc}", file=sys.stderr)
         return 1
-    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, RecursionError):
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError, RecursionError, OverflowError):
+        if args.json:
+            return diagnostic("release_candidate", 1, "unverified_candidate", command=args.command)
         print("NOT-READY release candidate: 无法确认签名清单、候选版本或演练回执", file=sys.stderr)
         return 1
+    if args.json:
+        return diagnostic("release_candidate", 0, command=args.command)
     return 0
 
 
