@@ -31,7 +31,8 @@ DEFAULT_FLOOR = (
     / "tests/fixtures/mihomo-upgrade-compat/reviewed-patch-floor.json"
 )
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
+# Mirror constants.STABLE_TAG_PATTERN in the standalone CI checkout.
+TAG_RE = re.compile(r"v(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}")
 GITLINK_RE = re.compile(r"^160000 ([0-9a-f]{40}) 0\tcore/mihomo$")
 REQUIRED_TOP = (
     "schema",
@@ -45,9 +46,7 @@ REQUIRED_TOP = (
 )
 REQUIRED_UPSTREAM = (
     "channel",
-    "stable_tag",
     "base",
-    "latest_stable_tag",
     "assessed_meta_head",
 )
 REQUIRED_FORK = ("pinned_head", "ahead_by", "behind_by")
@@ -55,6 +54,11 @@ REQUIRED_FORK = ("pinned_head", "ahead_by", "behind_by")
 
 class CompatError(ValueError):
     """The ledger is inconsistent, or a rebase dropped unretired floor patches."""
+
+    def __init__(self, message: str, *, reason: str | None = None) -> None:
+        super().__init__(message)
+        # Only locally defined codes may be included in a redacted diagnostic.
+        self.reason = reason
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -94,9 +98,9 @@ def load_ledger(path: Path) -> dict[str, Any]:
     return _load_object(path, "ledger")
 
 
-def _require(condition: bool, message: str) -> None:
+def _require(condition: bool, message: str, *, reason: str | None = None) -> None:
     if not condition:
-        raise CompatError(message)
+        raise CompatError(message, reason=reason)
 
 
 def _mapping(value: Any, label: str) -> dict[str, Any]:
@@ -116,9 +120,18 @@ def _sha(value: Any, label: str) -> str:
 
 
 def _tag(value: Any, label: str) -> str:
-    text = _string(value, label)
-    _require(bool(TAG_RE.fullmatch(text)), f"{label} must be a stable vX.Y.Z tag")
-    return text
+    if not isinstance(value, str) or not TAG_RE.fullmatch(value):
+        raise CompatError(
+            f"{label} must be a stable vX.Y.Z tag without leading zeroes",
+            reason=f"invalid_{label.replace(' ', '_')}",
+        )
+    return value
+
+
+def _version_key(tag: str) -> tuple[tuple[int, str], ...]:
+    # Canonical decimal components sort numerically by length, then digits.
+    # Avoid int()'s input-size limit on untrusted ledger strings.
+    return tuple((len(part), part) for part in tag[1:].split("."))
 
 
 def _entries(value: Any, label: str) -> list[dict[str, Any]]:
@@ -147,27 +160,32 @@ def inspect(ledger: dict[str, Any]) -> None:
     _require(type(ledger["schema"]) is int and ledger["schema"] == 1, "unsupported ledger schema")
     upstream = _mapping(ledger.get("upstream"), "upstream")
     fork = _mapping(ledger.get("fork"), "fork")
+    stable = _tag(upstream.get("stable_tag"), "stable_tag")
+    latest = _tag(upstream.get("latest_stable_tag"), "latest_stable_tag")
     for key in REQUIRED_UPSTREAM:
         _require(key in upstream, f"missing upstream.{key}")
     for key in REQUIRED_FORK:
         _require(key in fork, f"missing fork.{key}")
-    _require(upstream.get("channel") == "Meta", "upstream channel must remain Meta")
-    stable = _tag(upstream.get("stable_tag"), "stable_tag")
-    latest = _tag(upstream.get("latest_stable_tag"), "latest_stable_tag")
+    _require(upstream.get("channel") == "Meta", "upstream channel must remain Meta",
+             reason="unsupported_upstream_channel")
+    _require(_version_key(stable) <= _version_key(latest),
+             "latest_stable_tag must not precede stable_tag", reason="latest_stable_tag_older_than_stable")
     _sha(upstream.get("base"), "base")
     assessed = _sha(upstream.get("assessed_meta_head"), "assessed_meta_head")
     compare = upstream.get("assessment_compare_url")
-    if isinstance(compare, str) and compare:
+    if "assessment_compare_url" in upstream:
+        expected = f"{UPSTREAM_URL.removesuffix('.git')}/compare/{stable}...{latest}"
         _require(
-            stable in compare and latest in compare,
-            "assessment_compare_url must mention stable_tag and latest_stable_tag",
+            isinstance(compare, str) and compare.partition("?")[0].partition("#")[0] == expected,
+            "assessment_compare_url must compare the exact stable_tag...latest_stable_tag on upstream",
+            reason="assessment_compare_url_mismatch",
         )
     pin = _sha(fork.get("pinned_head"), "pinned_head")
     ahead = fork.get("ahead_by")
     behind = fork.get("behind_by")
     _require(type(ahead) is int and ahead >= 0, "ahead_by must be a non-negative integer")
     _require(type(behind) is int and behind >= 0, "behind_by must be a non-negative integer")
-    _require(behind == 0, "fork is behind its declared base")
+    _require(behind == 0, "fork is behind its declared base", reason="fork_behind_base")
     order = ledger.get("commit_order")
     if not isinstance(order, list) or not all(isinstance(item, str) for item in order):
         raise CompatError("commit_order must be SHA strings")
@@ -225,10 +243,10 @@ def mihomo_repository(source_root: Path) -> Path:
     return path
 
 
-def resolve_commit(repo: Path, rev: str, label: str) -> str:
+def resolve_commit(repo: Path, rev: str, label: str, *, reason: str = "missing_commit") -> str:
     result = git(repo, "rev-parse", "-q", "--verify", f"{rev}^{{commit}}", check=False)
     if result.returncode != 0 or not SHA_RE.fullmatch(result.stdout.strip()):
-        raise CompatError(f"{label} {rev} is not present in the mihomo repository")
+        raise CompatError(f"{label} {rev} is not present in the mihomo repository", reason=reason)
     return result.stdout.strip()
 
 
@@ -239,8 +257,10 @@ def verify_declared_base_ancestry(repo: Path, ledger: dict[str, Any]) -> None:
     stable = _tag(upstream.get("stable_tag"), "stable_tag")
     base = _sha(upstream.get("base"), "base")
     pin = _sha(fork.get("pinned_head"), "pinned_head")
-    tagged = resolve_commit(repo, f"refs/tags/{stable}", f"declared stable_tag {stable}")
-    _require(tagged == base, f"declared stable_tag {stable} does not point at the declared base")
+    tagged = resolve_commit(repo, f"refs/tags/{stable}", f"declared stable_tag {stable}",
+                            reason="missing_stable_tag")
+    _require(tagged == base, f"declared stable_tag {stable} does not point at the declared base",
+             reason="stable_tag_base_mismatch")
     resolve_commit(repo, base, "declared base")
     resolve_commit(repo, pin, "pinned_head")
     ancestor = git(repo, "merge-base", "--is-ancestor", base, pin, check=False)
@@ -248,7 +268,8 @@ def verify_declared_base_ancestry(repo: Path, ledger: dict[str, Any]) -> None:
     _require(behind.isascii() and behind.isdecimal(), "missing or malformed Git history count")
     if ancestor.returncode != 0 or behind != "0":
         raise CompatError(
-            f"fork is behind its declared base {base} by {behind} commit(s)"
+            f"fork is behind its declared base {base} by {behind} commit(s)",
+            reason="fork_behind_base",
         )
     order = list(ledger["commit_order"])
     actual = git(repo, "rev-list", "--reverse", f"{base}..{pin}").stdout.split()
@@ -342,7 +363,8 @@ def enforce_floor(computed: dict[str, str], floor: dict[str, Any]) -> None:
     missing = [digest for digest in floor["patch_ids"] if digest not in have]
     if missing:
         raise CompatError(
-            f"{len(missing)} reviewed floor patch-id(s) missing from declared base..pin"
+            f"{len(missing)} reviewed floor patch-id(s) missing from declared base..pin",
+            reason="missing_floor_patches",
         )
 
 
@@ -352,10 +374,21 @@ def validate_transition(current: dict[str, Any], previous: dict[str, Any]) -> No
     inspect(previous)
     current_upstream = _mapping(current.get("upstream"), "upstream")
     previous_upstream = _mapping(previous.get("upstream"), "upstream")
-    if current_upstream.get("stable_tag") != previous_upstream.get("stable_tag"):
+    current_tag = current_upstream["stable_tag"]
+    previous_tag = previous_upstream["stable_tag"]
+    _require(_version_key(current_tag) >= _version_key(previous_tag),
+             "stable_tag cannot move backwards", reason="stable_tag_downgrade")
+    if current_tag != previous_tag:
         _require(
-            current_upstream.get("base") != previous_upstream.get("base"),
+            current_upstream["base"] != previous_upstream["base"],
             "stable_tag advanced without changing the rebase base",
+            reason="stable_tag_advanced_without_rebase",
+        )
+    else:
+        _require(
+            current_upstream["base"] == previous_upstream["base"],
+            "declared base changed for the same stable_tag",
+            reason="stable_tag_base_changed",
         )
     # Intent strings are not sufficient to prove patch retention after a rebase.
     # They can still catch an explicit previous-ledger comparison when SHAs
@@ -379,6 +412,7 @@ def check_source_root(
     _require(
         gitlink == ledger["fork"]["pinned_head"],
         "client gitlink differs from governed pinned_head",
+        reason="gitlink_mismatch",
     )
     repo = mihomo_repository(source_root)
     floor = load_floor(floor_path) if floor_path is not None else None
@@ -390,7 +424,10 @@ def check_source_root(
         # The fork need not publish upstream release tags. A non-forcing,
         # explicit refspec rejects missing upstream or conflicting local tags.
         ref = f"refs/tags/{ledger['upstream']['stable_tag']}"
-        git(repo, "fetch", "--no-tags", "--no-recurse-submodules", UPSTREAM_URL, f"{ref}:{ref}")
+        try:
+            git(repo, "fetch", "--no-tags", "--no-recurse-submodules", UPSTREAM_URL, f"{ref}:{ref}")
+        except CompatError as exc:
+            raise CompatError(str(exc), reason="stable_tag_fetch_failed") from exc
         if git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
             git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--unshallow", FORK_URL, gitlink)
     verify_declared_base_ancestry(repo, ledger)
@@ -410,6 +447,7 @@ def check_source_root(
             _require(
                 floor.get("base") == ledger["upstream"]["base"],
                 "declared base differs from the reviewed floor for this stable tag",
+                reason="floor_base_mismatch",
             )
         if counts is not None:
             counts["floor_verified"] = 1
@@ -417,15 +455,19 @@ def check_source_root(
         validate_transition(ledger, previous)
 
 
-def _summary(counts: dict[str, int], code: int) -> int:
-    print(json.dumps({"check": "mihomo_upgrade_compat", "counts": counts, "exit_code": code}, sort_keys=True))
+def _summary(counts: dict[str, int], code: int, reason: str | None = None) -> int:
+    report = {"check": "mihomo_upgrade_compat", "counts": counts, "exit_code": code}
+    if reason:
+        report["reason"] = reason
+    print(json.dumps(report, sort_keys=True))
     return code
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--summary-json", "--json", action="store_true", help="emit only redacted check counts")
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--summary-json", "--json", action="store_true",
+                        help="emit redacted check counts and an incompatibility reason when available")
     parser.add_argument("--source-root", type=Path, help="YueLink checkout containing the ledger and gitlink")
     parser.add_argument(
         "--fetch-ci-history",
@@ -482,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
                 _require(
                     args.gitlink == ledger["fork"]["pinned_head"],
                     "client gitlink differs from governed pinned_head",
+                    reason="gitlink_mismatch",
                 )
             counts.update(ledger_verified=1, commits=len(ledger["commit_order"]))
             if previous is not None:
@@ -501,12 +544,15 @@ def main(argv: list[str] | None = None) -> int:
     except (CompatError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
         if args.summary_json:
             counts[f"{stage}_rejected"] = 1
-            return _summary(counts, 1)
+            return _summary(counts, 1, exc.reason if isinstance(exc, CompatError) else None)
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
     if args.summary_json:
         return _summary(counts, 0)
-    print("PASS: mihomo ledger is internally consistent and patch-preserving")
+    if args.source_root is not None:
+        print("PASS: mihomo ledger is internally consistent and patch-preserving")
+    else:
+        print("PASS: mihomo ledger is internally consistent (history and patch floor unchecked)")
     return 0
 
 
