@@ -86,10 +86,11 @@ jobs:
           }
           version="$(sed -nE 's/^version:[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)\+[0-9]+$/\1/p' pubspec.yaml)"
           stable='(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}'
-          [[ "$version" =~ ^$stable$ ]] && [ "$(grep -Ec '^version[[:blank:]]*:' pubspec.yaml)" -eq 1 ] || {
+          if [[ ! "$version" =~ ^$stable$ ]] ||
+             [ "$(grep -Ec '^version[[:blank:]]*:' pubspec.yaml)" != 1 ]; then
             echo "::error::pubspec.yaml must contain a stable X.Y.Z+N version"
             exit 1
-          }
+          fi
           printf 'source_sha=%s\nrelease_tag=v%s\n' "$SOURCE_SHA" "$version" >> "$GITHUB_OUTPUT"
 
       - name: Require version bump for shipped source changes

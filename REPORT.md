@@ -12,7 +12,7 @@ and pinned upstream version-gate fixture are unchanged.
 
 ## Verification
 
-Full pytest passed 1,112 tests and 1,687 subtests. Local Policy CI completed
+At `0df9582`, full pytest passed 1,112 tests and 1,687 subtests. Local Policy CI completed
 942 tests, including the ratchets, and passed the public build check, bot
 check, actionlint 1.7.12 and ShellCheck 0.11.0. Both runs skipped the same
 nine tests (three require private source, six require PowerShell). The eight
@@ -33,6 +33,19 @@ ruff check --no-cache scripts/check-release-changelog.py
 ruff format --check --no-cache scripts/check-release-changelog.py
 GITLEAKS_BIN="$(command -v gitleaks)" python3 scripts/gitleaks_scan.py
 git diff --cached --check
+```
+
+The first hosted run flagged ShellCheck SC2015 after the test suite passed.
+The follow-up uses an explicit `if` in the source identity step. All 47 focused
+tests and 460 subtests passed, along with eight version cases, ShellCheck at
+info severity on the extracted step, and the following workflow checks.
+
+```bash
+actionlint -shellcheck "$(command -v shellcheck)" .github/workflows/*.yml
+shellcheck --severity=warning ./*.sh scripts/*.sh
+./sync-build.sh --check
+python3 scripts/check_bot_handle.py
+sandbox-exec -p "$scope" python3 -m pytest -q tests/test_source_attestation_contract.py tests/test_source_attestation_dispatch.py tests/test_version_release_gates.py::WiringTests tests/test_policy_lint_contract.py
 ```
 
 The live signed manifest verified at version `1.3.258` against the repository floor.
