@@ -12,23 +12,26 @@ tree; the change still lands as a reviewed, gated, signed commit.
 The replay-regression test derives its "previous root" fixture from the
 archive (newest versioned fixture), so no test constant is edited by hand.
 
-usage: advance-replay-floor.py MANIFEST [--check]
+usage: advance-replay-floor.py MANIFEST [--check] [--json]
   --check   print what would change, write nothing (exit 0 = would advance or no-op)
+  --json    change output only; combine with --check for a dry run
 Exit: 0 advanced / already current, 2 refused.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Override only for tests of the release hook; real runs edit this checkout.
 FIXTURES = Path(os.environ.get("REPLAY_FLOOR_FIXTURES_DIR") or ROOT / "tests/fixtures")
 FLOOR = FIXTURES / "update-manifest-v1.json"
-ARCHIVE_RE = re.compile(r"^update-manifest-v(\d+)\.(\d+)\.(\d+)\.json$")
+ARCHIVE_RE = re.compile(r"update-manifest-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.json")
 
 _SPEC = importlib.util.spec_from_file_location(
     "verify_update_manifest_for_floor", ROOT / "scripts/verify-update-manifest.py"
@@ -36,13 +39,14 @@ _SPEC = importlib.util.spec_from_file_location(
 assert _SPEC and _SPEC.loader
 verifier = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(verifier)
+MAX_BYTES = verifier._LIMITS["MAX_UPDATE_MANIFEST_BYTES"]
 
 
 def archived_versions(fixtures: Path = FIXTURES) -> list[tuple[int, int, int]]:
     out = []
     for path in fixtures.iterdir():
-        match = ARCHIVE_RE.match(path.name)
-        if match:
+        match = ARCHIVE_RE.fullmatch(path.name)
+        if match and not path.is_symlink() and path.is_file():
             out.append(tuple(int(part) for part in match.groups()))
     return sorted(out)
 
@@ -53,6 +57,16 @@ def newest_archive(fixtures: Path = FIXTURES) -> Path:
         raise SystemExit("no archived update-manifest-vX.Y.Z.json fixture")
     major, minor, patch = versions[-1]
     return fixtures / f"update-manifest-v{major}.{minor}.{patch}.json"
+
+
+def read_input(path: Path, label: str) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise SystemExit(f"REFUSED: expected a regular file for {label}")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise SystemExit(f"REFUSED: {label} exceeds size limit")
+    return raw
 
 
 def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path, bytes]]:
@@ -73,8 +87,8 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
         )
     archive = fixtures / f"update-manifest-v{floor['version']}.json"
     writes: list[tuple[Path, bytes]] = []
-    if archive.exists():
-        if archive.read_bytes() != floor_raw:
+    if archive.is_symlink() or archive.exists():
+        if read_input(archive, "archive") != floor_raw:
             raise SystemExit(f"REFUSED: {archive.name} exists with different bytes")
     else:
         writes.append((archive, floor_raw))
@@ -82,28 +96,75 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
     return writes
 
 
+def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
+    # Two concurrent advances must not install an older root over a newer one.
+    lock = FIXTURES / ".advance-replay-floor.lock"
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise SystemExit("REFUSED: replay floor is locked") from None
+    try:
+        # plan has already verified this exact signed version. An archive can
+        # be omitted from writes when it existed before we acquired the lock.
+        archive = FIXTURES / f"update-manifest-v{json.loads(floor_raw)['version']}.json"
+        with tempfile.TemporaryDirectory(dir=FIXTURES) as staging:
+            for path, raw in writes:
+                (Path(staging) / path.name).write_bytes(raw)
+            staged_archive = Path(staging) / archive.name
+            if staged_archive.exists():
+                # Publish complete bytes without overwriting an existing archive.
+                os.link(staged_archive, archive)
+            try:
+                if read_input(archive, "archive") != floor_raw or read_input(FLOOR, "floor") != floor_raw:
+                    raise SystemExit("REFUSED: replay floor or archive changed during verification")
+                (Path(staging) / FLOOR.name).replace(FLOOR)
+            except (OSError, SystemExit):
+                if staged_archive.exists() and not archive.is_symlink() and staged_archive.samefile(archive):
+                    archive.unlink()
+                raise
+    finally:
+        lock.rmdir()
+
+
 def main(argv: list[str]) -> int:
     check = "--check" in argv
-    args = [a for a in argv if a != "--check"]
-    if len(args) != 1:
-        print("usage: advance-replay-floor.py MANIFEST [--check]", file=sys.stderr)
-        return 2
+    args = [arg for arg in argv if arg not in {"--check", "--json"}]
+    writes = []
+    errors = []
     try:
-        new_raw = Path(args[0]).read_bytes()
-        floor_raw = FLOOR.read_bytes()
+        if (
+            len(args) != 1 or not args[0].strip() or args[0].startswith("-")
+            or argv.count("--check") > 1 or argv.count("--json") > 1
+        ):
+            raise SystemExit("usage: advance-replay-floor.py MANIFEST [--check] [--json]")
+        if not os.environ.get("REPLAY_FLOOR_FIXTURES_DIR", ".").strip() or FIXTURES.is_symlink() or not FIXTURES.is_dir():
+            raise SystemExit("REFUSED: invalid fixture directory")
+        new_raw = read_input(Path(args[0]), "manifest")
+        floor_raw = read_input(FLOOR, "floor")
         writes = plan(new_raw, floor_raw=floor_raw, fixtures=FIXTURES)
+        if writes and not check:
+            apply_plan(writes, floor_raw)
     except SystemExit as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    if not writes:
+        errors.append(str(exc))
+    except (OSError, ValueError, RecursionError, OverflowError):
+        errors.append("REFUSED: cannot read, verify or write replay floor inputs")
+
+    code = 2 if errors else 0
+    if "--json" in argv:
+        print(json.dumps({
+            "check": "replay_floor", "ok": not errors, "issues": errors, "exit_code": code,
+            "dry_run": check,
+            "writes": [{"file": path.name, "bytes": len(raw)} for path, raw in writes] if not errors else [],
+        }, sort_keys=True))
+    elif errors:
+        print(errors[0], file=sys.stderr)
+    elif not writes:
         print("OK: replay floor already at this exact root (no change)")
-        return 0
-    for path, raw in writes:
-        print(f"{'would write' if check else 'write'} {path} ({len(raw)} bytes)")
-        if not check:
-            path.write_bytes(raw)
-    print("OK: commit these as 'Advance the signed updater replay floor to v<version>' and land with yt-push")
-    return 0
+    else:
+        for path, raw in writes:
+            print(f"{'would write' if check else 'write'} {path} ({len(raw)} bytes)")
+        print("OK: commit these as 'Advance the signed updater replay floor to v<version>' and land with yt-push")
+    return code
 
 
 if __name__ == "__main__":

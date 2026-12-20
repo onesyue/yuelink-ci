@@ -83,21 +83,24 @@ def composed_text(path: Path) -> str:
     A missing sibling raises. The dial workflow is reached by
     composed_workflow(), because the orchestrator calls it by path.
     """
-    parts = [path.read_text(encoding="utf-8")]
+    parts = [read_workflow(path)]
     for name in CALLED.values():
         sibling = path.parent / name
         if not sibling.is_file():
             raise FileNotFoundError(sibling)
-        parts.append(sibling.read_text(encoding="utf-8"))
+        parts.append(read_workflow(sibling))
     return "\n".join(parts)
 
 
 _LOCAL_USES = re.compile(
-    r"uses:\s+\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)\b"
+    r"""(?m)^[ \t]*uses:[ \t]*(['"]?)\./\.github/workflows/([^\n]*)$"""
 )
+_WORKFLOW_NAME = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
 
 
 def read_workflow(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected a regular workflow file: {path}")
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
@@ -116,32 +119,44 @@ def composed_workflow(path: Path) -> str:
     A missing called file fails closed instead of looking like a smaller
     workflow. Remote actions are not workflows and are left unread.
     """
-    repo = path.resolve()
-    while not (repo / ".github" / "workflows").is_dir():
-        if repo.parent == repo:
-            raise FileNotFoundError(f"no workflow directory above {path}")
-        repo = repo.parent
+    path = path.absolute()
+    directory = path.parent
+    repo = directory.parent.parent
+    if directory != repo / ".github" / "workflows":
+        raise FileNotFoundError(f"expected a workflow in .github/workflows: {path}")
+    if directory.is_symlink() or directory.parent.is_symlink():
+        raise ValueError("workflow directory must not be a symlink")
     seen: set[Path] = set()
+    active: set[Path] = set()
     parts: list[str] = []
 
     def add(item: Path) -> None:
-        resolved = item.resolve()
-        if resolved in seen:
+        if item in active:
+            raise ValueError(f"cyclic reusable workflow reference: {item.name}")
+        if item in seen:
             return
-        seen.add(resolved)
         if not item.is_file():
             raise FileNotFoundError(f"reusable workflow is missing: {item}")
         text = read_workflow(item)
         parts.append(text)
-        for name in _LOCAL_USES.findall(text):
-            add(repo / ".github" / "workflows" / name)
+        active.add(item)
+        for quote, target in _LOCAL_USES.findall(text):
+            name = re.split(r"[ \t]+#", target, maxsplit=1)[0].rstrip()
+            if quote and not name.endswith(quote):
+                raise ValueError(f"invalid local workflow reference in {item.name}")
+            name = name.removesuffix(quote)
+            if not _WORKFLOW_NAME.fullmatch(name):
+                raise ValueError(f"invalid local workflow reference in {item.name}")
+            add(directory / name)
+        active.remove(item)
+        seen.add(item)
 
     add(path)
     joined = "\n".join(parts)
     marker = "scripts/pr_platform_scope.py"
     if marker in joined:
         matrix = repo / "scripts" / "dial_platform_matrix.yml"
-        if not matrix.is_file():
+        if matrix.parent.is_symlink() or not matrix.is_file():
             raise FileNotFoundError(f"dial platform matrix is missing: {matrix}")
         parts.append(read_workflow(matrix))
     return "\n".join(parts)
@@ -233,7 +248,7 @@ def issues(text: str) -> list[str]:
     android = re.search(
         r"uses:\s*android-actions/setup-android@\S+.*?(?=\n      - )",
         text,
-        re.S,
+        re.DOTALL,
     )
     packages = (
         []
@@ -268,8 +283,8 @@ def main(argv: list[str]) -> int:
     as_json = "--json" in args
     if as_json:
         args.remove("--json")
-    if len(args) != 1:
-        usage = "usage: check_public_build.py <build.yml>"
+    if len(args) != 1 or not args[0].strip() or args[0].startswith("-"):
+        usage = "usage: check_public_build.py <build.yml> [--json]"
         if as_json:
             print(json.dumps({"ok": False, "issues": [usage]}, sort_keys=True))
         else:
@@ -278,6 +293,8 @@ def main(argv: list[str]) -> int:
     path = Path(args[0])
     try:
         found = workflow_issues(path)
+    except RecursionError:
+        found = ["public workflow references are nested too deeply"]
     except (OSError, ValueError) as exc:
         found = [str(exc)]
     if as_json:

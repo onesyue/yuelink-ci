@@ -9,7 +9,6 @@ from pathlib import Path
 
 import yaml
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SWITCH_VALUES = {"0", "1", "true", "false", "yes", "no"}
 SWITCH_NAME = re.compile(r"ENABLE|DISABLE|REQUIRE|SKIP|FORCE|_MODE", re.IGNORECASE)
@@ -19,18 +18,100 @@ VAR_BINDING = re.compile(
 )
 SHELL_DEFAULT = re.compile(r"\$\{([A-Z_][A-Z0-9_]*):-([^}]*)\}")
 XCODE_SETTING = re.compile(r"(\w+_PREFIX_MAPPING|COMPILATION_CACHE_ENABLE_CACHING)\s*=\s*(.*)")
+NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+WORKFLOW = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
 
 
-def entries(node):
+class WorkflowLoader(yaml.BaseLoader):
+    """Keep scalar spelling but don't let a duplicate key hide a switch."""
+
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise yaml.YAMLError("duplicate workflow key")
+        return mapping
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate manifest key")
+    return obj
+
+
+def input_file(root, relative):
+    path = root / relative
+    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root):
+        raise ValueError(f"expected a regular file in the checkout: {relative}")
+    return path
+
+
+def reviewed_settings(root):
+    path = input_file(root, "policy/flags.json")
+    manifest = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    if not isinstance(manifest, dict) or set(manifest) != {"workflows", "variables"}:
+        raise ValueError("expected workflows and variables")
+    workflows, variables = manifest["workflows"], manifest["variables"]
+    if not isinstance(workflows, dict) or not isinstance(variables, dict) or not (workflows or variables):
+        raise ValueError("expected non-empty flag policy with object sections")
+
+    expected = {}
+    for workflow, sources in workflows.items():
+        if not WORKFLOW.fullmatch(workflow) or not isinstance(sources, dict) or not sources:
+            raise ValueError("invalid workflow row")
+        for source, settings in sources.items():
+            if source not in {"env", "xcconfig", "shell_defaults"} or not isinstance(settings, dict) or not settings:
+                raise ValueError(f"{workflow}: invalid settings source")
+            for name, value in settings.items():
+                if not NAME.fullmatch(name) or not isinstance(value, str):
+                    raise ValueError(f"{workflow} {source}: invalid setting name or value")
+                expected[workflow, source, name] = value
+
+    scripts = defaultdict(dict)
+    required = {"env_workflows", "workflow_default"}
+    script_fields = {"script", "constant", "script_default"}
+    for name, row in variables.items():
+        if not NAME.fullmatch(name) or not isinstance(row, dict) or set(row) not in (required, required | script_fields):
+            raise ValueError("invalid variable row")
+        names = row["env_workflows"]
+        if (
+            not isinstance(row["workflow_default"], str)
+            or not isinstance(names, list)
+            or not all(isinstance(item, str) and WORKFLOW.fullmatch(item) for item in names)
+            or len(names) != len(set(names))
+        ):
+            raise ValueError(f"{name}: invalid workflow bindings")
+        for workflow in names:
+            if (workflow, "env", name) in expected:
+                raise ValueError(f"{workflow}: conflicting env and variable bindings for {name}")
+            expected[workflow, "var_env", name] = row["workflow_default"]
+        if "script" in row:
+            script = row["script"]
+            if (
+                not isinstance(script, str)
+                or not re.fullmatch(r"(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py", script)
+                or not isinstance(row["constant"], str)
+                or not NAME.fullmatch(row["constant"])
+                or not isinstance(row["script_default"], (str, type(None)))
+            ):
+                raise ValueError(f"{name}: invalid script binding")
+            scripts[script][name] = row
+    return expected, variables, scripts
+
+
+def entries(node, seen):
     """Visit mapping entries and list items, including individual matrix values."""
+    if not isinstance(node, (dict, list)) or id(node) in seen:
+        return
+    seen.add(id(node))
     if isinstance(node, dict):
         for key, value in node.items():
             yield key, value
-            yield from entries(value)
+            yield from entries(value, seen)
     elif isinstance(node, list):
         for item in node:
             yield None, item
-            yield from entries(item)
+            yield from entries(item, seen)
 
 
 def run_settings(script):
@@ -46,14 +127,19 @@ def run_settings(script):
 
 
 def workflow_settings(document, filename, expected, references):
-    for key, value in entries(document):
+    for key, value in entries(document, set()):
         if isinstance(value, str):
             references.update(name.upper() for name in VAR_REFERENCE.findall(value))
+        # defaults.run is a mapping, while a step's run is a script.
         if key == "run" and isinstance(value, str):
             yield from run_settings(value)
-        if key == "env" and isinstance(value, dict):
+        if key == "env":
+            if not isinstance(value, dict):
+                raise yaml.YAMLError("invalid env block")
             for name, scalar in value.items():
-                binding = VAR_BINDING.fullmatch(scalar) if isinstance(scalar, str) else None
+                if not isinstance(scalar, str) or not name.strip():
+                    raise yaml.YAMLError("invalid environment setting")
+                binding = VAR_BINDING.fullmatch(scalar)
                 if binding and binding[1].upper() == name:
                     # GitHub supplies an empty string for an unset repository variable.
                     yield "var_env", name, (binding[2] or "").replace("''", "'")
@@ -98,36 +184,37 @@ def script_defaults(path, rows):
 
 
 def check(root):
-    manifest = json.loads((root / "policy/flags.json").read_text(encoding="utf-8"))
-    expected = {
-        (workflow, source, name): value
-        for workflow, sources in manifest["workflows"].items()
-        for source, settings in sources.items()
-        for name, value in settings.items()
-    }
-    variables = manifest["variables"]
-    scripts = defaultdict(dict)
-    for name, row in variables.items():
-        for workflow in row["env_workflows"]:
-            expected[workflow, "var_env", name] = row["workflow_default"]
-        if "script" in row:
-            scripts[row["script"]][name] = row
+    try:
+        root = root.resolve()
+        expected, variables, scripts = reviewed_settings(root)
+    except (OSError, RuntimeError, UnicodeError):
+        return ["cannot read policy/flags.json"]
+    except ValueError as exc:
+        return [f"invalid policy/flags.json: {exc}"]
 
     seen = set()
     used_vars = set()
     errors = []
-    paths = sorted((root / ".github/workflows").glob("*.yml"))
+    directory = root / ".github/workflows"
+    try:
+        paths = sorted(path for path in directory.iterdir() if path.suffix in {".yml", ".yaml"})
+    except OSError:
+        paths = []
     if not paths:
         errors.append("no workflow YAML files found")
     for path in paths:
         # BaseLoader preserves literal spelling, including YES, false and quoted 1.
         try:
-            document = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
-        except yaml.YAMLError:
+            workflow = input_file(root, path.relative_to(root))
+            document = yaml.load(workflow.read_text(encoding="utf-8"), Loader=WorkflowLoader)
+            if not isinstance(document, dict) or not document:
+                raise yaml.YAMLError("invalid workflow root")
+            references = set()
+            settings = list(workflow_settings(document, path.name, expected, references))
+        except (yaml.YAMLError, OSError, ValueError, RuntimeError):
             errors.append(f"{path.name}: invalid workflow YAML")
             continue
-        references = set()
-        for source, name, value in workflow_settings(document, path.name, expected, references):
+        for source, name, value in settings:
             location = (path.name, source, name)
             if location in expected:
                 seen.add(location)
@@ -148,12 +235,29 @@ def check(root):
     for name in sorted(variables.keys() - used_vars):
         errors.append(f"vars.{name}: reviewed variable has no workflow reference")
     for script, rows in scripts.items():
-        errors.extend(script_defaults(root / script, rows))
+        try:
+            errors.extend(script_defaults(input_file(root, script), rows))
+        except (OSError, ValueError, RuntimeError, SyntaxError):
+            errors.append(f"{script}: cannot read or parse reviewed script")
     return errors
 
 
+def main(argv: list[str]) -> int:
+    if argv not in ([], ["--json"]):
+        errors = ["usage: check_flag_manifest.py [--json]"]
+        code = 2
+    else:
+        errors = check(ROOT)
+        code = int(bool(errors))
+    if "--json" in argv:
+        print(json.dumps({
+            "check": "flag_manifest", "ok": not errors, "issues": sorted(errors), "exit_code": code,
+        }, sort_keys=True))
+    else:
+        for error in errors:
+            print(error, file=sys.stderr)
+    return code
+
+
 if __name__ == "__main__":
-    errors = check(ROOT)
-    for error in errors:
-        print(error, file=sys.stderr)
-    sys.exit(bool(errors))
+    sys.exit(main(sys.argv[1:]))
