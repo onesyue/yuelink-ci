@@ -5,10 +5,14 @@ The release environment supplies the values. When they are unset this script
 leaves the file bytes unchanged: a missing `rollout` means percent 100, and a
 missing `forcePlatforms` keeps `force: hard` global.
 
-Lowering percent to 0, or publishing the next manifest without hard, takes
-effect on the next client check. An already-upgraded client is not downgraded.
-Version comparison only moves forward, so a rollback build must use a higher
-version.
+The first explicit rollout can start at any integer from 0 to 100. On the
+same candidate, keep the salt fixed and increase the percentage, pause at 0,
+or use --allow-rollback for a partial decrease. An already-upgraded client
+is not downgraded. A rollback build must use a higher version.
+
+--dry-run validates the planned update and prints a redacted JSON diff.
+Percentages include the implicit 100 when rollout is absent. Only a real
+write sets changed or force_policy_applied.
 
 Environment (empty means absent):
   YUELINK_UPDATE_ROLLOUT_SALT
@@ -33,7 +37,7 @@ import re
 import shutil
 import sys
 import tempfile
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Final
 
@@ -118,6 +122,7 @@ def apply_rollout(
     salt: str | None,
     percent: str | None,
     force_platforms: list[str] | None,
+    allow_rollback: bool = False,
 ) -> bool:
     """Merge the optional keys. Returns whether the object changed."""
     changed = False
@@ -128,9 +133,18 @@ def apply_rollout(
     if salt_text is not None and percent_text is not None:
         if re.fullmatch(r"(?:0|[1-9][0-9]?|100)", percent_text) is None:
             raise ValueError("rollout percent must be an integer from 0 to 100")
-        manifest["rollout"] = {"salt": salt_text, "percent": int(percent_text)}
-        changed = True
-    if force_platforms is not None:
+        target = int(percent_text)
+        current = manifest.get("rollout")
+        if current is not None:
+            if salt_text != current["salt"]:
+                raise ValueError("cannot change the salt of an existing rollout")
+            if 0 < target < current["percent"] and not allow_rollback:
+                raise ValueError("a partial rollout decrease requires --allow-rollback")
+        if current is None or target != current["percent"]:
+            manifest["rollout"] = {"salt": salt_text, "percent": target}
+            changed = True
+    # Platform membership is significant, ordering is not.
+    if force_platforms is not None and set(force_platforms) != set(manifest.get("forcePlatforms", [])):
         manifest["forcePlatforms"] = list(force_platforms)
         changed = True
     return changed
@@ -139,13 +153,26 @@ def apply_rollout(
 def validate_candidate(manifest: dict) -> None:
     # The unsigned candidate does not yet carry promotionEvidence. Check the
     # inputs we are about to edit without applying signed-manifest policy.
+    schema = manifest.get("schemaVersion", 1)
+    if type(schema) is not int or schema != 1:
+        raise ValueError("candidate schemaVersion must be integer 1")
+    # The ramp guard and public diff use this number even with a custom verifier.
+    if "rollout" in manifest:
+        rollout = manifest["rollout"]
+        if not isinstance(rollout, dict) or set(rollout) != {"salt", "percent"}:
+            raise ValueError("candidate rollout requires salt and percent")
+        percent = rollout["percent"]
+        if type(percent) is not int or not 0 <= percent <= 100:
+            raise ValueError("candidate rollout percent must be an integer from 0 to 100")
     version = manifest.get("version")
     if not isinstance(version, str) or not release_drift.STABLE_VERSION.fullmatch(version):
         raise ValueError("candidate version must be canonical X.Y.Z")
     platforms = manifest.get("platforms")
     if not isinstance(platforms, dict) or not platforms:
         raise ValueError("candidate platforms must be a non-empty object")
-    for asset in platforms.values():
+    for name, asset in platforms.items():
+        if not name or name.strip() != name:
+            raise ValueError("candidate platform name must be non-empty and trimmed")
         if (not isinstance(asset, dict)
                 or not isinstance(asset.get("url"), str) or not asset["url"].strip()
                 or not isinstance(asset.get("sha256"), str)
@@ -153,11 +180,25 @@ def validate_candidate(manifest: dict) -> None:
             raise ValueError("candidate artifact requires a URL and SHA-256")
 
 
-def write_candidate(path: Path, manifest: dict) -> None:
+def rollout_diff(before: dict, after: dict) -> dict:
+    """Report only known fields and effective percentages, never cohort tokens."""
+    keys = ("force", "forcePlatforms", "forceReason", "rollout")
+    return {
+        "fields": sorted(key for key in keys if before.get(key) != after.get(key)),
+        "percent_before": before.get("rollout", {}).get("percent", 100),
+        "percent_after": after.get("rollout", {}).get("percent", 100),
+    }
+
+
+def encode_candidate(manifest: dict) -> bytes:
     encoded = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     raw = (encoded + "\n").encode("utf-8")
     if len(raw) > release_drift.MAX_MANIFEST_BYTES:
         raise ValueError("updated manifest exceeds size limit")
+    return raw
+
+
+def write_candidate(path: Path, raw: bytes) -> None:
     with tempfile.TemporaryDirectory(dir=path.parent) as directory:
         staged = Path(directory) / path.name
         staged.write_bytes(raw)
@@ -168,6 +209,10 @@ def write_candidate(path: Path, manifest: dict) -> None:
 def main() -> int:
     parser = release_drift.ReleaseParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--dry-run", action="store_true",
+                        help="print a redacted JSON diff without writing")
+    parser.add_argument("--allow-rollback", action="store_true",
+                        help="allow a decrease to a nonzero percent with the same salt")
     parser.add_argument(
         "--verifier",
         type=Path,
@@ -189,42 +234,64 @@ def main() -> int:
         type=Path,
         default=Path(__file__).resolve().parents[1] / "policy/update-force.json",
     )
-    args = parser.parse_cli("update_rollout")
+    # ReleaseParser already redacts --json usage errors. Protect standalone
+    # --dry-run too, before argparse can echo unknown options to stderr.
+    preview = "--dry-run" in sys.argv[1:]
+    try:
+        with redirect_stderr(io.StringIO()) if preview else nullcontext():
+            args = parser.parse_cli("update_rollout")
+    except SystemExit as exc:
+        if not preview or not exc.code:
+            raise
+        return release_drift.diagnostic("update_rollout", 2, "usage")
     if isinstance(args, int):
         return args
+    summary = args.json or args.dry_run
     stage = "verifier"
     try:
         with ExitStack() as stack:
-            if args.json:
+            if summary:
                 # A custom verifier can print on import as well as on validation.
                 stack.enter_context(redirect_stdout(io.StringIO()))
                 stack.enter_context(redirect_stderr(io.StringIO()))
             verifier = load_verifier(args.verifier)
             stage = "invalid_manifest"
-            manifest = read_object(args.manifest)
-            validate_candidate(manifest)
-            verifier._validate_rollout_extension(manifest)
+            original = read_object(args.manifest)
+            validate_candidate(original)
+            verifier._validate_rollout_extension(original)
+            # Both edits replace top-level fields, leaving the original intact.
+            manifest = original.copy()
             stage = "invalid_rollout"
             rollout = apply_rollout(
                 manifest,
                 salt=args.salt,
                 percent=args.percent,
                 force_platforms=parse_force_platforms(args.force_platforms),
+                allow_rollback=args.allow_rollback,
             )
             stage = "invalid_force_policy"
             forced = apply_force_policy(manifest, load_force_policy(args.force_policy))
             stage = "invalid_rollout"
             verifier._validate_rollout_extension(manifest)
+            diff = rollout_diff(original, manifest) if args.dry_run else None
             if rollout or forced:
                 stage = "write_failed"
-                write_candidate(args.manifest, manifest)
+                raw = encode_candidate(manifest)
+                if not args.dry_run:
+                    write_candidate(args.manifest, raw)
     except (Exception, SystemExit) as exc:
-        if args.json:
-            return release_drift.diagnostic("update_rollout", 1, stage, changed=False)
+        if summary:
+            details = {"dry_run": True} if args.dry_run else {}
+            return release_drift.diagnostic("update_rollout", 1, stage, changed=False, **details)
         if isinstance(exc, SystemExit):
             raise
         print(str(exc) if isinstance(exc, ValueError) else "cannot apply update rollout", file=sys.stderr)
         return 1
+    if diff is not None:
+        return release_drift.diagnostic(
+            "update_rollout", 0, dry_run=True, changed=False, force_policy_applied=False,
+            would_change=rollout or forced, diff=diff,
+        )
     if args.json:
         return release_drift.diagnostic("update_rollout", 0, changed=rollout or forced, force_policy_applied=forced)
     return 0

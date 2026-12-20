@@ -98,6 +98,139 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
             )
             return completed, before, path.read_bytes()
 
+    def test_percent_requires_a_canonical_integer_within_bounds(self) -> None:
+        for number in range(101):
+            candidate = {}
+            self.assertTrue(APPLY.apply_rollout(
+                candidate, salt="cohort", percent=str(number), force_platforms=None
+            ))
+            self.assertEqual(candidate["rollout"], {"salt": "cohort", "percent": number})
+        for value in (None, "", " ", "-1", "-0", "+1", "01", "00", "1.0", "1e1", "１", "101", "1000"):
+            with self.subTest(value=value):
+                candidate = {}
+                with self.assertRaises(ValueError):
+                    APPLY.apply_rollout(candidate, salt="cohort", percent=value, force_platforms=["ios"])
+                self.assertEqual(candidate, {})
+
+    def test_ramp_pause_resume_and_explicit_partial_rollback(self) -> None:
+        raw = json.dumps(self.manifest()).encode()
+        for percent, extra in ((5, ()), (50, ()), (100, ()), (10, ("--allow-rollback",)), (0, ()), (5, ())):
+            with self.subTest(percent=percent, extra=extra):
+                result, _, raw = self.run_cli(
+                    {}, "--json", "--salt", "fixed", "--percent", str(percent), *extra, raw=raw
+                )
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertTrue(json.loads(result.stdout)["changed"])
+                self.assertEqual(json.loads(raw)["rollout"], {"salt": "fixed", "percent": percent})
+
+    def test_rollback_and_salt_guards_precede_all_writes(self) -> None:
+        raw = json.dumps(dict(self.manifest(), rollout={"salt": "private-marker", "percent": 50})).encode()
+        for salt, percent, flags in (
+            ("private-marker", "49", ()), ("other", "50", ()), ("other", "90", ()),
+            ("other", "0", ("--allow-rollback",)), ("private-marker", "101", ("--allow-rollback",)),
+        ):
+            for mode in ((), ("--dry-run",)):
+                with self.subTest(salt=salt, percent=percent, mode=mode):
+                    result, before, after = self.run_cli(
+                        {"YUELINK_UPDATE_ROLLOUT_SALT": salt, "YUELINK_UPDATE_ROLLOUT_PERCENT": percent},
+                        "--json", "--force-platforms", "ios", *flags, *mode, raw=raw,
+                    )
+                    self.assertEqual((result.returncode, result.stderr), (1, ""))
+                    self.assertNotIn("private-marker", result.stdout)
+                    report = json.loads(result.stdout)
+                    self.assertEqual((report["issues"], report["changed"]), (["invalid_rollout"], False))
+                    self.assertEqual(after, before)
+
+    def test_identical_rollout_and_reordered_platforms_are_byte_preserving(self) -> None:
+        candidate = dict(self.manifest(), rollout={"salt": "fixed", "percent": 5},
+                         forcePlatforms=["ios", "macos-universal"])
+        raw = json.dumps(candidate, indent=4).encode()
+        for mode in ((), ("--dry-run",)):
+            result, before, after = self.run_cli(
+                {}, "--json", "--salt", "fixed", "--percent", "5",
+                "--force-platforms", "macos-universal,ios", *mode, raw=raw,
+            )
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            report = json.loads(result.stdout)
+            self.assertFalse(report["changed"])
+            if mode:
+                self.assertFalse(report["would_change"])
+                self.assertEqual(report["diff"]["fields"], [])
+            self.assertEqual(after, before)
+
+    def test_dry_run_redacts_and_matches_the_applied_diff(self) -> None:
+        candidate = self.manifest()
+        policy = json.dumps({"version": candidate["version"], "force": "hard", "forceReason": "security"}).encode()
+        args = ("--salt", "private-marker", "--percent", "10", "--force-platforms", "ios")
+        previews = []
+        for flags, raw in (
+            (("--dry-run",), json.dumps(candidate, indent=2).encode()),
+            (("--json", "--dry-run"), json.dumps(candidate, sort_keys=True).encode()),
+        ):
+            result, before, after = self.run_cli({}, *flags, *args, raw=raw, policy=policy)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(after, before)
+            self.assertNotIn("private-marker", result.stdout)
+            self.assertNotIn("https://", result.stdout)
+            previews.append(result.stdout)
+        self.assertEqual(*previews)
+        report = json.loads(previews[0])
+        self.assertTrue(report["dry_run"] and report["would_change"])
+        self.assertFalse(report["changed"] or report["force_policy_applied"])
+        result, _, applied = self.run_cli({}, "--json", *args, raw=json.dumps(candidate).encode(), policy=policy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = json.loads(applied)
+        self.assertEqual(report["diff"], {
+            "fields": sorted(key for key in updated if candidate.get(key) != updated[key]),
+            "percent_before": 100, "percent_after": updated["rollout"]["percent"],
+        })
+
+    def test_dry_run_checks_existing_rollout_policy_and_output_limit(self) -> None:
+        candidate = dict(self.manifest(), rollout={"salt": "fixed", "percent": 20})
+        raw = json.dumps(candidate).encode()
+        args = ("--dry-run", "--json", "--salt", "fixed", "--percent", "0")
+        result, before, after = self.run_cli({}, *args, raw=raw)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(before, after)
+        self.assertEqual(json.loads(result.stdout)["diff"], {
+            "fields": ["rollout"], "percent_before": 20, "percent_after": 0,
+        })
+        large = dict(self.manifest(), notes="")
+        size = len(json.dumps(large, ensure_ascii=False, separators=(",", ":")).encode())
+        large["notes"] = "x" * (APPLY.release_drift.MAX_MANIFEST_BYTES - size)
+        full = json.dumps(large, ensure_ascii=False, separators=(",", ":")).encode()
+        for data, policy, issue in (
+            (json.dumps(dict(candidate, rollout=None)).encode(), None, "invalid_manifest"),
+            (raw, b'{"private-marker":1}', "invalid_force_policy"),
+            (full, None, "write_failed"),
+        ):
+            with self.subTest(issue=issue):
+                result, before, after = self.run_cli({}, *args, raw=data, policy=policy)
+                self.assertEqual((result.returncode, result.stderr), (1, ""))
+                self.assertEqual(json.loads(result.stdout)["issues"], [issue])
+                self.assertNotIn("private-marker", result.stdout)
+                self.assertEqual(before, after)
+
+    def test_dry_run_redacts_usage_and_untrusted_percentages_without_json_flag(self) -> None:
+        result, before, after = self.run_cli({}, "--dry-run", "--private-marker")
+        self.assertEqual((result.returncode, result.stderr), (2, ""))
+        self.assertEqual(json.loads(result.stdout)["issues"], ["usage"])
+        self.assertNotIn("private-marker", result.stdout)
+        self.assertEqual(before, after)
+        with tempfile.TemporaryDirectory() as directory:
+            verifier = Path(directory) / "verifier.py"
+            verifier.write_text('def _validate_rollout_extension(manifest):\n    print("private-marker")\n')
+            for rollout in (None, {"salt": "fixed", "percent": "private-marker"}):
+                with self.subTest(rollout=rollout):
+                    raw = json.dumps(dict(self.manifest(), rollout=rollout)).encode()
+                    result, before, after = self.run_cli(
+                        {}, "--dry-run", "--verifier", str(verifier), raw=raw
+                    )
+                    self.assertEqual((result.returncode, result.stderr), (1, ""))
+                    self.assertEqual(json.loads(result.stdout)["issues"], ["invalid_manifest"])
+                    self.assertNotIn("private-marker", result.stdout)
+                    self.assertEqual(before, after)
+
     def test_json_applies_requested_rollout_and_keeps_unset_bytes(self) -> None:
         raw = json.dumps(self.manifest(), indent=2).encode()
         for overrides in ({}, {"YUELINK_UPDATE_ROLLOUT_SALT": "private-marker",
@@ -135,8 +268,15 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
             b'{"private-marker":1,"private-marker":2}',
             b'{"version":"1.2.3","platforms":{},"private-marker":NaN}',
             json.dumps(dict(candidate, version="01.0.0")).encode(),
+            json.dumps(dict(candidate, schemaVersion=True)).encode(),
+            json.dumps(dict(candidate, schemaVersion=1.0)).encode(),
             json.dumps(dict(candidate, platforms={})).encode(),
+            json.dumps(dict(candidate, platforms={" ": candidate["platforms"]["ios"]})).encode(),
+            json.dumps(dict(candidate, forcePlatforms=["ios", "ios"])).encode(),
             json.dumps(dict(candidate, rollout={"salt": "private-marker", "percent": True})).encode(),
+            json.dumps(dict(candidate, rollout={"salt": "private-marker", "percent": 1.0})).encode(),
+            json.dumps(dict(candidate, rollout={"salt": "private-marker", "percent": -1})).encode(),
+            json.dumps(dict(candidate, rollout={"salt": "private-marker", "percent": 101})).encode(),
         ]
         for field in ("url", "sha256"):
             manifest = self.manifest()
