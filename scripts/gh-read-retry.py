@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import runpy
-from pathlib import Path
 import re
 import signal
 import stat
@@ -12,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from email.utils import parsedate_to_datetime
+from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
 ATTEMPTS = _LIMITS["GH_READ_ATTEMPTS"]
@@ -21,6 +22,10 @@ OUTPUT_LIMIT = _LIMITS["GH_READ_OUTPUT_LIMIT"]
 OUTPUT_LIMIT_EXIT_CODE = _LIMITS["OUTPUT_LIMIT_EXIT_CODE"]
 TIMEOUT_EXIT_CODE = _LIMITS["TIMEOUT_EXIT_CODE"]
 REPOSITORY = "onesyue/yuelink-ci"
+REJECTION = re.compile(
+    r"HTTP\s*[45][0-9]{2}|x509|certificate|invalid|expired|signature|verification failed|"
+    r"mismatch|not available|unauthorized|forbidden", re.IGNORECASE,
+)
 
 
 def validate(argv: list[str]) -> Path | None:
@@ -82,8 +87,7 @@ def retryable(stderr: bytes) -> bool:
     text = stderr.decode("utf-8", errors="replace")
     # A network-looking suffix cannot override a real authentication, content
     # or signature rejection, including a verifier initialization failure.
-    if re.search(r"(?i)HTTP\s*[45][0-9]{2}|x509|certificate|invalid|expired|"
-                 r"signature|verification failed|mismatch|not available|unauthorized|forbidden", text):
+    if REJECTION.search(text):
         return False
     # Match the complete native diagnostic, not a suffix that could conceal
     # an unrecognized content/verifier failure on an earlier line.
@@ -93,6 +97,45 @@ def retryable(stderr: bytes) -> bool:
         r'(?:read|write|dial) tcp [^\r\n]+: (?:read: |write: |connect: )?'
         r'(?:connection reset by peer|connection refused|i/o timeout|network is unreachable))\s*',
         text))
+
+
+def api_response(output: bytes) -> tuple[int | None, bytes, bytes]:
+    """Separate gh api --include metadata without decoding the response body."""
+    if not output.startswith(b"HTTP/"):
+        return None, b"", output
+    status = re.match(rb"HTTP/[0-9.]+ ([0-9]{3})(?: [^\r\n]*)?\r?\n", output)
+    end = re.search(rb"\r?\n\r?\n", output)
+    if not status or not end:
+        raise ValueError("GitHub 响应头不完整")
+    return int(status[1]), output[status.end():end.start()], output[end.end():]
+
+
+def retry_after(status: int | None, headers: bytes, stderr: bytes) -> float | None:
+    """Only an explicit server wait on a transient API response permits replay."""
+    if status not in (429, 500, 502, 503, 504):
+        return None
+    # A second diagnostic or conflicting rejection must never become retryable.
+    message = stderr.decode(errors="replace").strip()
+    if message and message != f"HTTP {status}":
+        diagnostic = re.fullmatch(rf"gh: ([^\r\n]*) \(HTTP {status}\)", message)
+        if not diagnostic or REJECTION.search(diagnostic[1]):
+            return None
+    values = [line.partition(b":")[2].strip() for line in headers.splitlines()
+              if line.lower().startswith(b"retry-after:")]
+    if len(values) != 1:
+        return None
+    value = values[0]
+    if value.isdigit():
+        # Avoid converting an unbounded integer. The deadline rejects this wait.
+        digits = value.lstrip(b"0") or b"0"
+        return TOTAL_SECONDS if len(digits) > len(str(TOTAL_SECONDS)) else int(digits)
+    try:
+        date = parsedate_to_datetime(value.decode("ascii"))
+        if date.tzinfo is not None:
+            return max(0, date.timestamp() - time.time())
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
 
 
 def release_transport_class(stderr: bytes, *, download: bool) -> str | None:
@@ -191,13 +234,10 @@ def run(argv: list[str]) -> int:
     original = target.lstat() if target is not None else None
     release_transport = argv[0] == "git" or (
         target is not None and os.environ.get("YUELINK_RELEASE_TRANSPORT_RETRY") == "1")
-    delays = range(1, ATTEMPTS)
-    if release_transport:
-        # After the initial fault, give the read its full retry budget.
-        # Back off exponentially from the release verification interval.
-        interval = _LIMITS["PUBLIC_TAG_VERIFY_INTERVAL_SECONDS"]
-        delays = tuple(interval * 2**step for step in range(ATTEMPTS))
-    attempts = len(delays) + 1
+    # Release transport has an initial try plus its existing full retry budget.
+    attempts = ATTEMPTS + int(release_transport)
+    interval = _LIMITS["PUBLIC_TAG_VERIFY_INTERVAL_SECONDS"] if release_transport else 1
+    api = argv[:2] == ["gh", "api"]
     deadline = time.monotonic() + TOTAL_SECONDS
     for attempt in range(1, attempts + 1):
         remaining = deadline - time.monotonic()
@@ -207,9 +247,16 @@ def run(argv: list[str]) -> int:
         with tempfile.TemporaryDirectory(dir=target.parent if target else None,
                                          prefix="gh-release-read-") as temporary:
             command = list(argv)
+            if api:
+                command.append("--include")
             if target is not None:
                 command[-1] = temporary
             code, stdout, stderr = execute(command, min(ATTEMPT_SECONDS, remaining))
+            status, headers = None, b""
+            if api and code in (0, 1):
+                status, headers, stdout = api_response(stdout)
+                if code == 0 and status is not None and not 200 <= status < 300:
+                    return 1
             if release_transport and target is not None:
                 # Blob download diagnostics can include a signed URL.
                 stderr = re.sub(rb'(https://[^\s?"\x27]+)\?[^\s"\x27)]*', rb'\1?[redacted]', stderr)
@@ -227,17 +274,24 @@ def run(argv: list[str]) -> int:
                 return 0
         # Deadline termination and arbitrary nonzero status are not evidence
         # of a retryable transport error. Keep them immediately red.
+        pause = interval * 2 ** (attempt - 1)
         if release_transport:
             fault = release_transport_class(stderr, download=target is not None)
-            if code < 0 or fault is None or attempt == attempts:
+            if (code < 0 or code in (TIMEOUT_EXIT_CODE, OUTPUT_LIMIT_EXIT_CODE)
+                    or fault is None or attempt == attempts):
                 sys.stderr.buffer.write(stderr)
                 return code if code > 0 else 1
             notice = f"transport retry {attempt}/{attempts}: {fault}"
-        elif code == 1 and retryable(stderr) and attempt < attempts:
+        elif code == 1 and attempt < attempts and status is not None:
+            wait = retry_after(status, headers, stderr)
+            if wait is None:
+                return code
+            pause = max(pause, wait)
+            notice = f"GitHub 暂时无法响应，准备第 {attempt} 次重试"
+        elif code == 1 and attempt < attempts and retryable(stderr):
             notice = f"release read transport failure; retry {attempt}/{attempts}"
         else:
             return code if code > 0 else 1
-        pause = delays[attempt - 1]
         if time.monotonic() + pause >= deadline:
             if release_transport:
                 sys.stderr.buffer.write(stderr)
