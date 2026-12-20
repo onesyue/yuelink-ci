@@ -6,10 +6,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check-mihomo-upgrade-compat.py"
@@ -103,6 +105,13 @@ def valid_ledger() -> dict:
 def write_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+
+
+def run_checker(*args: str | Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, SCRIPT, *args], capture_output=True, text=True, check=False, timeout=30,
+        env={**os.environ, **GIT_ENV, "GIT_ALLOW_PROTOCOL": "file"},
+    )
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -303,6 +312,100 @@ class MihomoUpgradeCompatTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("usage:", result.stderr.lower() + result.stdout.lower())
 
+    def test_summary_distinguishes_structural_inspection_from_admission(self) -> None:
+        path = self.scratch() / "private-ledger.json"
+        write_json(path, self.ledger)
+        for flag in ("--json", "--summary-json"):
+            result = run_checker(flag, "--ledger", path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(json.loads(result.stdout), {
+                "check": "mihomo_upgrade_compat", "exit_code": 0,
+                "counts": {"ledger_verified": 1, "commits": len(self.ledger["commit_order"])},
+            })
+        for options in ((), ("--private-token",), ("--ledger",), ("--fetch-ci-history",)):
+            with self.subTest(options=options):
+                result = run_checker("--json", *options)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout), {
+                    "check": "mihomo_upgrade_compat", "exit_code": 2, "counts": {"usage": 1},
+                })
+
+    def test_bad_ledgers_fail_without_disclosing_bytes_or_paths(self) -> None:
+        path = self.scratch() / "private-ledger.json"
+        for data in (
+            None, b"\xff", b'{"secret":', b'{"secret":1,"secret":2}', b"[" * 2000,
+            b"[]", b"{}", json.dumps({**self.ledger, "schema": True}).encode(),
+            json.dumps({**self.ledger, "secret": float("nan")}).encode(),
+        ):
+            with self.subTest(data=data):
+                if data is not None:
+                    path.write_bytes(data)
+                plain = run_checker("--ledger", path)
+                self.assertEqual(plain.returncode, 1)
+                self.assertTrue(plain.stderr.startswith("FAIL:"), plain.stderr)
+                result = run_checker("--json", "--ledger", path)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout), {
+                    "check": "mihomo_upgrade_compat", "exit_code": 1,
+                    "counts": {"ledger_rejected": 1},
+                })
+
+    def test_optional_checks_cannot_be_silently_skipped_in_json_mode(self) -> None:
+        path = self.scratch() / "private.json"
+        write_json(path, self.ledger)
+        for option, value, failure in (
+            ("--previous-ledger", path.parent, "previous_rejected"),
+            ("--gitlink", sha(123), "ledger_rejected"),
+            ("--floor", path, "floor_rejected"),
+        ):
+            with self.subTest(option=option):
+                result = run_checker("--ledger", path, option, value, "--json")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout)["counts"][failure], 1)
+                self.assertNotIn(str(path.parent), result.stdout)
+                self.assertNotIn(sha(123), result.stdout)
+
+    def test_missing_or_partial_floor_metadata_is_invalid(self) -> None:
+        path = self.scratch() / "floor.json"
+        for floor in (
+            {"schema": 1}, {"patch_ids": [sha(1)]},
+            {"schema": 1, "patch_ids": [sha(1)], "stable_tag": "v1.2.3"},
+            {"schema": 1, "patch_ids": [sha(1)], "base": sha(2)},
+        ):
+            with self.subTest(floor=floor):
+                write_json(path, floor)
+                with self.assertRaises(self.checker.CompatError):
+                    self.checker.load_floor(path)
+        path.write_bytes(b"\xff")
+        with self.assertRaises(self.checker.CompatError):
+            self.checker.load_floor(path)
+
+    def test_partial_patch_id_scan_cannot_succeed(self) -> None:
+        repo = self.scratch()
+        diff = subprocess.CompletedProcess(["git"], 0, "nonempty diff", "")
+        with patch.object(self.checker, "git", return_value=diff):
+            for output in ("", sha(1) + " private", sha(1) + "\n" + sha(2)):
+                with (
+                    self.subTest(output=output),
+                    patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(["git"], 0, output, "")),
+                    self.assertRaises(self.checker.CompatError),
+                ):
+                    self.checker.patch_id_for(repo, sha(1))
+
+    def test_truncated_history_is_rejected_before_patch_selection(self) -> None:
+        truncated = subprocess.CompletedProcess(["git"], 0, f"{sha(1)} {sha(0)}\n", "")
+        with (
+            patch.object(self.checker, "git", return_value=truncated),
+            self.assertRaisesRegex(self.checker.CompatError, "incomplete patch history"),
+        ):
+            self.checker.non_merge_patch_ids(
+                self.scratch(), sha(0), sha(2), expected_order=[sha(1), sha(2)]
+            )
+
 
 class MihomoHistoryAndFloorTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -329,6 +432,33 @@ class MihomoHistoryAndFloorTests(unittest.TestCase):
             git(self.fork["mihomo"], "rev-parse", "v1.19.34^{commit}").stdout.strip(),
             self.fork["assessed"],
         )
+
+    def test_source_summary_checks_real_history_and_rejects_a_partial_floor(self) -> None:
+        parent = populated_source(self.root / "private", self.fork)
+        floor = self.floor_path()
+        args = ("--summary-json", "--source-root", parent, "--floor", floor)
+        result = run_checker(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(json.loads(result.stdout), {
+            "check": "mihomo_upgrade_compat", "exit_code": 0,
+            "counts": {"ledger_verified": 1, "commits": 2, "history_verified": 1,
+                       "patch_ids": 2, "floor_verified": 1},
+        })
+        for raw in (b"\xff", b'{"schema":1}', json.dumps(
+            {"schema": 1, "patch_ids": [sha(123)]}
+        ).encode()):
+            with self.subTest(raw=raw):
+                floor.write_bytes(raw)
+                result = run_checker(*args)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "")
+                summary = json.loads(result.stdout)
+                self.assertEqual(summary["exit_code"], 1)
+                self.assertEqual(summary["counts"]["source_rejected"], 1)
+                self.assertNotIn("floor_verified", summary["counts"])
+                self.assertNotIn(str(parent), result.stdout)
+                self.assertNotIn(sha(123), result.stdout)
 
     def test_missing_history_is_rejected_not_passed(self) -> None:
         parent = init_repo(self.root / "nohist")

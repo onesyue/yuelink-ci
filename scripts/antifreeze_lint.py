@@ -15,14 +15,17 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -38,7 +41,7 @@ LEN_EQ = re.compile(
 # fixtures name a source line as sample text, so they are not this pin.
 FILE_LINE = re.compile(r"[\w./-]+\.(?:yml|yaml):\d{2,}")
 STRINGS = re.compile(r"""['"]([^'"]+)['"]""")
-COLLECTION = re.compile(r"[\{\[\(]([^{}\[\]]{0,4000})[\}\]\)]", re.S)
+COLLECTION = re.compile(r"[\{\[\(]([^{}\[\]]{0,4000})[\}\]\)]", re.DOTALL)
 SKIP_PREFIXES = ("core/mihomo/", ".git/", "build/", ".dart_tool/")
 MIN_TEST_FILES = _LIMITS["MIN_TEST_FILES"]
 MIN_HASHED_FILES = _LIMITS["MIN_HASHED_FILES"]
@@ -75,7 +78,7 @@ def test_sources(root: Path) -> list[Path]:
         ]
         for name in files:
             path = parent / name
-            if _skipped(_rel(path, root)) or not path.is_file():
+            if _skipped(_rel(path, root)):
                 continue
             if (
                 name.startswith(("test_", "test-")) and name.endswith(".py")
@@ -89,13 +92,25 @@ def test_sources(root: Path) -> list[Path]:
                     ".spec.tsx",
                 )
             ):
+                # is_file() can silently drop a broken link or failed stat.
+                if not stat.S_ISREG(path.stat().st_mode):
+                    raise RuntimeError("cannot scan non-regular test source")
                 found.append(path)
     return sorted(found)
 
 
+def _git_records(output: bytes) -> list[bytes]:
+    if not output:
+        return []
+    records = output.split(b"\0")
+    if records.pop() or b"" in records:
+        raise RuntimeError("incomplete Git file listing")
+    return records
+
+
 def repo_index(root: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
     listed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z"],
+        ["git", "-C", str(root), "ls-files", "--stage", "-z"],
         check=False,
         capture_output=True,
     )
@@ -103,14 +118,22 @@ def repo_index(root: Path) -> tuple[dict[str, str], dict[str, set[str]]]:
         raise RuntimeError("git ls-files failed")
     hashes: dict[str, str] = {}
     listings: dict[str, set[str]] = {}
-    for raw in listed.stdout.split(b"\0"):
-        if not raw:
-            continue
-        rel = raw.decode()
+    for raw in _git_records(listed.stdout):
+        header, separator, name = raw.partition(b"\t")
+        if not separator or not name or not header.endswith(b" 0"):
+            raise RuntimeError("incomplete or unmerged Git index")
+        if header.startswith(b"160000 "):
+            continue  # A submodule is not a file in this hash corpus.
+        rel = name.decode()
         if _skipped(rel):
             continue
         path = root / rel
-        if not path.is_file() or path.stat().st_size > 1_000_000:
+        info = path.stat()
+        if header.startswith(b"120000 ") and stat.S_ISDIR(info.st_mode) and path.is_symlink():
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("cannot hash non-regular tracked file")
+        if info.st_size > 1_000_000:
             continue
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         hashes.setdefault(digest, rel)
@@ -164,33 +187,42 @@ def scan(root: Path) -> set[str]:
     hashes, listings = repo_index(root)
     hits: set[str] = set()
     for path in sources:
-        hits.update(
-            text_hits(
-                _rel(path, root), path.read_text(encoding="utf-8"), hashes, listings
-            )
-        )
+        text = path.read_text(encoding="utf-8")
+        if "\0" in text:
+            raise RuntimeError("invalid test source: embedded NUL")
+        hits.update(text_hits(_rel(path, root), text, hashes, listings))
     return hits
 
 
 def baseline_path(root: Path) -> Path:
     candidates = [root / rel for rel in BASELINE_PATHS]
     for path in candidates:
-        if path.is_file():
-            return path
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            if path.is_symlink():
+                raise
+            continue
+        if not stat.S_ISREG(mode):
+            raise RuntimeError("anti-freeze baseline must be a regular file")
+        return path
     if (root / "test").is_dir() and not (root / "tests").is_dir():
         return candidates[1]
     return candidates[0]
 
 
-def read_baseline(root: Path) -> set[str]:
-    path = baseline_path(root)
-    if not path.is_file():
-        raise FileNotFoundError(path)
+def _baseline_entries(text: str) -> set[str]:
+    if "\0" in text:
+        raise RuntimeError("invalid anti-freeze baseline: embedded NUL")
     return {
         line.strip()
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in text.splitlines()
         if line.strip() and not line.startswith("#")
     }
+
+
+def read_baseline(root: Path) -> set[str]:
+    return _baseline_entries(baseline_path(root).read_text(encoding="utf-8"))
 
 
 def ancestor_baseline(root: Path) -> set[str] | None:
@@ -219,7 +251,7 @@ def ancestor_baseline(root: Path) -> set[str] | None:
         raise RuntimeError("无法读取祖先基线目录")
     if not listed.stdout:
         return None
-    paths = listed.stdout.decode("utf-8").split("\0")
+    paths = [raw.decode("utf-8") for raw in _git_records(listed.stdout)]
     rel = next((path for path in BASELINE_PATHS if path in paths), None)
     if rel is None:
         raise RuntimeError("祖先基线路径无效")
@@ -232,11 +264,7 @@ def ancestor_baseline(root: Path) -> set[str] | None:
     )
     if shown.returncode != 0:
         raise RuntimeError(f"cannot show {spec}")
-    return {
-        line.strip()
-        for line in shown.stdout.splitlines()
-        if line.strip() and not line.startswith("#")
-    }
+    return _baseline_entries(shown.stdout)
 
 
 def compare(
@@ -268,7 +296,7 @@ def issues(root: Path, *, counts: dict[str, int] | None = None) -> list[str]:
         current = scan(root)
         baseline = read_baseline(root)
         ancestor = ancestor_baseline(root)
-    except (OSError, UnicodeError, RuntimeError) as exc:
+    except (OSError, UnicodeError, RuntimeError, subprocess.SubprocessError) as exc:
         if counts is not None:
             counts["invalid_input"] = 1
         return [str(exc) if isinstance(exc, RuntimeError) else "防冻结检查输入不可读或编码无效"]
@@ -299,12 +327,12 @@ def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
         env=env, timeout=git_timeout, stderr=subprocess.PIPE,
     )
-    paths = sorted(os.fsdecode(raw) for raw in set(listed.split(b"\0")) - {b""})
+    paths = sorted({os.fsdecode(raw) for raw in _git_records(listed)})
     original = subprocess.check_output(
         ["git", "-C", str(destination), "ls-files", "-z"], env=env, timeout=git_timeout,
         stderr=subprocess.PIPE,
     )
-    original_paths = {os.fsdecode(raw) for raw in original.split(b"\0") if raw}
+    original_paths = {os.fsdecode(raw) for raw in _git_records(original)}
     links: list[tuple[Path, str]] = []
     # Remove checkout files first: a former link must not redirect later copies.
     for rel in original_paths:
@@ -315,14 +343,23 @@ def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
         source, target = root / rel, destination / rel
         if target.is_symlink() or target.is_file():
             target.unlink()
-        if source.is_symlink():
+        try:
+            mode = source.lstat().st_mode
+        except FileNotFoundError:
+            # Tracked deletions are part of the current worktree.
+            if rel in original_paths:
+                continue
+            raise
+        if stat.S_ISLNK(mode):
             link = os.readlink(source)
             if Path(link).is_absolute():
                 raise OSError("Absolute symbolic link cannot be projected")
             links.append((target, link))
-        elif source.is_file():
+        elif stat.S_ISREG(mode):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
+        elif not stat.S_ISDIR(mode):
+            raise OSError("Cannot project non-regular file")
     # Install links only after copying regular files, then reject links whose
     # inputs are absent or outside the projection instead of silently skipping.
     for target, link in links:
@@ -345,6 +382,11 @@ def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
     return destination
 
 
+def _summary(counts: dict[str, int], code: int) -> int:
+    print(json.dumps({"check": "antifreeze", "counts": counts, "exit_code": code}, sort_keys=True))
+    return code
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -355,8 +397,15 @@ def main() -> int:
         "--git-owned", action="store_true",
         help="scan tracked and non-ignored current files in a private Git snapshot",
     )
-    parser.add_argument("--summary-json", action="store_true", help="离线输出防冻结检查的分类计数")
-    args = parser.parse_args()
+    parser.add_argument("--summary-json", "--json", action="store_true", help="离线输出防冻结检查的分类计数")
+    if "--json" in sys.argv or "--summary-json" in sys.argv:
+        try:
+            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                args = parser.parse_args()
+        except SystemExit as exc:
+            return _summary({"usage": 1}, 0 if exc.code == 0 else 2)
+    else:
+        args = parser.parse_args()
     counts: dict[str, int] = {}
     if args.git_owned:
         # Git hook selectors must not redirect either repository. This only
@@ -385,8 +434,8 @@ def main() -> int:
             found = ["防冻结检查路径无效"]
             code = 1
     if args.summary_json:
-        print(json.dumps({"check": "antifreeze", "counts": counts, "exit_code": code}, sort_keys=True))
-    elif found:
+        return _summary(counts, code)
+    if found:
         for item in found:
             print(item, file=sys.stderr)
     else:

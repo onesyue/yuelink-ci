@@ -11,10 +11,13 @@ CI uses --fetch-ci-history to acquire the declared tag from canonical upstream.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import re
+import stat
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -63,17 +66,32 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def load_ledger(path: Path) -> dict[str, Any]:
+def _reject_constant(_: str) -> None:
+    raise CompatError("non-finite JSON number")
+
+
+def _load_object(path: Path, label: str) -> dict[str, Any]:
     try:
-        raw = path.read_text(encoding="utf-8")
-        value = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise CompatError(f"{label} is unreadable: expected a regular file")
+        value = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_constant,
+        )
     except OSError as exc:
-        raise CompatError(f"ledger is unreadable: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise CompatError("ledger is not valid JSON") from exc
+        raise CompatError(f"{label} is unreadable: {exc}") from exc
+    except CompatError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise CompatError(f"{label} is not valid JSON") from exc
     if not isinstance(value, dict):
-        raise CompatError("ledger must be a JSON object")
+        raise CompatError(f"{label} must be a JSON object")
     return value
+
+
+def load_ledger(path: Path) -> dict[str, Any]:
+    return _load_object(path, "ledger")
 
 
 def _require(condition: bool, message: str) -> None:
@@ -126,7 +144,7 @@ def classified_intents(ledger: dict[str, Any]) -> dict[str, str]:
 def inspect(ledger: dict[str, Any]) -> None:
     for key in REQUIRED_TOP:
         _require(key in ledger, f"missing {key}")
-    _require(ledger.get("schema") == 1, "unsupported ledger schema")
+    _require(type(ledger["schema"]) is int and ledger["schema"] == 1, "unsupported ledger schema")
     upstream = _mapping(ledger.get("upstream"), "upstream")
     fork = _mapping(ledger.get("fork"), "fork")
     for key in REQUIRED_UPSTREAM:
@@ -151,7 +169,8 @@ def inspect(ledger: dict[str, Any]) -> None:
     _require(type(behind) is int and behind >= 0, "behind_by must be a non-negative integer")
     _require(behind == 0, "fork is behind its declared base")
     order = ledger.get("commit_order")
-    _require(isinstance(order, list) and all(isinstance(item, str) for item in order), "commit_order must be SHA strings")
+    if not isinstance(order, list) or not all(isinstance(item, str) for item in order):
+        raise CompatError("commit_order must be SHA strings")
     commits = classified_intents(ledger)
     _require(ahead == len(order), "ahead_by must match commit_order")
     _require(len(order) == len(set(order)), "commit_order contains duplicate SHAs")
@@ -171,7 +190,7 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
             text=True,
             capture_output=True,
         )
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise CompatError(f"git unavailable: {exc}") from exc
     if check and result.returncode != 0:
         detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
@@ -225,8 +244,9 @@ def verify_declared_base_ancestry(repo: Path, ledger: dict[str, Any]) -> None:
     resolve_commit(repo, base, "declared base")
     resolve_commit(repo, pin, "pinned_head")
     ancestor = git(repo, "merge-base", "--is-ancestor", base, pin, check=False)
-    behind = int(git(repo, "rev-list", "--count", f"{pin}..{base}").stdout.strip() or "0")
-    if ancestor.returncode != 0 or behind != 0:
+    behind = git(repo, "rev-list", "--count", f"{pin}..{base}").stdout.strip()
+    _require(behind.isascii() and behind.isdecimal(), "missing or malformed Git history count")
+    if ancestor.returncode != 0 or behind != "0":
         raise CompatError(
             f"fork is behind its declared base {base} by {behind} commit(s)"
         )
@@ -246,29 +266,49 @@ def verify_declared_base_ancestry(repo: Path, ledger: dict[str, Any]) -> None:
 def patch_id_for(repo: Path, sha: str) -> str | None:
     """Return the stable patch-id for a non-empty commit, else None (e.g. merges)."""
     diff = git(repo, "show", "--format=", "-p", sha)
-    ident = subprocess.run(
-        ["git", "patch-id", "--stable"],
-        input=diff.stdout,
-        capture_output=True,
-        check=False,
-        text=True,
-        cwd=str(repo),
-    )
+    if not diff.stdout:
+        return None
+    try:
+        ident = subprocess.run(
+            ["git", "patch-id", "--stable"],
+            input=diff.stdout,
+            capture_output=True,
+            check=False,
+            text=True,
+            cwd=str(repo),
+        )
+    except (OSError, UnicodeError) as exc:
+        raise CompatError("git patch-id unavailable") from exc
     if ident.returncode != 0:
         detail = (ident.stderr or ident.stdout).strip() or f"exit {ident.returncode}"
         raise CompatError(f"git patch-id failed for {sha}: {detail}")
-    line = ident.stdout.strip()
-    if not line:
-        return None
-    digest = line.split()[0]
-    _require(bool(SHA_RE.fullmatch(digest)), f"malformed patch-id for {sha}")
-    return digest
+    # A nonempty diff must produce one complete patch-id / commit pair.
+    fields = ident.stdout.strip().split()
+    _require(
+        len(fields) == 2 and all(SHA_RE.fullmatch(field) for field in fields)
+        and len(ident.stdout.splitlines()) == 1,
+        f"malformed patch-id for {sha}",
+    )
+    return fields[0]
 
 
-def non_merge_patch_ids(repo: Path, base: str, pin: str) -> dict[str, str]:
-    shas = git(repo, "rev-list", "--reverse", "--no-merges", f"{base}..{pin}").stdout.split()
+def non_merge_patch_ids(
+    repo: Path, base: str, pin: str, *, expected_order: list[str] | None = None,
+) -> dict[str, str]:
+    # Compare the whole range before filtering merges. A truncated scan must
+    # not pass just because the patches seen so far satisfy the reviewed floor.
+    lines = git(repo, "rev-list", "--reverse", "--parents", f"{base}..{pin}").stdout.splitlines()
+    rows = [line.split() for line in lines]
+    _require(
+        all(row and all(SHA_RE.fullmatch(item) for item in row) for row in rows),
+        "malformed patch history",
+    )
+    if expected_order is not None:
+        _require([row[0] for row in rows] == expected_order, "incomplete patch history")
     result: dict[str, str] = {}
-    for sha in shas:
+    for sha, *parents in rows:
+        if len(parents) > 1:
+            continue
         digest = patch_id_for(repo, sha)
         if digest is None:
             continue
@@ -277,16 +317,16 @@ def non_merge_patch_ids(repo: Path, base: str, pin: str) -> dict[str, str]:
 
 
 def load_floor(path: Path) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys)
-    except OSError as exc:
-        raise CompatError(f"reviewed patch floor is unreadable: {exc}") from exc
-    except json.JSONDecodeError as exc:
-        raise CompatError("reviewed patch floor is not valid JSON") from exc
-    _require(isinstance(value, dict), "reviewed patch floor must be an object")
-    _require(value.get("schema") == 1, "unsupported patch floor schema")
+    value = _load_object(path, "reviewed patch floor")
+    _require(type(value.get("schema")) is int and value["schema"] == 1, "unsupported patch floor schema")
+    # Explicit patch-only fixtures are supported. A tag binding needs both
+    # halves, and the shipped floor must always bind its reviewed base.
+    if path == DEFAULT_FLOOR or "stable_tag" in value or "base" in value:
+        _tag(value.get("stable_tag"), "floor stable_tag")
+        _sha(value.get("base"), "floor base")
     ids = value.get("patch_ids")
-    _require(isinstance(ids, list) and ids, "reviewed patch floor has no patch_ids")
+    if not isinstance(ids, list) or not ids:
+        raise CompatError("reviewed patch floor has no patch_ids")
     cleaned: list[str] = []
     for item in ids:
         digest = _sha(item, "floor patch_id")
@@ -329,9 +369,12 @@ def check_source_root(
     floor_path: Path | None = DEFAULT_FLOOR,
     *,
     fetch_ci_history: bool = False,
+    counts: dict[str, int] | None = None,
 ) -> None:
     ledger = load_ledger(source_root / LEDGER_RELATIVE)
     inspect(ledger)
+    if counts is not None:
+        counts.update(ledger_verified=1, commits=len(ledger["commit_order"]))
     gitlink = read_gitlink(source_root)
     _require(
         gitlink == ledger["fork"]["pinned_head"],
@@ -351,11 +394,16 @@ def check_source_root(
         if git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
             git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--unshallow", FORK_URL, gitlink)
     verify_declared_base_ancestry(repo, ledger)
+    if counts is not None:
+        counts["history_verified"] = 1
     computed = non_merge_patch_ids(
         repo,
         ledger["upstream"]["base"],
         ledger["fork"]["pinned_head"],
+        expected_order=ledger["commit_order"],
     )
+    if counts is not None:
+        counts["patch_ids"] = len(computed)
     if floor is not None:
         enforce_floor(computed, floor)
         if floor.get("stable_tag") == ledger["upstream"]["stable_tag"]:
@@ -363,12 +411,21 @@ def check_source_root(
                 floor.get("base") == ledger["upstream"]["base"],
                 "declared base differs from the reviewed floor for this stable tag",
             )
+        if counts is not None:
+            counts["floor_verified"] = 1
     if previous is not None:
         validate_transition(ledger, previous)
 
 
+def _summary(counts: dict[str, int], code: int) -> int:
+    print(json.dumps({"check": "mihomo_upgrade_compat", "counts": counts, "exit_code": code}, sort_keys=True))
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--summary-json", "--json", action="store_true", help="emit only redacted check counts")
     parser.add_argument("--source-root", type=Path, help="YueLink checkout containing the ledger and gitlink")
     parser.add_argument(
         "--fetch-ci-history",
@@ -388,39 +445,67 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="reviewed patch-id floor (default: the shipped fixture when using --source-root)",
     )
-    args = parser.parse_args(argv)
+    if "--json" in argv or "--summary-json" in argv:
+        try:
+            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                args = parser.parse_args(argv)
+        except SystemExit as exc:
+            return _summary({"usage": 1}, 0 if exc.code == 0 else 2)
+    else:
+        args = parser.parse_args(argv)
     if args.fetch_ci_history and args.source_root is None:
+        if args.summary_json:
+            return _summary({"usage": 1}, 2)
         parser.error("--fetch-ci-history requires --source-root")
     if args.source_root is None and args.ledger is None:
+        if args.summary_json:
+            return _summary({"usage": 1}, 2)
         parser.print_usage(sys.stderr)
         return 2
+    counts: dict[str, int] = {}
+    stage = "previous"
     try:
         previous = load_ledger(args.previous_ledger) if args.previous_ledger else None
         if args.source_root is not None:
+            stage = "source"
             floor = args.floor if args.floor is not None else DEFAULT_FLOOR
-            check_source_root(args.source_root, previous, floor_path=floor, fetch_ci_history=args.fetch_ci_history)
+            check_source_root(
+                args.source_root, previous, floor_path=floor,
+                fetch_ci_history=args.fetch_ci_history, counts=counts,
+            )
         else:
+            stage = "ledger"
             assert args.ledger is not None
             ledger = load_ledger(args.ledger)
             inspect(ledger)
-            if args.gitlink:
+            if args.gitlink is not None:
                 _require(
                     args.gitlink == ledger["fork"]["pinned_head"],
                     "client gitlink differs from governed pinned_head",
                 )
+            counts.update(ledger_verified=1, commits=len(ledger["commit_order"]))
             if previous is not None:
+                stage = "transition"
                 validate_transition(ledger, previous)
             # --ledger without a mihomo history cannot enforce the patch-id floor
             # or declared-base ancestry; that is an incomplete admission, not a pass
             # over those gates. The CLI still reports structural inspection only.
             if args.floor is not None:
+                stage = "floor"
                 raise CompatError(
                     "patch-id floor and declared-base ancestry require --source-root "
                     "with mihomo history; --ledger alone cannot admit a floor"
                 )
-    except CompatError as exc:
+        if previous is not None:
+            counts["transition_verified"] = 1
+    except (CompatError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
+        if args.summary_json:
+            counts[f"{stage}_rejected"] = 1
+            return _summary(counts, 1)
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
+    if args.summary_json:
+        return _summary(counts, 0)
     print("PASS: mihomo ledger is internally consistent and patch-preserving")
     return 0
 
