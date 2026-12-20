@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import runpy
 import subprocess
 import sys
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 REPO = "onesyue/yuelink-ci"
@@ -28,7 +30,8 @@ _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py"))
 
 def read(*args: str) -> bytes:
     return subprocess.check_output(
-        [sys.executable, str(SCRIPTS / "gh-read-retry.py"), "gh", *args]
+        [sys.executable, str(SCRIPTS / "gh-read-retry.py"), "gh", *args],
+        stderr=subprocess.DEVNULL,
     )
 
 
@@ -45,13 +48,21 @@ def assets(release_id: int) -> dict[str, dict]:
         if not isinstance(values, list):
             raise TypeError("invalid release asset list")
         for value in values:
+            if (
+                not isinstance(value, dict)
+                or not isinstance(value.get("name"), str)
+                or not value["name"]
+            ):
+                raise ValueError("invalid release asset name")
             identity = value.get("id")
             if type(identity) is not int or identity <= 0 or identity in seen:
                 raise ValueError("invalid or duplicate release asset")
             seen.add(identity)
-            if value.get("name") in (PROOF, BUNDLE):
+            if value["name"] in (PROOF, BUNDLE):
                 if value["name"] in found or value.get("state") != "uploaded":
                     raise ValueError("ambiguous or incomplete durable proof")
+                if type(value.get("size")) is not int or value["size"] <= 0:
+                    raise ValueError("invalid durable proof size")
                 found[value["name"]] = value
         if len(values) < 100:
             return found
@@ -79,7 +90,9 @@ def verify(
     ]:
         if path is not None:
             args.extend([flag, str(path)])
-    subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(
+        args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
 
 
 def acquire(binding: dict, release_id: int, directory: Path) -> str:
@@ -117,6 +130,7 @@ def acquire(binding: dict, release_id: int, directory: Path) -> str:
                 timeout=_LIMITS["ATTESTATION_DOWNLOAD_TIMEOUT_SECONDS"],
                 check=True,
                 stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             downloaded = directory / (
                 "sha256:" + hashlib.sha256(proof.read_bytes()).hexdigest() + ".jsonl"
@@ -129,7 +143,14 @@ def acquire(binding: dict, release_id: int, directory: Path) -> str:
     return origin
 
 
-def preserve(binding: dict, release_id: int, directory: Path, publish: bool) -> str:
+def preserve(
+    binding: dict,
+    release_id: int,
+    directory: Path,
+    publish: bool,
+    *,
+    quiet: bool = False,
+) -> str:
     origin = acquire(binding, release_id, directory)
     if publish and origin != "release-assets":
         # No clobber: conflicting/racing publication fails instead of overwriting.
@@ -145,6 +166,8 @@ def preserve(binding: dict, release_id: int, directory: Path, publish: bool) -> 
                 REPO,
             ],
             check=True,
+            stdout=subprocess.DEVNULL if quiet else None,
+            stderr=subprocess.DEVNULL,
         )
         with tempfile.TemporaryDirectory(prefix="yuelink-proof-readback-") as temporary:
             check_dir = Path(temporary)
@@ -156,15 +179,7 @@ def preserve(binding: dict, release_id: int, directory: Path, publish: bool) -> 
     return origin
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tag")
-    parser.add_argument("source")
-    parser.add_argument("builder")
-    parser.add_argument("attestation_run")
-    parser.add_argument("--release-id", type=int)
-    parser.add_argument("--publish", action="store_true")
-    args = parser.parse_args()
+def _release_id(args: argparse.Namespace) -> int:
     if (
         not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag)
         or not all(
@@ -173,11 +188,9 @@ def main() -> None:
         or not re.fullmatch(r"[1-9][0-9]*", args.attestation_run)
     ):
         raise ValueError("invalid proof binding")
-    binding = {
-        key: getattr(args, key)
-        for key in ("tag", "source", "builder", "attestation_run")
-    }
     release = json.loads(read("api", f"repos/{REPO}/releases/tags/{args.tag}"))
+    if not isinstance(release, dict):
+        raise TypeError("invalid release")
     identity = release.get("id")
     if (
         type(identity) is not int
@@ -187,22 +200,86 @@ def main() -> None:
         and args.release_id != identity
     ):
         raise ValueError("release identity mismatch")
+    return identity
+
+
+def _binding(args: argparse.Namespace) -> dict:
+    binding = {
+        key: getattr(args, key)
+        for key in ("tag", "source", "builder", "attestation_run")
+    }
     # Independent tag validation protects both caller-supplied identities.
     resolved = json.loads(
         subprocess.check_output(
-            ["bash", str(SCRIPTS / "resolve-release-tag.sh"), args.tag, args.builder]
+            ["bash", str(SCRIPTS / "resolve-release-tag.sh"), args.tag, args.builder],
+            stderr=subprocess.DEVNULL,
         )
     )
-    if any(resolved.get(key) != value for key, value in binding.items()):
+    if not isinstance(resolved, dict) or any(
+        resolved.get(key) != value for key, value in binding.items()
+    ):
         raise ValueError("signed tag proof binding mismatch")
-    with tempfile.TemporaryDirectory(prefix="yuelink-durable-proof-") as temporary:
-        origin = preserve(binding, identity, Path(temporary), args.publish)
+    return binding
+
+
+def _summary(stage: str, code: int) -> int:
+    summary = {
+        "check": "preserve-source-proof",
+        "stage": stage,
+        "ok": code == 0,
+        "exit_code": code,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("tag")
+    parser.add_argument("source")
+    parser.add_argument("builder")
+    parser.add_argument("attestation_run")
+    parser.add_argument("--release-id", type=int)
+    parser.add_argument("--publish", action="store_true")
+    parser.add_argument(
+        "--json", action="store_true", help="emit only a diagnostic summary"
+    )
+    if "--json" in argv:
+        try:
+            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                args = parser.parse_args(argv)
+        except SystemExit as exc:
+            return _summary("usage", 0 if exc.code == 0 else 2)
+    else:
+        args = parser.parse_args(argv)
+    stage = "release"
+    try:
+        identity = _release_id(args)
+        stage = "binding"
+        binding = _binding(args)
+        stage = "proof"
+        with tempfile.TemporaryDirectory(prefix="yuelink-durable-proof-") as temporary:
+            origin = preserve(
+                binding, identity, Path(temporary), args.publish, quiet=args.json
+            )
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        RecursionError,
+        subprocess.SubprocessError,
+    ):
+        if args.json:
+            return _summary(stage, 1)
+        print("::error::durable source proof verification failed", file=sys.stderr)
+        return 1
+    if args.json:
+        return _summary(origin, 0)
     print(origin)
+    return 0
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
-        print("::error::durable source proof verification failed", file=sys.stderr)
-        sys.exit(1)
+    raise SystemExit(main())

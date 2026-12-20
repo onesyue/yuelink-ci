@@ -12,18 +12,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import re
 import runpy
 import shlex
 import subprocess
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location(
     "pin_manifest_verifier", Path(__file__).with_name("verify-update-manifest.py")
 )
+assert SPEC and SPEC.loader
 verifier = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verifier)
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -149,6 +152,11 @@ def plan(
     if len(raw) > MAX_BYTES:
         raise ValueError("manifest exceeds 1 MiB")
     manifest = verifier.verify(raw)
+    if not isinstance(manifest, dict) or not all(
+        isinstance(manifest.get(key), str)
+        for key in ("version", "expiresAt", "publishedAt")
+    ):
+        raise ValueError("missing or invalid manifest fields")
     now = datetime.now(timezone.utc)
     expires = datetime.fromisoformat(manifest["expiresAt"].replace("Z", "+00:00"))
     published = datetime.fromisoformat(manifest["publishedAt"].replace("Z", "+00:00"))
@@ -186,8 +194,23 @@ def plan(
     }
 
 
+def _summary(stage: str, code: int) -> int:
+    summary = {
+        "check": "reconcile-yuelink-pin",
+        "stage": stage,
+        "ok": code == 0,
+        "exit_code": code,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--json", action="store_true", help="emit diagnostics without the plan"
+    )
     parser.add_argument(
         "manifest", type=Path, help="fresh exact stable update.json bytes"
     )
@@ -209,10 +232,20 @@ def main(argv: list[str] | None = None) -> int:
         "--update-manifest-sha256",
         help="optional copy of the derived raw-byte SHA-256; refused if it drifts",
     )
-    args = parser.parse_args(argv)
+    # argparse can include the rejected input in its error message.
+    if "--json" in argv:
+        try:
+            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                args = parser.parse_args(argv)
+        except SystemExit as exc:
+            return _summary("usage", 0 if exc.code == 0 else 2)
+    else:
+        args = parser.parse_args(argv)
+    stage = "read"
     try:
         with args.manifest.open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
+        stage = "plan"
         result = plan(
             raw,
             args.checkout,
@@ -220,9 +253,20 @@ def main(argv: list[str] | None = None) -> int:
             source_commit=args.source_commit,
             update_manifest_sha256=args.update_manifest_sha256,
         )
-    except (OSError, ValueError) as exc:
-        print(f"FAIL: {exc}", file=sys.stderr)
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RecursionError,
+        subprocess.SubprocessError,
+    ):
+        if args.json:
+            return _summary(stage, 1)
+        print(f"FAIL: pin reconciliation failed at {stage}", file=sys.stderr)
         return 1
+    if args.json:
+        return _summary(result["status"], 0)
     print(json.dumps(result, indent=2))
     return 0
 

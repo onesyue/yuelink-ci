@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "reconcile_pin", ROOT / "scripts/reconcile-yuelink-pin.py"
 )
+assert SPEC and SPEC.loader
 pin = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pin)
 
@@ -236,6 +237,48 @@ class PinPlanTests(unittest.TestCase):
                 )
             self.assertEqual(code, 1)
             self.assertEqual(stdout.getvalue(), "")
+
+    def test_json_diagnostics_never_include_input_or_a_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private-manifest"
+            argv = [str(path), "--checkout", str(self.checkout)]
+            for raw, extra, stage, expected in (
+                (None, [], "read", 1),
+                (b'{"private":1,"private":2}', [], "plan", 1),
+                (b"\xff", [], "plan", 1),
+                (self.raw, ["--version", "private-value"], "plan", 1),
+                (self.raw, ["--private-argument"], "usage", 2),
+                (self.raw, [], "PLAN_ONLY", 0),
+            ):
+                if raw is not None:
+                    path.write_bytes(raw)
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    self.subTest(stage=stage, extra=extra),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    code = pin.main(["--json", *argv, *extra])
+                    self.assertEqual(code, expected)
+                    self.assertEqual(stderr.getvalue(), "")
+                    self.assertEqual(
+                        json.loads(stdout.getvalue()),
+                        {
+                            "check": "reconcile-yuelink-pin",
+                            "stage": stage,
+                            "ok": code == 0,
+                            "exit_code": code,
+                        },
+                    )
+
+    def test_incomplete_verified_manifest_cannot_generate_a_plan(self):
+        for invalid in ([], {}, {**self.manifest, "publishedAt": None}):
+            with (
+                self.subTest(invalid=type(invalid)),
+                mock.patch.object(pin.verifier, "verify", return_value=invalid),
+                self.assertRaisesRegex(ValueError, "manifest fields"),
+            ):
+                pin.plan(self.raw, self.checkout)
 
     def test_checkout_derives_three_facts_without_hand_flags(self):
         self.identity.stop()

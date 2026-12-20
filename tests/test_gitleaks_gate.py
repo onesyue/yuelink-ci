@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -32,7 +35,8 @@ def _load(name: str, path: Path):
 
 
 CONSTANTS = _load("gitleaks_gate_constants", ROOT / "scripts" / "constants.py")
-SCAN = _load("gitleaks_gate_scan", ROOT / "scripts" / "gitleaks_scan.py")
+SCAN_PATH = ROOT / "scripts" / "gitleaks_scan.py"
+SCAN = _load("gitleaks_gate_scan", SCAN_PATH)
 
 
 class GitleaksGateTests(unittest.TestCase):
@@ -71,11 +75,15 @@ class GitleaksGateTests(unittest.TestCase):
             "#!/bin/sh\n"
             'printf \'%s\\n\' "$*" >> "$GITLEAKS_STUB_LOG"\n'
             'if [ "$1" = version ]; then\n'
-            '  printf \'%s\\n\' "$GITLEAKS_STUB_VERSION"\n'
+            "  printf '%s\\n' \"$GITLEAKS_STUB_VERSION\"\n"
             "  exit 0\n"
             "fi\n"
+            'if [ -n "${GITLEAKS_STUB_NOISY:-}" ]; then\n'
+            "  echo private-finding\n"
+            "  echo private-log >&2\n"
+            "fi\n"
             'if [ -n "${GITLEAKS_STUB_FAIL:-}" ]; then\n'
-            "  exit 1\n"
+            '  exit "$GITLEAKS_STUB_FAIL"\n'
             "fi\n"
             "exit 0\n",
             encoding="utf-8",
@@ -83,18 +91,21 @@ class GitleaksGateTests(unittest.TestCase):
         stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
         return stub, log
 
-    def _run(self, root: Path, env: dict[str, str]) -> int:
+    def _env(self, root: Path, env: dict[str, str]) -> dict[str, str]:
         stub, log = self._stub(root)
-        full = {
+        return {
             "GITLEAKS_BIN": str(stub),
             "GITLEAKS_ROOT": str(root),
             "GITLEAKS_STUB_LOG": str(log),
             "GITLEAKS_STUB_VERSION": CONSTANTS.GITLEAKS_VERSION,
             "GITHUB_EVENT_NAME": "",
             "GITHUB_EVENT_PATH": "",
+            "GITLEAKS_STUB_FAIL": "",
             **env,
         }
-        with mock.patch.dict(os.environ, full, clear=False):
+
+    def _run(self, root: Path, env: dict[str, str]) -> int:
+        with mock.patch.dict(os.environ, self._env(root, env), clear=False):
             return SCAN.main()
 
     def _lines(self, root: Path) -> list[str]:
@@ -103,7 +114,9 @@ class GitleaksGateTests(unittest.TestCase):
     def test_tree_scan_does_not_walk_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".gitleaks.toml").write_text("title = \"fixture\"\n", encoding="utf-8")
+            (root / ".gitleaks.toml").write_text(
+                'title = "fixture"\n', encoding="utf-8"
+            )
             self.assertEqual(self._run(root, {}), 0)
             commands = [line.split()[0] for line in self._lines(root)]
             self.assertEqual(commands, ["version", "dir"])
@@ -182,8 +195,89 @@ class GitleaksGateTests(unittest.TestCase):
     def test_finding_fails_the_scan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / ".gitleaks.toml").write_text("title = \"fixture\"\n", encoding="utf-8")
+            (root / ".gitleaks.toml").write_text(
+                'title = "fixture"\n', encoding="utf-8"
+            )
             self.assertEqual(self._run(root, {"GITLEAKS_STUB_FAIL": "1"}), 1)
+
+    def test_json_suppresses_both_child_streams_and_keeps_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".gitleaks.toml").write_text("title = 'fixture'", encoding="utf-8")
+            for code in (0, 1, 7):
+                with self.subTest(code=code):
+                    env = self._env(
+                        root,
+                        {
+                            "GITLEAKS_STUB_NOISY": "1",
+                            "GITLEAKS_STUB_FAIL": str(code),
+                        },
+                    )
+                    result = subprocess.run(
+                        [sys.executable, SCAN_PATH, "--json"],
+                        env={**os.environ, **env},
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=CONSTANTS.GH_COMMAND_TIMEOUT_SECONDS,
+                    )
+                    self.assertEqual(result.returncode, code)
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(
+                        json.loads(result.stdout),
+                        {
+                            "check": "gitleaks-scan",
+                            "stage": "scan",
+                            "ok": code == 0,
+                            "exit_code": code,
+                        },
+                    )
+
+    def test_missing_or_malformed_event_cannot_skip_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = root / "private-event"
+            with (
+                mock.patch.object(SCAN, "_git", return_value="a" * 40),
+                mock.patch.object(SCAN, "_command", return_value=["stub"]),
+                mock.patch.object(SCAN, "_scan_once", return_value=0),
+            ):
+                (root / ".gitleaks.toml").touch()
+                for event, raw in (
+                    ("push", None),
+                    ("push", b"\xff"),
+                    ("push", b"{private"),
+                    ("push", b"[]"),
+                    ("push", b"{}"),
+                    ("push", b'{"before":""}'),
+                    ("push", b'{"before":' + b"1" * 40 + b"}"),
+                    ("pull_request", b'{"pull_request":{"base":[]}}'),
+                ):
+                    if raw is not None:
+                        payload.write_bytes(raw)
+                    env = {
+                        "GITLEAKS_ROOT": str(root),
+                        "GITHUB_EVENT_NAME": event,
+                        "GITHUB_EVENT_PATH": str(payload),
+                    }
+                    stdout, stderr = io.StringIO(), io.StringIO()
+                    with (
+                        self.subTest(event=event, raw=raw),
+                        mock.patch.dict(os.environ, env),
+                        redirect_stdout(stdout),
+                        redirect_stderr(stderr),
+                    ):
+                        self.assertEqual(SCAN.main(["--json"]), 2)
+                        self.assertEqual(stderr.getvalue(), "")
+                        self.assertEqual(
+                            json.loads(stdout.getvalue()),
+                            {
+                                "check": "gitleaks-scan",
+                                "stage": "event",
+                                "ok": False,
+                                "exit_code": 2,
+                            },
+                        )
 
     def test_bad_push_parent_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,10 +313,12 @@ class GitleaksGateTests(unittest.TestCase):
         self.assertNotIn("if", job)
 
     def test_policy_and_attestation_jobs_run_the_reviewed_scans(self) -> None:
-        workflow = (ROOT / ".github" / "workflows" / "policy-ci.yml").read_text(encoding="utf-8")
-        attestation = (ROOT / ".github" / "workflows" / "source-attestation.yml").read_text(
+        workflow = (ROOT / ".github" / "workflows" / "policy-ci.yml").read_text(
             encoding="utf-8"
         )
+        attestation = (
+            ROOT / ".github" / "workflows" / "source-attestation.yml"
+        ).read_text(encoding="utf-8")
         self.assertIn("pull_request: {}", workflow)
         self.assertIn("python3 scripts/gitleaks_scan.py", workflow)
         self.assertNotIn("gitleaks git", workflow)
