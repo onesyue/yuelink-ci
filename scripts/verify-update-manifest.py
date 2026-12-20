@@ -30,6 +30,8 @@ ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
 _POLICY_SPEC = importlib.util.spec_from_file_location(
     "manifest_client_support_policy", Path(__file__).parent / "lib/client_support_policy.py"
 )
+if _POLICY_SPEC is None or _POLICY_SPEC.loader is None:
+    raise RuntimeError("client support policy is unavailable")
 _COMPATIBILITY = importlib.util.module_from_spec(_POLICY_SPEC)
 _POLICY_SPEC.loader.exec_module(_COMPATIBILITY)
 
@@ -142,7 +144,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ManifestError(f"duplicate JSON key: {key}")
+            raise ManifestError("duplicate JSON key")
         result[key] = value
     return result
 
@@ -166,16 +168,31 @@ def _canonical_json(value: Any) -> str:
     raise ManifestError(f"unsupported canonical JSON value: {type(value).__name__}")
 
 
-def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
+def read_manifest_bytes(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(_LIMITS["MAX_UPDATE_MANIFEST_BYTES"] + 1)
+
+
+def decode_manifest(raw: bytes) -> dict[str, Any]:
+    """Decode bounded, unambiguous JSON. This does not authenticate a root."""
+    if len(raw) > _LIMITS["MAX_UPDATE_MANIFEST_BYTES"]:
+        raise ManifestError("manifest exceeds size limit")
     try:
         decoded = raw.decode("utf-8")
         manifest = json.loads(decoded, object_pairs_hook=_reject_duplicate_keys)
+    except ManifestError:
+        raise
     except UnicodeDecodeError as exc:
         raise ManifestError("manifest is not valid UTF-8") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ManifestError("manifest is not valid JSON") from exc
     if not isinstance(manifest, dict):
         raise ManifestError("manifest must be a JSON object")
+    return manifest
+
+
+def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
+    manifest = decode_manifest(raw)
     present = set(manifest)
     missing = REQUIRED_TOP_LEVEL_KEYS - present
     if missing:
@@ -185,9 +202,7 @@ def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
         )
     unknown = present - TOP_LEVEL_KEYS
     if unknown:
-        raise ManifestError(
-            "manifest has unknown top-level keys: " + ", ".join(sorted(unknown))
-        )
+        raise ManifestError("manifest has unknown top-level keys")
     if manifest.get("keyId") != CURRENT_KEY_ID:
         raise ManifestError("manifest signing key is not trusted")
 
@@ -196,19 +211,23 @@ def _verify_signed_manifest(raw: bytes) -> dict[str, Any]:
         "ed25519:"
     ):
         raise ManifestError("manifest signature is missing")
+    encoded = signature_wire.removeprefix("ed25519:")
     try:
-        signature = base64.b64decode(
-            signature_wire.removeprefix("ed25519:"), validate=True
-        )
+        signature = base64.b64decode(encoded, validate=True)
         public_key = base64.b64decode(CURRENT_PUBLIC_KEY_B64, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise ManifestError("manifest signature encoding is invalid") from exc
     if len(signature) != 64 or len(public_key) != 32:
         raise ManifestError("manifest Ed25519 key or signature length is invalid")
+    if base64.b64encode(signature).decode("ascii") != encoded:
+        raise ManifestError("manifest signature encoding is not canonical")
 
     payload = dict(manifest)
     payload.pop("sig")
-    signed_bytes = SIGNATURE_DOMAIN + _canonical_json(payload).encode("utf-8")
+    try:
+        signed_bytes = SIGNATURE_DOMAIN + _canonical_json(payload).encode("utf-8")
+    except (UnicodeEncodeError, RecursionError) as exc:
+        raise ManifestError("manifest cannot be encoded as canonical JSON") from exc
     with tempfile.TemporaryDirectory(prefix="yuelink-manifest-") as tmp:
         tmp_path = Path(tmp)
         public_path = tmp_path / "public.der"
@@ -458,6 +477,12 @@ def _validate_manifest_policy(
     if published > effective_now + MAX_PUBLISH_CLOCK_SKEW:
         raise ManifestError("publishedAt is implausibly far in the future")
 
+    _validate_platforms(manifest)
+    _validate_rollout_extension(manifest)
+
+
+def _validate_platforms(manifest: dict[str, Any]) -> None:
+    version = manifest["version"]
     platforms = manifest.get("platforms")
     if not isinstance(platforms, dict) or set(platforms) != set(
         EXPECTED_PLATFORM_ARTIFACTS
@@ -486,7 +511,6 @@ def _validate_manifest_policy(
             raise ManifestError(f"platform {platform} URL is missing")
         if url != f"https://{ASSET_HOST}{expected_path}":
             raise ManifestError(f"platform {platform} URL is outside the reviewed CDN path")
-    _validate_rollout_extension(manifest)
 
 
 def _enforce_minimum(manifest: dict[str, Any], floor: dict[str, Any]) -> None:
@@ -524,7 +548,7 @@ def verify(
     if valid_at is not None and _utc_timestamp(manifest["expiresAt"], "expiresAt") <= valid_at:
         raise ManifestError("live update manifest has expired")
     try:
-        floor_raw = minimum_raw if minimum_raw is not None else MINIMUM_MANIFEST.read_bytes()
+        floor_raw = minimum_raw if minimum_raw is not None else read_manifest_bytes(MINIMUM_MANIFEST)
     except OSError as exc:
         raise ManifestError("reviewed minimum manifest is unavailable") from exc
     floor = _verify_signed_manifest(floor_raw)
@@ -559,7 +583,7 @@ def main() -> int:
         )
         return 2
     try:
-        raw = Path(args[0]).read_bytes()
+        raw = read_manifest_bytes(Path(args[0]))
         manifest = (
             verify_historical_archive(raw)
             if historical_archive

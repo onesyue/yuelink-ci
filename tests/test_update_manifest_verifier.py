@@ -109,6 +109,33 @@ class UpdateManifestVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(verifier.ManifestError, "signature is invalid"):
             verifier.verify(json.dumps(tampered, ensure_ascii=False).encode())
 
+    def test_signature_requires_canonical_base64_even_for_identical_bytes(self) -> None:
+        wire = self.manifest["sig"].removeprefix("ed25519:")
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        alias = wire[:-3] + alphabet[alphabet.index(wire[-3]) + 1] + "=="
+        self.assertEqual(base64.b64decode(alias, validate=True), base64.b64decode(wire))
+        self.manifest["sig"] = "ed25519:" + alias
+        with self.assertRaisesRegex(verifier.ManifestError, "signature encoding"):
+            verifier.verify(json.dumps(self.manifest).encode())
+
+    def test_manifest_byte_limit_applies_to_live_archive_and_floor(self) -> None:
+        exact = self.raw.ljust(verifier._LIMITS["MAX_UPDATE_MANIFEST_BYTES"])
+        self.assertEqual(verifier.verify(exact), self.manifest)
+        for check in (verifier.verify, verifier.verify_historical_archive):
+            with self.subTest(check=check.__name__), self.assertRaisesRegex(
+                verifier.ManifestError, "size limit"
+            ):
+                check(exact + b" ")
+        with self.assertRaisesRegex(verifier.ManifestError, "size limit"):
+            verifier.verify(self.raw, minimum_raw=exact + b" ")
+
+    def test_invalid_unicode_and_deep_json_fail_as_manifest_errors(self) -> None:
+        for raw in (
+            json.dumps(dict(self.manifest, notes="\ud800")).encode(),
+            b"[" * 2000 + b"]" * 2000,
+        ):
+            self.assert_untrusted(raw)
+
     def test_valid_signed_older_root_is_rejected_as_replay(self) -> None:
         older = OLDER_FIXTURE.read_bytes()
         # Prove this reaches the monotonic floor rather than failing signature

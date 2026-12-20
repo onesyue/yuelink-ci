@@ -237,6 +237,11 @@ jobs:
           # downloading roughly 1 GB of binaries.
           for f in *; do
             [ -f "$f" ] || continue
+            # Complete releases must use the original metadata checksums.
+            # Regenerating them would conceal missing or mismatched pairs.
+            case "${RELEASE_COMPLETE:-0}:$f" in
+              1:*-RELEASE.json|1:*-INSTALL-NOTICE.txt) continue ;;
+            esac
             case "$f" in
               *.sha256|*-SHA256SUMS) ;;
               *) sha256sum "$f" | awk '{print $1}' > "$f.sha256" ;;
@@ -625,6 +630,8 @@ jobs:
             (.platforms["macos-universal"].minimumSystemVersion | test("^[0-9]+(\\.[0-9]+){0,2}$")) and
             all(.platforms[]; .sha256 | test("^[0-9a-f]{64}$"))
           ' "$MANIFEST_NAME" >/dev/null
+          python3 .release-builder/scripts/verify-release-closure.py --candidate-sums \
+            "$MANIFEST_NAME" "dist/YueLink-${APP_VERSION}-SHA256SUMS"
           echo "unsigned candidate complete; private signer owns trust"
 
       # ── Publish immutable candidate to Cloudflare R2 ─────────────────────
