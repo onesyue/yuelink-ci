@@ -14,6 +14,7 @@ import json
 import re
 import runpy
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -93,9 +94,25 @@ def composed_text(path: Path) -> str:
 
 
 _LOCAL_USES = re.compile(
-    r"""(?m)^[ \t]*uses:[ \t]*(['"]?)\./\.github/workflows/([^\n]*)$"""
+    r"""^([ \t]*)uses[ \t]*:([ \t]*)(['"]?)\./\.github/workflows/(.*)$"""
 )
-_WORKFLOW_NAME = re.compile(r"[A-Za-z0-9_.-]+\.ya?ml")
+_WORKFLOW_TARGET = re.compile(
+    r"""([A-Za-z0-9_.-]+\.ya?ml)(['"]?)(?:[ \t]+(?:#.*)?)?"""
+)
+
+
+def _local_references(text: str) -> Iterator[tuple[int, str, str | None]]:
+    """Yield line, indentation and filename. Keep malformed local calls visible."""
+    for number, line in enumerate(text.split("\n"), 1):
+        match = _LOCAL_USES.match(line)
+        if not match:
+            continue
+        indent, separator, quote, target = match.groups()
+        value = _WORKFLOW_TARGET.fullmatch(target)
+        if separator and value and value.group(2) == quote:
+            yield number, indent, value.group(1)
+        else:
+            yield number, indent, None
 
 
 def _workflow_label(path: Path) -> str:
@@ -112,9 +129,11 @@ def read_workflow(path: Path) -> str:
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a regular workflow file: {label}")
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as error:
         raise ValueError(f"public build workflow is not UTF-8: {label}") from error
+    except OSError as error:
+        raise ValueError(f"cannot read public workflow: {label}") from error
     if not text.strip():
         raise ValueError(f"public build workflow is empty: {label}")
     if "\0" in text:
@@ -140,24 +159,20 @@ def composed_workflow(path: Path) -> str:
     active: set[Path] = set()
     parts: list[str] = []
 
-    def add(item: Path) -> None:
+    def add(item: Path, caller: str = "") -> None:
         if item in active:
             raise ValueError(f"cyclic reusable workflow reference: {_workflow_label(item)}")
         if item in seen:
             return
         if not item.is_file():
-            raise FileNotFoundError(f"reusable workflow is missing: {_workflow_label(item)}")
+            raise FileNotFoundError(f"reusable workflow is missing: {_workflow_label(item)}{caller}")
         text = read_workflow(item)
         parts.append(text)
         active.add(item)
-        for quote, target in _LOCAL_USES.findall(text):
-            name = re.split(r"[ \t]+#", target, maxsplit=1)[0].rstrip()
-            if quote and not name.endswith(quote):
+        for number, _, name in _local_references(text):
+            if name is None:
                 raise ValueError(f"invalid local workflow reference in {_workflow_label(item)}")
-            name = name.removesuffix(quote)
-            if not _WORKFLOW_NAME.fullmatch(name):
-                raise ValueError(f"invalid local workflow reference in {_workflow_label(item)}")
-            add(directory / name)
+            add(directory / name, f" ({_workflow_label(item)}:{number})")
         active.remove(item)
         seen.add(item)
 
@@ -202,7 +217,8 @@ def issues(text: str) -> list[str]:
             found.append(f"public build workflow lost {marker!r}")
     for job, name in CALLED.items():
         body = job_body(text, job)
-        if not re.search(rf"(?m)^    uses: \./\.github/workflows/{re.escape(name)}(?: +#.*)?$", body):
+        calls = [target for _, indent, target in _local_references(body) if indent == "    "]
+        if calls != [name]:
             found.append(f"build.yml {job} job does not call {name}")
             continue
         mappings = re.findall(r"(?m)^    secrets:([^\n]*(?:\n {6}[^\n]*)*)", body)

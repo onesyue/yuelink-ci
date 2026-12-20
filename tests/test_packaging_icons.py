@@ -479,6 +479,41 @@ class SourcePackagingManifestGateTests(unittest.TestCase):
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn("compare_samples=", cli.stdout)
 
+    def test_installer_bom_does_not_hide_first_setup_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._build_source_fixture(root)
+            installer = root / "windows/installer.iss"
+            installer.write_text(
+                '[Setup]\nSetupIconFile=extra.ico\n[Files]\nSource: "installer_logo.bmp"\n',
+                encoding="utf-8-sig",
+            )
+            self.source_json(root, "UNMANAGED-PACKAGING-ICON")
+
+    def test_optional_descriptors_distinguish_absent_invalid_and_non_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._build_source_fixture(root)
+            linux = root / "scripts/build_linux.sh"
+            linux.unlink()
+            self.source_json(root)
+            linux.mkdir()
+            self.source_json(root, "PACKAGING-DESCRIPTOR-UNREADABLE")
+            linux.rmdir()
+            for relative, data in (
+                ("windows/installer.iss", b"private-fixture\xff"),
+                ("windows/runner/Runner.rc", b"private-fixture\x00"),
+                ("scripts/build_linux.sh", b"private-fixture\xff"),
+            ):
+                with self.subTest(relative=relative):
+                    path = root / relative
+                    original = path.read_bytes() if path.exists() else b""
+                    path.write_bytes(data)
+                    self.source_json(root, "PACKAGING-DESCRIPTOR-ENCODING")
+                    with self.assertRaisesRegex(gate.PackagingIconError, relative):
+                        gate.collect_packaging_inputs(root)
+                    path.write_bytes(original)
+
     def test_desktop_icon_scan_cannot_ignore_extra_sources_or_empty_runner(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -491,6 +526,9 @@ class SourcePackagingManifestGateTests(unittest.TestCase):
                 (rc, 'IDI_EXTRA ICON DISCARDABLE "resources\\\\extra.ico"\n'),
                 (linux, 'cp -f -- "assets/extra.png" "$APPDIR/extra.png"\n'),
                 (linux, 'cp -f -- "assets/extra.png" "${APPDIR}"\n'),
+                (linux, 'cp "assets/extra icon.PNG" "$APPDIR"\n'),
+                (linux, "cp 'assets/extra icon.svg' ${APPDIR}/icon.svg\n"),
+                (linux, 'cp assets/extra/.png "$APPDIR"\n'),
             ):
                 original = file.read_text()
                 file.write_text(original + extra)
