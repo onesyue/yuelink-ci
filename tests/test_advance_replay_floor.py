@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests/fixtures"
@@ -46,9 +47,78 @@ class AdvanceReplayFloor(unittest.TestCase):
     def test_same_root_is_noop(self) -> None:
         self.assertEqual(tool.plan(CURRENT, floor_raw=CURRENT, fixtures=self.tmp), [])
 
+    def test_signed_floor_cannot_roll_back_behind_archive_even_on_noop(self) -> None:
+        (self.tmp / "update-manifest-v1.3.211.json").write_bytes(V211)
+        for candidate in (V210, CURRENT):
+            with self.subTest(candidate_is_floor=candidate == V210), self.assertRaisesRegex(
+                tool.Refusal, "below.*archive"
+            ):
+                tool.plan(candidate, floor_raw=V210, fixtures=self.tmp)
+        with self.assertRaisesRegex(tool.Refusal, "already archived"):
+            tool.plan(V211, floor_raw=V211, fixtures=self.tmp)
+
+    def test_corrupt_or_misnamed_archive_cannot_anchor_floor(self) -> None:
+        for name, raw in (("1.3.210", b"{"), ("1.3.209", V210), ("1.3.0210", V210)):
+            archive = self.tmp / f"update-manifest-v{name}.json"
+            archive.write_bytes(raw)
+            with self.subTest(name=name), self.assertRaises(tool.Refusal):
+                tool.plan(CURRENT, floor_raw=V211, fixtures=self.tmp)
+            archive.unlink()
+
+    def test_newer_archive_arriving_before_lock_prevents_install(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        floor.write_bytes(V210)
+        writes = tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
+        newer = self.tmp / "update-manifest-v1.3.211.json"
+        newer.write_bytes(V211)
+        with (
+            patch.object(tool, "FIXTURES", self.tmp),
+            patch.object(tool, "FLOOR", floor),
+            self.assertRaisesRegex(tool.Refusal, "below.*archive"),
+        ):
+            tool.apply_plan(writes, V210)
+        self.assertEqual({p: p.read_bytes() for p in self.tmp.iterdir()}, {floor: V210, newer: V211})
+
+    def test_broken_archive_link_cannot_hide_a_rollback(self) -> None:
+        (self.tmp / "update-manifest-v1.3.211.json").symlink_to(self.tmp / "missing")
+        with self.assertRaises(tool.Refusal) as caught:
+            tool.plan(V210, floor_raw=V210, fixtures=self.tmp)
+        self.assertEqual(caught.exception.issue, "invalid_archive")
+
+    def test_check_json_is_read_only_for_advance_equal_rollback_and_corruption(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        candidate = self.tmp / "private-marker"
+        for old, new, code, planned in (
+            (V210, V211, 0, ["update-manifest-v1.3.210.json", floor.name]),
+            (V211, V211, 0, []),
+            (V211, V210, 2, []),
+            (V211, V211 + b" ", 2, []),
+            (V210, b"{", 2, []),
+            (b"{", V211, 2, []),
+        ):
+            floor.write_bytes(old)
+            candidate.write_bytes(new)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"),
+                 "--check", "--json", str(candidate)],
+                env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            self.assertEqual((result.returncode, result.stderr), (code, ""))
+            self.assertNotIn("private-marker", result.stdout)
+            report = json.loads(result.stdout)
+            self.assertEqual(result.stdout, json.dumps(report, sort_keys=True) + "\n")
+            self.assertTrue(report["dry_run"])
+            self.assertEqual((report["exit_code"], report["ok"]), (code, code == 0))
+            self.assertEqual([row["file"] for row in report["writes"]], planned)
+            self.assertEqual({p: p.read_bytes() for p in self.tmp.iterdir()}, {floor: old, candidate: new})
+
     def test_diagnostic_rejections_are_redacted_and_leave_no_writes(self) -> None:
         duplicate = b'{"private-marker":1,"private-marker":2}'
         for old, new, expected in (
+            (b"", V211, "invalid_floor"),
+            (b"[]", V211, "invalid_floor"),
+            (V210.replace(b"1.3.210", b"1.3.209"), V211, "invalid_floor"),
             (duplicate, V211, "invalid_floor"),
             (duplicate, duplicate, "invalid_floor"),
             (V210, duplicate, "manifest_rejected"),

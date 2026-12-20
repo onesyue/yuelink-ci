@@ -156,6 +156,31 @@ class AntifreezeLintTests(unittest.TestCase):
         )
         self.assertEqual(hits, set())
 
+    def test_mixed_case_digest_only_flags_another_tracked_file(self) -> None:
+        digest = "Ab" * 32
+        rel = "test_new.py"
+        index = {digest.lower(): "tool.py", "cd" * 32: rel}
+        text = " ".join((digest, "CD" * 32, "EF" * 32))
+        self.assertEqual(lint.text_hits(rel, text, index, {}), {"repo-hash test_new.py tool.py"})
+
+    def test_multiline_pins_and_identifier_boundaries(self) -> None:
+        for text, category in (
+            ("(131,\r\n '0B5096DA',\n)", "line-sha"),
+            ("line_" + "count = 131\nsha = '0B5096DA'", "line-sha"),
+            ("self.assertEqual(\n len(inventory),\n 12,\n)", "inventory-len"),
+            ("expect(\n workflows.length,\n 12)", "inventory-len"),
+            ("len(workflows)\n == 12", "inventory-len"),
+            ("len(inventory) " + "== 1_000", "inventory-len"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(lint.text_hits("test.py", text, {}, {}), {f"{category} test.py"})
+        for text in ("mylen(inventory) " + "== 3", "len(workflows)\n >= 3", "(1, 'ABCD1234\")"):
+            self.assertEqual(lint.text_hits("test.py", text, {}, {}), set())
+
+    def test_baseline_ignores_bom_and_indented_comments_but_keeps_inline_hash(self) -> None:
+        text = "\ufeff  # header\r\n\t# note\r\n  line-sha test#1.py  \r\n\r\n"
+        self.assertEqual(lint._baseline_entries(text), {"line-sha test#1.py"})
+
     def test_line_sha_tuple_is_an_offender(self) -> None:
         # The pieces stay split in this file so the live scan does not pin itself.
         text = "(131, " + "'0b5096da')"
@@ -332,12 +357,12 @@ class AntifreezeCliTests(unittest.TestCase):
             self.assertEqual(json.loads(partial.stdout)["counts"], {"invalid_input": 1})
 
     def test_json_usage_does_not_echo_arguments(self) -> None:
-        result = self.invoke(ROOT, "--summary-json", "--private-token")
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stderr, "")
-        self.assertEqual(json.loads(result.stdout), {
-            "check": "antifreeze", "exit_code": 2, "counts": {"usage": 1},
-        })
+        for args in (("--summary-json", "--private-token"), ("--json=private-token",)):
+            result = self.invoke(ROOT, *args)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stderr, "")
+            expected = {"check": "antifreeze", "exit_code": 2, "counts": {"usage": 1}}
+            self.assertEqual(result.stdout, json.dumps(expected, sort_keys=True) + "\n")
 
     def test_tracked_directory_link_is_allowed_but_device_baseline_is_not(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -53,9 +53,12 @@ class Refusal(SystemExit):
 def archived_versions(fixtures: Path = FIXTURES) -> list[tuple[int, int, int]]:
     out = []
     for path in fixtures.iterdir():
+        if path.name == FLOOR.name or not path.match("update-manifest-v*.json"):
+            continue
         match = ARCHIVE_RE.fullmatch(path.name)
-        if match and not path.is_symlink() and path.is_file():
-            out.append(tuple(int(part) for part in match.groups()))
+        if not match or path.is_symlink() or not path.is_file():
+            raise Refusal("invalid_archive", "expected a regular update-manifest-vX.Y.Z.json archive")
+        out.append(tuple(int(part) for part in match.groups()))
     return sorted(out)
 
 
@@ -69,12 +72,40 @@ def newest_archive(fixtures: Path = FIXTURES) -> Path:
 
 def read_input(path: Path, label: str) -> bytes:
     if path.is_symlink() or not path.is_file():
-        raise SystemExit(f"REFUSED: expected a regular file for {label}")
+        raise Refusal(f"invalid_{label}", f"expected a regular file for {label}")
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
-        raise SystemExit(f"REFUSED: {label} exceeds size limit")
+        raise Refusal(f"invalid_{label}", f"{label} exceeds size limit")
     return raw
+
+
+def check_archive(floor: dict, floor_raw: bytes, fixtures: Path, *, advancing: bool) -> bool:
+    """Reject a restored older floor. Return whether its archive already exists."""
+    versions = archived_versions(fixtures)
+    if not versions:
+        return False
+    newest = versions[-1]
+    current = verifier._stable_version(floor.get("version"))
+    if current < newest:
+        raise Refusal("floor_rollback", "replay floor is below the newest archive")
+    version = ".".join(map(str, newest))
+    raw = read_input(fixtures / f"update-manifest-v{version}.json", "archive")
+    if current == newest:
+        # A previous advance may have published the archive before interruption.
+        if raw != floor_raw:
+            raise Refusal("archive_conflict", f"update-manifest-v{version}.json exists with different bytes")
+        if not advancing:
+            raise Refusal("floor_rollback", "replay floor is already archived")
+        return True
+    try:
+        previous = verifier.verify_historical_archive(raw)
+        if previous["version"] != version:
+            raise Refusal("invalid_archive", "archive name differs from signed version")
+        verifier._enforce_minimum(floor, previous)
+    except ValueError as exc:
+        raise Refusal("invalid_archive", "cannot verify the floor against the newest archive") from exc
+    return False
 
 
 def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path, bytes]]:
@@ -83,16 +114,17 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
         raise Refusal("input_too_large", "replay floor input exceeds size limit")
     try:
         floor = verifier.verify_historical_archive(floor_raw)
-    except verifier.ManifestError as exc:
+        old_v = verifier._stable_version(floor.get("version"))
+    except ValueError as exc:
         raise Refusal("invalid_floor", str(exc)) from None
     try:
         manifest = verifier.verify(new_raw, minimum_raw=floor_raw)
-    except verifier.ManifestError as exc:
+        new_v = verifier._stable_version(manifest.get("version"))
+    except ValueError as exc:
         raise Refusal("manifest_rejected", str(exc)) from None
+    archived = check_archive(floor, floor_raw, fixtures, advancing=new_v > old_v)
     if new_raw == floor_raw:
         return []
-    old_v = verifier._stable_version(floor["version"])
-    new_v = verifier._stable_version(manifest["version"])
     if new_v <= old_v:
         raise Refusal(
             "not_newer", f"{manifest['version']} is not newer than the floor {floor['version']}"
@@ -100,10 +132,7 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
         )
     archive = fixtures / f"update-manifest-v{floor['version']}.json"
     writes: list[tuple[Path, bytes]] = []
-    if archive.is_symlink() or archive.exists():
-        if read_input(archive, "archive") != floor_raw:
-            raise Refusal("archive_conflict", f"{archive.name} exists with different bytes")
-    else:
+    if not archived:
         writes.append((archive, floor_raw))
     writes.append((fixtures / FLOOR.name, new_raw))
     return writes
@@ -119,7 +148,12 @@ def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
     try:
         # plan has already verified this exact signed version. An archive can
         # be omitted from writes when it existed before we acquired the lock.
-        archive = FIXTURES / f"update-manifest-v{json.loads(floor_raw)['version']}.json"
+        floor = json.loads(floor_raw)
+        archive = FIXTURES / f"update-manifest-v{floor['version']}.json"
+        # The archive listing can also change between planning and locking.
+        versions = archived_versions(FIXTURES)
+        if versions and verifier._stable_version(floor["version"]) < versions[-1]:
+            raise Refusal("floor_rollback", "replay floor is below the newest archive")
         with tempfile.TemporaryDirectory(dir=FIXTURES) as staging:
             for path, raw in writes:
                 (Path(staging) / path.name).write_bytes(raw)
