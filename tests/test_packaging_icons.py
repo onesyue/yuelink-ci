@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import plistlib
 import shutil
 import struct
 import subprocess
@@ -204,6 +205,62 @@ class BuilderPackagingSurfaceTests(unittest.TestCase):
 
 
 class SourcePackagingManifestGateTests(unittest.TestCase):
+    def source_json(self, root: Path, issue: str | None = None) -> dict:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/check_packaging_icons.py"), "--json", "--source-root", str(root)],
+            text=True, capture_output=True, timeout=15, check=False,
+        )
+        self.assertEqual(result.returncode, int(issue is not None))
+        self.assertEqual(result.stderr, "")
+        self.assertNotIn("private-fixture", result.stdout)
+        self.assertNotIn(str(root), result.stdout)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["exit_code"], result.returncode)
+        self.assertIs(data["ok"], issue is None)
+        self.assertEqual(data["issues"], [issue] if issue else [])
+        return data
+
+    def test_source_json_missing_asset_catalog_and_malformed_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.source_json(root, "BRAND-MANIFEST-MISSING")
+            manifest = self._build_source_fixture(root)
+            asset = root / "assets/icon_desktop.png"
+            asset.unlink()
+            self.source_json(root, "MISSING-PACKAGING-ICON")
+            (root / "ios/Runner/Assets.xcassets/AppIcon.appiconset/Contents.json").unlink()
+            self.source_json(root, "PACKAGING-CATALOG-MISSING")
+            manifest["extra"] = float("nan")
+            (root / gate.BRAND_MANIFEST_REL).write_text(json.dumps(manifest))
+            self.source_json(root, "BRAND-MANIFEST-INVALID")
+
+    def test_plist_errors_and_checker_output_are_redacted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._build_source_fixture(root)
+            ios = root / "ios/Runner/Info.plist"
+            mac = root / "macos/Runner/Info.plist"
+            ios.write_bytes(plistlib.dumps({"CFBundleIconFiles": ["Icon"]}))
+            mac.write_bytes(plistlib.dumps({"CFBundleIconFile": ""}, fmt=plistlib.FMT_BINARY))
+            self.assertGreater(self.source_json(root)["counts"]["compare_samples"], 0)
+            original = ios.read_bytes()
+            for bad in (b"<plist><dict>private-fixture", plistlib.dumps(["private-fixture"]),
+                        b"<plist><dict><key>x</key><date>bad</date></dict></plist>",
+                        plistlib.dumps({"CFBundleIcons": "private-fixture"}),
+                        plistlib.dumps({"CFBundleIconFiles": [1]})):
+                ios.write_bytes(bad)
+                self.source_json(root, "PACKAGING-PLIST-INVALID")
+            ios.write_bytes(original)
+            (root / gate.BRAND_CHECKER_REL).write_text("raise SystemExit('private-fixture')\n")
+            self.source_json(root, "BRAND-ARTIFACT-MISMATCH")
+            plain = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/check_packaging_icons.py"), "--source-root", tmp],
+                text=True, capture_output=True, timeout=15, check=False,
+            )
+            self.assertEqual(plain.returncode, 1)
+            self.assertIn("BRAND-ARTIFACT-MISMATCH", plain.stderr)
+            self.assertNotIn("private-fixture", plain.stderr)
+
     def test_staging_never_overwrites_an_earlier_sample(self) -> None:
         for suffix, data in [(".png", make_png(32, 32)), (".ico", make_ico_with_png_frames((32,)))]:
             with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as tmp:
