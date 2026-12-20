@@ -25,13 +25,22 @@ Without `forcePlatforms`, `force: hard` applies to every platform.
 
 from __future__ import annotations
 
-import argparse
 import importlib.util
+import io
 import json
 import os
 import re
+import shutil
+import sys
+import tempfile
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Final
+
+if __name__ == "__main__":
+    import release_drift
+else:
+    from scripts import release_drift
 
 
 ROLLOUT_SALT_DEFAULT: Final = None
@@ -70,19 +79,24 @@ def parse_force_platforms(raw: str | None) -> list[str] | None:
 FORCE_POLICY_KEYS = {"version", "force", "forceReason"}
 
 
+def read_object(path: Path) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("expected a regular JSON file")
+    with path.open("rb") as stream:
+        return release_drift.read_manifest(stream)
+
+
 def load_force_policy(path: Path | None) -> dict | None:
-    if path is None or not path.exists():
+    if path is None or (not path.is_symlink() and not path.exists()):
         return None
-    value = json.loads(path.read_bytes())
-    if not isinstance(value, dict) or set(value) != FORCE_POLICY_KEYS:
+    value = read_object(path)
+    if set(value) != FORCE_POLICY_KEYS:
         raise ValueError("force policy must have exactly version, force, forceReason")
-    if not isinstance(value["version"], str) or re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", value["version"]
-    ) is None:
+    if not isinstance(value["version"], str) or not release_drift.STABLE_VERSION.fullmatch(value["version"]):
         raise ValueError("force policy version must be X.Y.Z")
-    if value["force"] not in {"soft", "hard"}:
+    if value["force"] not in ("soft", "hard"):
         raise ValueError("force policy force must be soft or hard")
-    if value["forceReason"] not in {"security", "incompatible"}:
+    if value["forceReason"] not in ("security", "incompatible"):
         raise ValueError("force policy forceReason must be security or incompatible")
     return value
 
@@ -122,8 +136,37 @@ def apply_rollout(
     return changed
 
 
+def validate_candidate(manifest: dict) -> None:
+    # The unsigned candidate does not yet carry promotionEvidence. Check the
+    # inputs we are about to edit without applying signed-manifest policy.
+    version = manifest.get("version")
+    if not isinstance(version, str) or not release_drift.STABLE_VERSION.fullmatch(version):
+        raise ValueError("candidate version must be canonical X.Y.Z")
+    platforms = manifest.get("platforms")
+    if not isinstance(platforms, dict) or not platforms:
+        raise ValueError("candidate platforms must be a non-empty object")
+    for asset in platforms.values():
+        if (not isinstance(asset, dict)
+                or not isinstance(asset.get("url"), str) or not asset["url"].strip()
+                or not isinstance(asset.get("sha256"), str)
+                or not re.fullmatch("[0-9a-f]{64}", asset["sha256"])):
+            raise ValueError("candidate artifact requires a URL and SHA-256")
+
+
+def write_candidate(path: Path, manifest: dict) -> None:
+    encoded = json.dumps(manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    raw = (encoded + "\n").encode("utf-8")
+    if len(raw) > release_drift.MAX_MANIFEST_BYTES:
+        raise ValueError("updated manifest exceeds size limit")
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_bytes(raw)
+        shutil.copymode(path, staged)
+        staged.replace(path)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = release_drift.ReleaseParser(description=__doc__)
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument(
         "--verifier",
@@ -146,32 +189,46 @@ def main() -> int:
         type=Path,
         default=Path(__file__).resolve().parents[1] / "policy/update-force.json",
     )
-    args = parser.parse_args()
-    verifier = load_verifier(args.verifier)
-    manifest = json.loads(args.manifest.read_bytes())
-    if not isinstance(manifest, dict):
-        raise ValueError("manifest must be a JSON object")
-    changed = apply_rollout(
-        manifest,
-        salt=args.salt,
-        percent=args.percent,
-        force_platforms=parse_force_platforms(args.force_platforms),
-    )
-    changed = apply_force_policy(manifest, load_force_policy(args.force_policy)) or changed
-    # Shape only. The unsigned candidate does not yet carry promotionEvidence,
-    # so the full signed-manifest policy must not run here.
-    verifier._validate_rollout_extension(manifest)
-    if not changed:
-        return 0
-    encoded = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-    )
-    args.manifest.write_text(encoded + "\n", encoding="utf-8")
+    args = parser.parse_cli("update_rollout")
+    if isinstance(args, int):
+        return args
+    stage = "verifier"
+    try:
+        with ExitStack() as stack:
+            if args.json:
+                # A custom verifier can print on import as well as on validation.
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                stack.enter_context(redirect_stderr(io.StringIO()))
+            verifier = load_verifier(args.verifier)
+            stage = "invalid_manifest"
+            manifest = read_object(args.manifest)
+            validate_candidate(manifest)
+            verifier._validate_rollout_extension(manifest)
+            stage = "invalid_rollout"
+            rollout = apply_rollout(
+                manifest,
+                salt=args.salt,
+                percent=args.percent,
+                force_platforms=parse_force_platforms(args.force_platforms),
+            )
+            stage = "invalid_force_policy"
+            forced = apply_force_policy(manifest, load_force_policy(args.force_policy))
+            stage = "invalid_rollout"
+            verifier._validate_rollout_extension(manifest)
+            if rollout or forced:
+                stage = "write_failed"
+                write_candidate(args.manifest, manifest)
+    except (Exception, SystemExit) as exc:
+        if args.json:
+            return release_drift.diagnostic("update_rollout", 1, stage, changed=False)
+        if isinstance(exc, SystemExit):
+            raise
+        print(str(exc) if isinstance(exc, ValueError) else "cannot apply update rollout", file=sys.stderr)
+        return 1
+    if args.json:
+        return release_drift.diagnostic("update_rollout", 0, changed=rollout or forced, force_policy_applied=forced)
     return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from exc
+    raise SystemExit(main())

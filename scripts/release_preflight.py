@@ -1,6 +1,7 @@
 """Check signed release inputs and hosted runner capabilities before building."""
 
 import argparse
+import io
 import json
 import os
 import platform
@@ -8,10 +9,18 @@ import re
 import runpy
 import subprocess
 import sys
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 
 from coverage_tools import coverage_tools_ready
-from release_drift import STABLE_TAG, drift_reasons, parse_object, read_manifest
+from release_drift import (
+    STABLE_TAG,
+    ReleaseParser,
+    diagnostic,
+    drift_reasons,
+    parse_object,
+    read_manifest,
+)
 
 XCODE_DEVELOPER_DIR = Path("/Applications/Xcode_26.6.app/Contents/Developer")
 XCODE_VERSION = "Xcode 26.6"
@@ -31,7 +40,7 @@ def check_capability(name: str) -> bool:
     if name == "xcode":
         tool = XCODE_DEVELOPER_DIR / "usr/bin/xcodebuild"
         if tool.is_file():
-            version = subprocess.run([str(tool), "-version"], capture_output=True, text=True)
+            version = subprocess.run([str(tool), "-version"], capture_output=True, text=True, check=False)
             if version.returncode == 0 and version.stdout.splitlines()[:1] == [XCODE_VERSION]:
                 return check(name, True, f"{XCODE_VERSION} at {XCODE_DEVELOPER_DIR}")
         return check(name, False, f"CAPABILITY-MISSING xcode {XCODE_DEVELOPER_DIR}")
@@ -50,19 +59,19 @@ def check_capability(name: str) -> bool:
     return check(name, ready, f"{system}/{arch}" if ready else f"CAPABILITY-MISSING {name} {system}/{arch}")
 
 
-def release_binding(args: argparse.Namespace) -> bool:
+def release_binding(args: argparse.Namespace, report=check) -> bool:
     if not STABLE_TAG.fullmatch(args.tag):
         reason = "prerelease is retired" if "-" in args.tag else "仅接受规范的稳定版标签 vX.Y.Z"
-        return check("stable_tag", False, reason)
-    check("stable_tag", True, "stable vX.Y.Z")
+        return report("stable_tag", False, reason)
+    report("stable_tag", True, "stable vX.Y.Z")
     if not re.fullmatch("[0-9a-f]{40}", args.builder):
-        return check("tag_binding", False, "构建提交无效")
+        return report("tag_binding", False, "构建提交无效")
     resolved = subprocess.run(["bash", args.resolver, args.tag, args.builder],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, check=False)
     if resolved.returncode:
         lightweight = "public release ref must be an annotated tag" in resolved.stdout
         name = "tag_not_annotated" if lightweight else "tag_binding"
-        return check(name, False, "expected verified annotated tag on the exact builder")
+        return report(name, False, "expected verified annotated tag on the exact builder")
     try:
         binding = parse_object(resolved.stdout)
         source, run_id = binding.get("source"), binding.get("attestation_run")
@@ -71,20 +80,22 @@ def release_binding(args: argparse.Namespace) -> bool:
                 or not isinstance(run_id, str) or not re.fullmatch("[1-9][0-9]*", run_id)):
             raise ValueError
     except (ValueError, RecursionError):
-        return check("tag_binding", False, "标签解析结果无效或与请求不符")
-    check("tag_binding", True, f"verified annotated {args.tag} on {args.builder}")
+        return report("tag_binding", False, "标签解析结果无效或与请求不符")
+    report("tag_binding", True, f"verified annotated {args.tag} on {args.builder}")
     if args.dispatch_source is not None and args.dispatch_source != source:
-        return check("dispatch_source", False, "source_sha differs from the signed annotation")
+        return report("dispatch_source", False, "source_sha differs from the signed annotation")
     verified = subprocess.run(["bash", args.verifier, "proof", args.tag, source, args.builder, run_id],
-                              capture_output=True, text=True)
+                              capture_output=True, text=True, check=False)
     if verified.returncode:
         if "tag version does not match attested pubspec" in verified.stderr:
-            return check("pubspec_version", False, "tag version does not match attested pubspec")
-        return check("source_attestation", False, f"no verified green proof for source {source} on builder {args.builder}")
-    check("source_attestation", True, f"verified green run {run_id} for source {source}")
+            return report("pubspec_version", False, "tag version does not match attested pubspec")
+        return report("source_attestation", False, f"no verified green proof for source {source} on builder {args.builder}")
+    report("source_attestation", True, f"verified green run {run_id} for source {source}")
     # The signed releaseTag is read from pubspec.yaml at this exact private
     # source commit by source-attestation.yml. The verifier checks its equality.
-    check("pubspec_version", True, f"attested pubspec at {source} matches {args.tag}")
+    report("pubspec_version", True, f"attested pubspec at {source} matches {args.tag}")
+    if getattr(args, "json", False):
+        return True  # Diagnostic runs don't publish workflow outputs.
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"source_commit={source}\nattestation_run_id={run_id}\n")
     print(f"ATTESTED_SOURCE_COMMIT={source}")
@@ -120,19 +131,23 @@ def classify_manifest(manifest: object) -> dict:
     return {"status": status, "checks": checks}
 
 
-def diagnose(path: Path) -> int:
+def diagnose(path: Path, *, as_json: bool = False) -> int:
     try:
         with path.open("rb") as stream:
             manifest = read_manifest(stream)
     except (OSError, ValueError, RecursionError):
         manifest = None
     report = classify_manifest(manifest)
+    if as_json:
+        issues = [reason for item in report["checks"].values() if item["status"] == "fail"
+                  for reason in item["reasons"]]
+        return diagnostic("release_preflight", int(bool(issues)), *issues, command="diagnose", **report)
     print(json.dumps(report, sort_keys=True))
     return int(report["status"] == "fail")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = ReleaseParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     binding = commands.add_parser("release")
     for arg in ("tag", "builder", "resolver", "verifier"):
@@ -149,18 +164,33 @@ def main() -> int:
                     "sha256SumsSha256 和 artifacts（按文件名提供 sha256、size）。"
                     "有未打标签的变更时，提供 first_shipped_at 与 observed_at（秒）。")
     offline.add_argument("manifest", type=Path, help="合成清单的 JSON 文件路径")
-    args = parser.parse_args()
+    args = parser.parse_cli("release_preflight")
+    if isinstance(args, int):
+        return args
     if args.command == "diagnose":
-        return diagnose(args.manifest)
+        return diagnose(args.manifest, as_json=args.json)
+
+    checks = {}
+
+    def record(name: str, ready: bool, _reason: str) -> bool:
+        checks[name] = ready
+        return ready
+
     try:
-        if args.command == "capability":
-            ready = check_capability(args.name)
-        elif args.command == "coverage":
-            ready = coverage_tools_ready(args.actual, args.builder)
-        else:
-            ready = release_binding(args)
+        with redirect_stdout(io.StringIO()) if args.json else nullcontext():
+            if args.command == "capability":
+                ready = checks[args.name] = check_capability(args.name)
+            elif args.command == "coverage":
+                ready = checks["coverage_sha"] = coverage_tools_ready(args.actual, args.builder)
+            else:
+                ready = release_binding(args, record if args.json else check)
     except (OSError, KeyError, ValueError, ImportError, subprocess.SubprocessError):
+        if args.json:
+            return diagnostic("release_preflight", 1, "verification_error", command=args.command, checks=checks)
         ready = check(args.command, False, "无法读取或验证预检结果")
+    if args.json:
+        failures = [name for name, passed in checks.items() if not passed]
+        return diagnostic("release_preflight", int(not ready), *failures, command=args.command, checks=checks)
     return 0 if ready else 1
 
 

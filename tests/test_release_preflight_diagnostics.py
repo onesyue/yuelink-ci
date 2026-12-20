@@ -65,11 +65,14 @@ class OfflineDiagnosticTests(unittest.TestCase):
         self.enterContext(patch("socket.socket", side_effect=AssertionError("socket")))
         self.enterContext(patch.dict("os.environ", {}, clear=True))
 
-    def diagnose(self, raw, status):
+    def diagnose(self, raw, status, *, summary=False):
         if raw is not None:
             self.path.write_bytes(raw)
+        argv = ["preflight", "diagnose", str(self.path)]
+        if summary:
+            argv.append("--json")
         with (
-            patch.object(sys, "argv", ["preflight", "diagnose", str(self.path)]),
+            patch.object(sys, "argv", argv),
             redirect_stdout(io.StringIO()) as output,
             redirect_stderr(io.StringIO()) as errors,
         ):
@@ -79,7 +82,21 @@ class OfflineDiagnosticTests(unittest.TestCase):
         self.assertEqual(code, int(status == "fail"))
         report = json.loads(output.getvalue())
         self.assertEqual(report["status"], status)
+        if summary:
+            self.assertEqual(report["exit_code"], code)
+            self.assertEqual(report["ok"], code == 0)
+            self.assertEqual(report["issues"], ["invalid_artifact"])
         return report["checks"]
+
+    def test_missing_artifact_fields_are_rejected_without_echoing_observations(self):
+        for field in ("size", "sha256"):
+            with self.subTest(field=field):
+                manifest = synthetic_manifest()
+                artifact = next(iter(manifest["artifacts"].values()))
+                del artifact[field]
+                artifact["notes"] = "private-marker"
+                checks = self.diagnose(json.dumps(manifest).encode(), "fail", summary=True)
+                self.assertEqual(checks["closure"]["reasons"], ["invalid_artifact"])
 
     def test_complete_manifest_and_time_boundary(self):
         manifest = synthetic_manifest()
@@ -169,14 +186,69 @@ class OfflineDiagnosticTests(unittest.TestCase):
         self.assertEqual(closure.offline_closure(manifest), "invalid_anchored_sums")
 
 
+class ReleaseSummaryTests(unittest.TestCase):
+    def test_usage_errors_do_not_echo_arguments(self):
+        for name in ("release_preflight", "release_drift", "release_candidate", "apply-update-rollout",
+                     "advance-replay-floor", "release_cache_plan"):
+            with self.subTest(script=name):
+                result = subprocess.run(
+                    [sys.executable, SCRIPTS / f"{name}.py", "--json", "--private-marker"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual((result.returncode, result.stderr), (2, ""))
+                self.assertNotIn("private-marker", result.stdout)
+                self.assertEqual(json.loads(result.stdout)["issues"], ["usage"])
+
+    def summary(self, *argv, code=0):
+        with (
+            patch.object(sys, "argv", ["preflight", *argv]),
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(preflight.main(), code)
+        self.assertEqual(errors.getvalue(), "")
+        for value in ("private-marker", "a" * 40, "b" * 40, "123456789"):
+            self.assertNotIn(value, output.getvalue())
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["exit_code"], code)
+        self.assertEqual(report["ok"], code == 0)
+        return report
+
+    def test_capability_and_coverage(self):
+        with patch.object(preflight.platform, "system", return_value="unavailable"):
+            result = self.summary("capability", "linux", "--json", code=1)
+            self.assertEqual(result["issues"], ["linux"])
+        result = self.summary("--json", "coverage", "a" * 40, "a" * 40)
+        self.assertEqual(result["checks"], {"coverage_sha": True})
+        result = self.summary("coverage", "private-marker", "b" * 40, "--json", code=1)
+        self.assertEqual(result["issues"], ["coverage_sha"])
+
+    def test_binding_reports_only_verified_steps_and_never_publishes_diagnostics(self):
+        args = ("release", "--json", "--tag", "v1.2.3", "--builder", "a" * 40,
+                "--resolver", "private-marker", "--verifier", "private-marker")
+        binding = {"tag": "v1.2.3", "source": "b" * 40, "builder": "a" * 40, "attestation_run": "123456789"}
+        resolved = subprocess.CompletedProcess([], 0, json.dumps(binding))
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory, "output")
+            for code in (0, 1):
+                proof = subprocess.CompletedProcess([], code, "private-marker", "private-marker")
+                with (patch.dict("os.environ", GITHUB_OUTPUT=str(output)),
+                      patch.object(subprocess, "run", side_effect=[resolved, proof])):
+                    result = self.summary(*args, code=code)
+                self.assertEqual(result["issues"], ["source_attestation"] if code else [])
+                self.assertTrue(result["checks"]["tag_binding"])
+                self.assertFalse(output.exists())
+
+
 class DriftTests(unittest.TestCase):
     def monitor(self, **changes):
+        summary = changes.pop("summary", False)
         channel = changes.pop("channel", b'{"version":"1.2.3"}')
         history = {"sha": "a" * 40, "version": "1.2.4", "tag": "v1.2.3", "first_shipped_at": None}
         history.update(changes)
         report = subprocess.CompletedProcess([], 0, json.dumps(history))
         with (
-            patch.object(sys, "argv", ["drift", "--no-fetch"]),
+            patch.object(sys, "argv", ["drift", "--no-fetch"] + (["--json"] if summary else [])),
             patch.object(subprocess, "run", return_value=report),
             patch.object(drift.time, "time", return_value=100000),
             patch.object(drift.urllib.request, "urlopen", return_value=io.BytesIO(channel)),
@@ -185,6 +257,28 @@ class DriftTests(unittest.TestCase):
         ):
             result = drift.main()
         return result, output.getvalue(), errors.getvalue()
+
+    def test_summary_distinguishes_regression_drift_warning_and_unknown(self):
+        for changes, status, issues in (
+            ({"version": "1.2.10"}, "pass", []),
+            ({"first_shipped_at": 13600}, "warn", []),
+            ({"version": "1.2.2"}, "fail", ["source_regression"]),
+            ({"channel": b'{"version":"1.2.2"}', "first_shipped_at": 1},
+             "fail", ["channel_mismatch", "untagged_overdue"]),
+            ({"channel": b'{"version":"1.2.3","private-marker":1e999}'}, "unknown", ["channel_manifest"]),
+            ({"sha": "private-marker"}, "unknown", ["source_history"]),
+            ({"first_shipped_at": True}, "unknown", ["source_history"]),
+            ({"first_shipped_at": 100001}, "unknown", ["source_history"]),
+        ):
+            with self.subTest(status=status, issues=issues):
+                code, output, errors = self.monitor(summary=True, **changes)
+                self.assertEqual((code, errors), (int(bool(issues)), ""))
+                self.assertNotIn("a" * 40, output)
+                self.assertNotIn("private-marker", output)
+                report = json.loads(output)
+                self.assertEqual((report["status"], report["issues"]), (status, issues))
+                self.assertEqual(report["exit_code"], code)
+        self.assertEqual(self.monitor(version="1.2.2")[0], 1)
 
     def test_drift_is_symmetric_and_combines_independent_failures(self):
         for tag, version in (("v1.2.10", "1.2.9"), ("v1.2.9", "1.2.10")):

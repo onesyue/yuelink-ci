@@ -42,6 +42,14 @@ _SPEC.loader.exec_module(verifier)
 MAX_BYTES = verifier._LIMITS["MAX_UPDATE_MANIFEST_BYTES"]
 
 
+class Refusal(SystemExit):
+    """Keep the CLI explanation separate from the public diagnostic code."""
+
+    def __init__(self, issue: str, message: str):
+        super().__init__(f"REFUSED: {message}")
+        self.issue = issue
+
+
 def archived_versions(fixtures: Path = FIXTURES) -> list[tuple[int, int, int]]:
     out = []
     for path in fixtures.iterdir():
@@ -71,25 +79,30 @@ def read_input(path: Path, label: str) -> bytes:
 
 def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path, bytes]]:
     """Return the exact file writes, or [] when the floor is already this root."""
+    if len(floor_raw) > MAX_BYTES or len(new_raw) > MAX_BYTES:
+        raise Refusal("input_too_large", "replay floor input exceeds size limit")
     try:
         floor = verifier.verify_historical_archive(floor_raw)
+    except verifier.ManifestError as exc:
+        raise Refusal("invalid_floor", str(exc)) from None
+    try:
         manifest = verifier.verify(new_raw, minimum_raw=floor_raw)
     except verifier.ManifestError as exc:
-        raise SystemExit(f"REFUSED: {exc}") from None
+        raise Refusal("manifest_rejected", str(exc)) from None
     if new_raw == floor_raw:
         return []
     old_v = verifier._stable_version(floor["version"])
     new_v = verifier._stable_version(manifest["version"])
     if new_v <= old_v:
-        raise SystemExit(
-            f"REFUSED: {manifest['version']} is not newer than the floor {floor['version']}"
+        raise Refusal(
+            "not_newer", f"{manifest['version']} is not newer than the floor {floor['version']}"
             " (same version with different bytes is never silently replaced)"
         )
     archive = fixtures / f"update-manifest-v{floor['version']}.json"
     writes: list[tuple[Path, bytes]] = []
     if archive.is_symlink() or archive.exists():
         if read_input(archive, "archive") != floor_raw:
-            raise SystemExit(f"REFUSED: {archive.name} exists with different bytes")
+            raise Refusal("archive_conflict", f"{archive.name} exists with different bytes")
     else:
         writes.append((archive, floor_raw))
     writes.append((fixtures / FLOOR.name, new_raw))
@@ -102,7 +115,7 @@ def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
     try:
         lock.mkdir()
     except FileExistsError:
-        raise SystemExit("REFUSED: replay floor is locked") from None
+        raise Refusal("locked", "replay floor is locked") from None
     try:
         # plan has already verified this exact signed version. An archive can
         # be omitted from writes when it existed before we acquired the lock.
@@ -116,7 +129,7 @@ def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
                 os.link(staged_archive, archive)
             try:
                 if read_input(archive, "archive") != floor_raw or read_input(FLOOR, "floor") != floor_raw:
-                    raise SystemExit("REFUSED: replay floor or archive changed during verification")
+                    raise Refusal("inputs_changed", "replay floor or archive changed during verification")
                 (Path(staging) / FLOOR.name).replace(FLOOR)
             except (OSError, SystemExit):
                 if staged_archive.exists() and not archive.is_symlink() and staged_archive.samefile(archive):
@@ -130,34 +143,42 @@ def main(argv: list[str]) -> int:
     check = "--check" in argv
     args = [arg for arg in argv if arg not in {"--check", "--json"}]
     writes = []
-    errors = []
+    error = None
+    issue = "usage"
     try:
         if (
             len(args) != 1 or not args[0].strip() or args[0].startswith("-")
             or argv.count("--check") > 1 or argv.count("--json") > 1
         ):
             raise SystemExit("usage: advance-replay-floor.py MANIFEST [--check] [--json]")
+        issue = "invalid_fixtures"
         if not os.environ.get("REPLAY_FLOOR_FIXTURES_DIR", ".").strip() or FIXTURES.is_symlink() or not FIXTURES.is_dir():
             raise SystemExit("REFUSED: invalid fixture directory")
+        issue = "invalid_manifest"
         new_raw = read_input(Path(args[0]), "manifest")
+        issue = "invalid_floor"
         floor_raw = read_input(FLOOR, "floor")
+        issue = "verification_failed"
         writes = plan(new_raw, floor_raw=floor_raw, fixtures=FIXTURES)
         if writes and not check:
+            issue = "write_failed"
             apply_plan(writes, floor_raw)
     except SystemExit as exc:
-        errors.append(str(exc))
-    except (OSError, ValueError, RecursionError, OverflowError):
-        errors.append("REFUSED: cannot read, verify or write replay floor inputs")
+        if isinstance(exc, Refusal):
+            issue = exc.issue
+        error = str(exc)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        error = "REFUSED: cannot read, verify or write replay floor inputs"
 
-    code = 2 if errors else 0
+    code = 2 if error else 0
     if "--json" in argv:
         print(json.dumps({
-            "check": "replay_floor", "ok": not errors, "issues": errors, "exit_code": code,
+            "check": "replay_floor", "ok": not error, "issues": [issue] if error else [], "exit_code": code,
             "dry_run": check,
-            "writes": [{"file": path.name, "bytes": len(raw)} for path, raw in writes] if not errors else [],
+            "writes": [{"file": path.name, "bytes": len(raw)} for path, raw in writes] if not error else [],
         }, sort_keys=True))
-    elif errors:
-        print(errors[0], file=sys.stderr)
+    elif error:
+        print(error, file=sys.stderr)
     elif not writes:
         print("OK: replay floor already at this exact root (no change)")
     else:

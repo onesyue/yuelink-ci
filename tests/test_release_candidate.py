@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import chdir, redirect_stderr
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -59,6 +59,38 @@ class CandidateTests(unittest.TestCase):
 
     def require(self, tag=TAG):
         candidate.require_receipt(tag, SOURCE, BUILDER, "41")
+
+    def summary(self, *args, code=0):
+        with (patch.object(sys, "argv", ["candidate", *args]),
+              redirect_stderr(io.StringIO()) as errors, redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(candidate.main(), code)
+        self.assertEqual(errors.getvalue(), "")
+        for value in (SOURCE, BUILDER, "private-marker"):
+            self.assertNotIn(value, output.getvalue())
+        report = json.loads(output.getvalue())
+        self.assertEqual((report["ok"], report["exit_code"]), (code == 0, code))
+        return report
+
+    def test_json_next_tag_and_receipt_preserve_default_tag_output(self):
+        with patch.object(sys, "argv", ["candidate", "next-tag"]), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(candidate.main(), 0)
+        self.assertEqual(output.getvalue(), TAG + "\n")
+        self.assertEqual(self.summary("--json", "next-tag")["tag"], TAG)
+        args = (SOURCE, BUILDER, "41", "--json")
+        self.assertEqual(self.summary("require", TAG, *args)["issues"], [])
+        for tag in ("v1.3.210", "v1.3.211", "v1.3.213"):
+            with self.subTest(tag=tag), patch.object(candidate, "github") as lookup:
+                self.assertEqual(self.summary("require", tag, *args, code=1)["issues"], ["not_next_patch"])
+                lookup.assert_not_called()
+        self.runs.clear()
+        self.assertEqual(self.summary("require", TAG, *args, code=1)["issues"], ["missing_receipt"])
+
+    def test_untrusted_manifest_and_receipt_errors_are_redacted(self):
+        with patch.object(candidate, "live_tag", side_effect=ValueError("private-marker")):
+            self.assertEqual(self.summary("next-tag", "--json", code=1)["issues"], ["unverified_candidate"])
+        with patch.object(candidate, "github", side_effect=KeyError("private-marker")):
+            result = self.summary("--json", "require", TAG, SOURCE, BUILDER, "41", code=1)
+            self.assertEqual(result["issues"], ["unverified_candidate"])
 
     def test_same_tag_remains_admissible_until_it_is_live(self):
         self.assertEqual(candidate.next_tag("1.3.211"), TAG, "increment only the live patch")
@@ -213,6 +245,12 @@ class AbandonedTagTests(unittest.TestCase):
 
 
 class LiveRootTests(unittest.TestCase):
+    def test_signed_older_root_cannot_allocate_a_downgrade(self):
+        old = (ROOT / "tests/fixtures/update-manifest-v1.3.210.json").read_bytes()
+        with (patch.object(candidate, "read_live_manifest", return_value=old),
+              self.assertRaisesRegex(ValueError, "below the reviewed minimum")):
+            candidate.live_tag()
+
     def test_tampered_manifest_cannot_allocate_a_version(self):
         manifest = json.loads((ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes())
         manifest["version"] = candidate.next_tag(manifest["version"])[1:]
