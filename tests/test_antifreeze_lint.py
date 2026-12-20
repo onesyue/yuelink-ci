@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -68,9 +69,20 @@ class AntifreezeLintTests(unittest.TestCase):
                     raise PermissionError(13, "permission denied", str(path))
                 return original(path)
 
-            with patch.object(lint.os, "scandir", side_effect=scandir):
-                with self.assertRaisesRegex(RuntimeError, "cannot scan test directory"):
-                    lint.scan(root)
+            with (
+                patch.object(lint.os, "scandir", side_effect=scandir),
+                self.assertRaisesRegex(RuntimeError, "cannot scan test directory"),
+            ):
+                lint.scan(root)
+
+    def test_truncated_git_listing_fails_before_comparison(self) -> None:
+        from unittest.mock import patch
+
+        partial = subprocess.CompletedProcess(["git"], 0, b"100644 private 0\ttest_bad.py", b"")
+        counts = {}
+        with patch.object(lint.subprocess, "run", return_value=partial):
+            self.assertEqual(lint.issues(ROOT, counts=counts), ["incomplete Git file listing"])
+        self.assertEqual(counts, {"invalid_input": 1})
 
     def test_existing_python_and_dart_population_is_preserved(self) -> None:
         # Derive the old discovery set; do not freeze a repository file count.
@@ -291,6 +303,57 @@ class AntifreezeCliTests(unittest.TestCase):
                 self.assertEqual(result.returncode, code)
                 self.assertEqual(result.stderr, "")
                 self.assertEqual(json.loads(result.stdout)["counts"], {category: 1})
+
+    def test_partial_source_scan_never_reports_clean_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory)
+            root = cwd / "private-root"
+            self.make_repository(root)
+            args = ("--root", str(root))
+            # All minimum counts are already met before this extra input.
+            extra = root / "tests/test_private.py"
+            extra.symlink_to("missing-private-target")
+            for raw in (None, b"secret\xff", b"secret\x00"):
+                with self.subTest(raw=raw):
+                    if raw is not None:
+                        extra.unlink()
+                        extra.write_bytes(raw)
+                    result = self.invoke(cwd, "--json", *args)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr, "")
+                    self.assertEqual(json.loads(result.stdout), {
+                        "check": "antifreeze", "exit_code": 1, "counts": {"invalid_input": 1},
+                    })
+                    self.assertEqual(self.invoke(cwd, *args).returncode, 1)
+            extra.unlink()
+            (root / "source_0.txt").unlink()
+            partial = self.invoke(cwd, "--summary-json", *args)
+            self.assertEqual(partial.returncode, 1)
+            self.assertEqual(json.loads(partial.stdout)["counts"], {"invalid_input": 1})
+
+    def test_json_usage_does_not_echo_arguments(self) -> None:
+        result = self.invoke(ROOT, "--summary-json", "--private-token")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(json.loads(result.stdout), {
+            "check": "antifreeze", "exit_code": 2, "counts": {"usage": 1},
+        })
+
+    def test_tracked_directory_link_is_allowed_but_device_baseline_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            cwd = Path(directory)
+            root = cwd / "fixture"
+            baseline = self.make_repository(root)
+            (root / "alias").symlink_to("tests", target_is_directory=True)
+            subprocess.run(["git", "-C", str(root), "add", "alias"], check=True, timeout=15)
+            args = ("--json", "--root", str(root))
+            clean = self.invoke(cwd, *args)
+            self.assertEqual(clean.returncode, 0, clean.stdout)
+            baseline.unlink()
+            baseline.symlink_to(os.devnull)
+            rejected = self.invoke(cwd, *args)
+            self.assertEqual(rejected.returncode, 1)
+            self.assertEqual(json.loads(rejected.stdout)["counts"], {"invalid_input": 1})
 
     def test_git_owned_projection_preserves_dirty_inputs_and_target_baseline(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

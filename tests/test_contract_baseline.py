@@ -65,18 +65,65 @@ class ContractBaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(BASELINE.VERIFIER.ManifestError, "signature is invalid"):
             BASELINE.select_baseline(path)
 
+    def test_verified_archive_still_requires_an_exact_baseline_key(self):
+        path = ROOT / "tests/fixtures/update-manifest-v1.json"
+        for archive in (None, {}, {"sourceCommit": None}, {"sourceCommit": "HEAD"}):
+            with (
+                self.subTest(archive=archive),
+                patch.object(BASELINE.VERIFIER, "verify_historical_archive", return_value=archive),
+                self.assertRaisesRegex(ValueError, "exact source SHA"),
+            ):
+                BASELINE.select_baseline(path)
+
+    def test_incomplete_git_output_cannot_validate_the_source(self):
+        for missing in (1, 4, 5):
+            outputs = [str(self.root), "b" * 40, self.baseline, "", "c" * 40, "d" * 40]
+            outputs[missing] = ""
+            with (
+                self.subTest(missing=missing),
+                patch.object(subprocess, "check_output", side_effect=outputs),
+                self.assertRaises(ValueError),
+            ):
+                BASELINE.validate_baseline(self.root, self.baseline)
+
+    def test_json_alias_and_usage_do_not_disclose_inputs(self):
+        args = [sys.executable, str(ROOT / "scripts/contract-baseline.py")]
+        plain = subprocess.run(args, capture_output=True, text=True, check=True, timeout=15)
+        self.assertEqual(plain.stdout, BASELINE.select_baseline(
+            ROOT / "tests/fixtures/update-manifest-v1.json"
+        ) + "\n")
+        for options, code, key in (
+            ([], 0, "manifest_verified"),
+            (["--manifest", str(self.root / "private.json")], 1, "manifest_rejected"),
+            (["--manifest", str(self.root)], 1, "manifest_rejected"),
+            (["--private-token"], 2, "usage"),
+        ):
+            with self.subTest(options=options):
+                result = subprocess.run(
+                    [*args, "--json", *options], capture_output=True, text=True, check=False, timeout=15
+                )
+                self.assertEqual(result.returncode, code)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout), {
+                    "check": "contract_baseline", "exit_code": code, "counts": {key: 1},
+                })
+
     def test_legal_candidate_succeeds_and_worker_receives_baseline(self):
         self.candidate()
         BASELINE.validate_baseline(self.root, self.baseline)
         # The same function used for every Flutter invocation launches a real
         # subprocess; no Flutter SDK, full suite, or additional worktree needed.
-        with patch.dict(os.environ, {"YUELINK_CONTRACT_BASELINE": self.baseline}):
-            with (self.root / "worker.log").open("w") as log:
-                result = RUNNER.run_flutter_worker([
-                    sys.executable, "-c",
+        with (
+            patch.dict(os.environ, {"YUELINK_CONTRACT_BASELINE": self.baseline}),
+            (self.root / "worker.log").open("w") as log,
+        ):
+            result = RUNNER.run_flutter_worker([
+                sys.executable, "-c",
+                (
                     "import os,subprocess; b=os.environ['YUELINK_CONTRACT_BASELINE']; "
-                    "subprocess.run(['git','cat-file','-e',b+'^{commit}'],check=True); print(b)",
-                ], self.root, log)
+                    "subprocess.run(['git','cat-file','-e',b+'^{commit}'],check=True); print(b)"
+                ),
+            ], self.root, log)
         self.assertEqual(result.returncode, 0)
         self.assertEqual((self.root / "worker.log").read_text().strip(), self.baseline)
 
