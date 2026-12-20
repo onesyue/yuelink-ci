@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
+import os
 import re
 import stat
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -85,6 +89,114 @@ class WindowsPackageTests(unittest.TestCase):
                     },
                     path,
                 )
+
+    def test_json_usage_and_runner_failures_are_redacted(self):
+        for variant, stage, expected in (
+            ("private-value", "usage", 2),
+            ("setup", "runner", 1),
+        ):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(variant=variant),
+                patch.dict(os.environ, {"RUNNER_ENVIRONMENT": "private-runner"}),
+                patch.object(packages, "fetch") as fetch,
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                self.assertEqual(packages.main([variant, "--json"]), expected)
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(
+                    json.loads(stdout.getvalue()),
+                    {
+                        "check": "fetch-windows-desktop",
+                        "stage": stage,
+                        "ok": False,
+                        "exit_code": expected,
+                    },
+                )
+                fetch.assert_not_called()
+
+    def test_offline_setup_validates_all_metadata_before_media(self):
+        portable = io.BytesIO()
+        with zipfile.ZipFile(portable, "w") as output:
+            for name in sorted(packages.REQUIRED):
+                output.writestr(name, b"payload")
+        data = {
+            "manifest": b"private-notes",
+            "portable": portable.getvalue(),
+            "setup": b"installer",
+        }
+        platforms = {
+            f"windows-amd64-{kind}": {
+                "url": kind,
+                "sha256": hashlib.sha256(data[kind]).hexdigest(),
+            }
+            for kind in ("portable", "setup")
+        }
+        valid = {"sourceCommit": "a" * 40, "platforms": platforms}
+        for manifest, extra, code in (
+            (None, ["--json"], 1),
+            ({"platforms": platforms}, ["--json"], 1),
+            ({**valid, "platforms": []}, ["--json"], 1),
+            (
+                {**valid, "platforms": {**platforms, "windows-amd64-setup": {}}},
+                ["--json"],
+                1,
+            ),
+            (valid, ["--json"], 0),
+            (valid, [], 0),
+        ):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                tempfile.TemporaryDirectory() as tmp,
+                self.subTest(code=code, extra=extra),
+            ):
+                work = Path(tmp)
+                floor = work / "floor"
+                floor.write_bytes(data["manifest"])
+                policy = {
+                    "MINIMUM_MANIFEST": floor,
+                    "verify": Mock(return_value=manifest),
+                }
+                with (
+                    patch.object(packages, "_runner_directory", return_value=work),
+                    patch.object(
+                        packages.runpy,
+                        "run_path",
+                        side_effect=[{"URL_UPDATE_MANIFEST": "manifest"}, policy],
+                    ),
+                    patch.object(
+                        packages,
+                        "fetch",
+                        side_effect=lambda url, path, cap: path.write_bytes(data[url]),
+                    ) as fetch,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    self.assertEqual(packages.main([*extra, "setup"]), code)
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(fetch.call_count, 1 if code else 3)
+                if extra:
+                    self.assertEqual(
+                        json.loads(stdout.getvalue()),
+                        {
+                            "check": "fetch-windows-desktop",
+                            "stage": "manifest" if code else "setup",
+                            "ok": code == 0,
+                            "exit_code": code,
+                        },
+                    )
+                else:
+                    lines = stdout.getvalue().splitlines()
+                    self.assertEqual(
+                        [line.split()[0] for line in lines],
+                        [
+                            "update.json",
+                            "portable.zip",
+                            "Validated",
+                            "setup.exe",
+                        ],
+                    )
 
     def test_manual_matrix_is_read_only_and_uses_separate_vms(self):
         workflow = yaml.load(

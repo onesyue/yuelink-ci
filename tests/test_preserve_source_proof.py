@@ -1,9 +1,12 @@
 """Durable provenance cannot silently fall back or overwrite release evidence."""
 
 import importlib.util
+import io
 import json
+import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -144,10 +147,14 @@ class DurableProofTests(unittest.TestCase):
 
     def test_duplicate_asset_and_unfinished_upload_rejected(self):
         for values in (
-            [{"id": 1, "name": mod.PROOF, "state": "new"}],
+            [None],
+            [{"id": 1}],
+            [{"id": 1, "name": mod.PROOF, "state": "uploaded", "size": True}],
+            [{"id": 1, "name": mod.PROOF, "state": "uploaded"}],
+            [{"id": 1, "name": mod.PROOF, "state": "new", "size": 4}],
             [
-                {"id": 1, "name": mod.PROOF, "state": "uploaded"},
-                {"id": 2, "name": mod.PROOF, "state": "uploaded"},
+                {"id": 1, "name": mod.PROOF, "state": "uploaded", "size": 4},
+                {"id": 2, "name": mod.PROOF, "state": "uploaded", "size": 4},
             ],
         ):
             with (
@@ -156,6 +163,87 @@ class DurableProofTests(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 mod.assets(9)
+
+    def test_cli_rejects_bad_responses_without_disclosing_or_publishing(self):
+        release = json.dumps({"tag_name": BINDING["tag"], "id": 9})
+        binding = json.dumps(BINDING)
+        for stage, responses in (
+            ("release", [b"private-response"]),
+            ("release", [b"[]"]),
+            ("release", [b"{}"]),
+            ("binding", [release, b"null"]),
+            ("binding", [release, b"{}"]),
+            ("proof", [release, binding, b'[{"id":1}]']),
+            ("proof", [release, binding, OSError("private-path")]),
+            (
+                "proof",
+                [release, binding, subprocess.TimeoutExpired("private-command", 1)],
+            ),
+        ):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(stage=stage),
+                patch.object(mod.subprocess, "check_output", side_effect=responses),
+                patch.object(mod.subprocess, "run") as run,
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                self.assertEqual(
+                    mod.main([*BINDING.values(), "--publish", "--json"]), 1
+                )
+                self.assertEqual(
+                    json.loads(stdout.getvalue()),
+                    {
+                        "check": "preserve-source-proof",
+                        "stage": stage,
+                        "ok": False,
+                        "exit_code": 1,
+                    },
+                )
+                self.assertEqual(stderr.getvalue(), "")
+                run.assert_not_called()
+
+    def test_cli_keeps_plain_origin_and_silences_json_publication(self):
+        origin = "actions-artifact"
+        for extra in ([], ["--json"]):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(extra=extra),
+                patch.object(
+                    mod,
+                    "read",
+                    return_value=json.dumps({"id": 9, "tag_name": BINDING["tag"]}),
+                ),
+                patch.object(
+                    mod.subprocess, "check_output", return_value=json.dumps(BINDING)
+                ),
+                patch.object(
+                    mod, "acquire", side_effect=[origin, "release-assets"]
+                ) as acquire,
+                patch.object(mod.subprocess, "run") as upload,
+                patch.object(Path, "read_bytes", return_value=b"data"),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                self.assertEqual(mod.main([*BINDING.values(), "--publish", *extra]), 0)
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(acquire.call_count, 2)
+                if extra:
+                    self.assertEqual(
+                        json.loads(stdout.getvalue()),
+                        {
+                            "check": "preserve-source-proof",
+                            "stage": origin,
+                            "ok": True,
+                            "exit_code": 0,
+                        },
+                    )
+                    for stream in ("stdout", "stderr"):
+                        self.assertEqual(
+                            upload.call_args.kwargs[stream], subprocess.DEVNULL
+                        )
+                else:
+                    self.assertEqual(stdout.getvalue(), origin + "\n")
 
     def test_workflow_preserves_before_promotion(self):
         text = (ROOT / ".github/workflows/publish.yml").read_text()

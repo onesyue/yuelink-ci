@@ -11,20 +11,23 @@ Set GITLEAKS_ROOT to scan a checkout other than the working directory.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import hmac
+import io
 import json
 import os
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-
-import runpy
+from typing import NoReturn
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -44,11 +47,17 @@ class GateError(Exception):
     """The scan could not be run."""
 
 
-def _die(message: str) -> None:
+class EventError(GateError):
+    """The requested commit range cannot be established."""
+
+
+def _die(message: str) -> NoReturn:
     raise GateError(message)
 
 
-def _run(argv: list[str], cwd: Path | None, timeout: int) -> subprocess.CompletedProcess[str]:
+def _run(
+    argv: list[str], cwd: Path | None, timeout: int
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         argv,
         cwd=cwd,
@@ -77,19 +86,22 @@ def _require_commit(root: Path, sha: str) -> None:
         timeout=_LIMITS["GH_COMMAND_TIMEOUT_SECONDS"],
     )
     if proc.returncode != 0:
-        _die("git range parent is not in this checkout")
+        raise EventError("git range parent is not in this checkout")
 
 
 def _event_payload() -> dict:
     raw = os.environ.get("GITHUB_EVENT_PATH", "")
     if not raw:
-        return {}
+        raise EventError("GITHUB_EVENT_PATH is missing")
     path = Path(raw)
     if not path.is_file():
-        _die("GITHUB_EVENT_PATH is not a file")
-    loaded = json.loads(path.read_text(encoding="utf-8"))
+        raise EventError("GITHUB_EVENT_PATH is not a file")
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        raise EventError("GITHUB_EVENT_PATH is not readable JSON") from None
     if not isinstance(loaded, dict):
-        _die("GITHUB_EVENT_PATH is not an object")
+        raise EventError("GITHUB_EVENT_PATH is not an object")
     return loaded
 
 
@@ -99,7 +111,7 @@ def _ranges(root: Path) -> list[str]:
         return []
     head = _git(root, "rev-parse", "HEAD")
     if not _SHA.fullmatch(head):
-        _die("HEAD is not a commit")
+        raise EventError("HEAD is not a commit")
     payload = _event_payload()
     if event == "pull_request":
         pull = payload.get("pull_request")
@@ -107,16 +119,16 @@ def _ranges(root: Path) -> list[str]:
         if isinstance(pull, dict):
             base_obj = pull.get("base")
             if isinstance(base_obj, dict):
-                base = str(base_obj.get("sha", ""))
-        if not _SHA.fullmatch(base):
-            _die("pull request base sha is missing")
+                base = base_obj.get("sha")
+        if not isinstance(base, str) or not _SHA.fullmatch(base):
+            raise EventError("pull request base sha is missing")
         _require_commit(root, base)
         return [f"{base}..{head}"]
-    before = str(payload.get("before", ""))
-    if before in {"", _LIMITS["GITLEAKS_ABSENT_PUSH_BEFORE"]}:
+    before = payload.get("before")
+    if before == _LIMITS["GITLEAKS_ABSENT_PUSH_BEFORE"]:
         return []
-    if not _SHA.fullmatch(before):
-        _die("push before sha is not 40 hex")
+    if not isinstance(before, str) or not _SHA.fullmatch(before):
+        raise EventError("push before sha is not 40 hex")
     _require_commit(root, before)
     return [f"{before}..{head}"]
 
@@ -247,41 +259,89 @@ def _command(root: Path, work: Path) -> list[str]:
     _die("pinned gitleaks archive verified but this host cannot run it")
 
 
-def _scan_once(prefix: list[str], root: Path, args: list[str]) -> int:
+def _scan_once(prefix: list[str], root: Path, args: list[str], *, quiet: bool) -> int:
     proc = subprocess.run(
         [*prefix, *args],
         cwd=root,
         check=False,
         timeout=_LIMITS["GITLEAKS_SCAN_TIMEOUT_SECONDS"],
+        stdout=subprocess.DEVNULL if quiet else None,
+        stderr=subprocess.DEVNULL if quiet else None,
     )
     return proc.returncode
 
 
-def scan(prefix: list[str], root: Path) -> int:
+def scan(prefix: list[str], root: Path, *, quiet: bool = False) -> int:
     if not (root / ".gitleaks.toml").is_file():
         _die("missing .gitleaks.toml")
-    code = _scan_once(prefix, root, ["dir", *_SCAN_PREFIX, "."])
+    code = _scan_once(prefix, root, ["dir", *_SCAN_PREFIX, "."], quiet=quiet)
     if code != 0:
         return code
     for spec in _ranges(root):
         if "--all" in spec.split():
             _die("refusing a full-history scan")
-        code = _scan_once(prefix, root, ["git", *_SCAN_PREFIX, "--log-opts", spec, "."])
+        code = _scan_once(
+            prefix, root, ["git", *_SCAN_PREFIX, "--log-opts", spec, "."], quiet=quiet
+        )
         if code != 0:
             return code
     return 0
 
 
-def main() -> int:
-    root = Path(os.environ.get("GITLEAKS_ROOT", ".")).resolve()
+def _summary(stage: str, code: int) -> int:
+    summary = {
+        "check": "gitleaks-scan",
+        "stage": stage,
+        "ok": code == 0,
+        "exit_code": code,
+    }
+    print(json.dumps(summary, sort_keys=True))
+    return code
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument(
+        "--json", action="store_true", help="emit only a diagnostic summary"
+    )
+    # Imported callers invoke main() without forwarding their own arguments.
+    argv = [] if argv is None else argv
+    if "--json" in argv:
+        try:
+            with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                args = parser.parse_args(argv)
+        except SystemExit as exc:
+            return _summary("usage", 0 if exc.code == 0 else 2)
+    else:
+        args = parser.parse_args(argv)
+    stage = "setup"
     try:
+        root = Path(os.environ.get("GITLEAKS_ROOT", ".")).resolve()
         with tempfile.TemporaryDirectory(prefix="gitleaks-pin-") as tmp:
             prefix = _command(root, Path(tmp))
-            return scan(prefix, root)
+            stage = "scan"
+            code = scan(prefix, root, quiet=args.json)
     except GateError as exc:
-        print(str(exc), file=sys.stderr)
+        if args.json:
+            return _summary("event" if isinstance(exc, EventError) else stage, 2)
+        print(exc, file=sys.stderr)
         return 2
+    except (
+        OSError,
+        ValueError,
+        RuntimeError,
+        tarfile.TarError,
+        EOFError,
+        subprocess.SubprocessError,
+    ):
+        if args.json:
+            return _summary(stage, 2)
+        print(f"gitleaks {stage} failed", file=sys.stderr)
+        return 2
+    if args.json:
+        return _summary(stage, code)
+    return code
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))
