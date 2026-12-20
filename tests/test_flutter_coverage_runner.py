@@ -15,9 +15,71 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("coverage_runner", ROOT / "scripts/flutter_coverage/runner.py")
+assert SPEC and SPEC.loader
 RUNNER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RUNNER)
 
+
+
+class CoverageDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.trace = Path(temp.name) / "test.info"
+
+    def diagnostic(self, *args, code):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/run-flutter-coverage.py"), "--json", *args],
+            cwd=self.trace.parent, capture_output=True, text=True, timeout=10, check=False,
+        )
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["ok"], code == 0)
+        self.assertFalse((self.trace.parent / "coverage").exists())
+        return data
+
+    def test_threshold_uses_unrounded_ratio_and_distinct_lines(self):
+        self.trace.write_text(
+            "SF:lib/a.dart\nDA:1,0\nDA:2,1\nDA:3,0\nend_of_record\n"
+            "SF:lib/a.dart\nDA:1,1\nend_of_record\n"
+        )
+        for minimum, code in (("66.67", 1), ("66.66", 0), ("100", 1), ("0", 0)):
+            with self.subTest(minimum=minimum):
+                data = self.diagnostic("--lcov", str(self.trace), "--min-line-percent", minimum, code=code)
+                self.assertEqual(data["line_percent"], 66.67)
+                check = data["thresholds"]["line_percent"]
+                self.assertEqual(check["passed"], code == 0)
+                self.assertEqual(check["minimum"], float(minimum))
+                self.assertAlmostEqual(check["actual"], 200 / 3)
+                self.assertEqual(data["thresholds"]["lines_found"]["actual"], 3)
+
+    def test_zero_denominator_never_satisfies_a_threshold(self):
+        self.trace.write_text("")
+        data = self.diagnostic("--lcov", str(self.trace), "--min-line-percent=0", code=1)
+        self.assertIsNone(data["line_percent"])
+        self.assertFalse(data["thresholds"]["line_percent"]["passed"])
+
+    def test_ambiguous_arguments_and_invalid_percentages_are_usage_errors(self):
+        for args in (["--json"], ["--lc"], ["--lcov"], ["--lcov=x", "--lcov=y"],
+                     ["--min-line-percent=0", "--min-line-percent=1"]):
+            with self.subTest(args=args):
+                self.diagnostic(*args, code=2)
+        for value in ("nan", "inf", "-1", "100.1", "1e2", "10%", "", "50.000000000000001", "100.000000000000001"):
+            with self.subTest(value=value):
+                self.diagnostic("--lcov", str(self.trace), "--min-line-percent=" + value, code=2)
+
+    def test_malformed_metadata_and_paths_cannot_hide_behind_valid_lines(self):
+        for entry in ("BRDA:1,0,0,1\nBRH:0", "BRF:1", "FNF:0\nFNH:1", "FNF:1\nFNF:1",
+                      "FN:invalid", "FNDA:3, ", "FNL:bad", "FNA:bad", "TN:other", "DA:2,1, "):
+            with self.subTest(entry=entry):
+                self.trace.write_text(f"SF:lib/a.dart\nDA:1,1\n{entry}\nend_of_record\n")
+                with self.assertRaisesRegex(ValueError, "LCOV"):
+                    RUNNER.coverage_rows(self.trace, self.trace.parent)
+        for source in ("lib/../bad", "lib/..\\bad", "lib/a\x00.dart", "lib/a.dart ", "lib/subdir/"):
+            with self.subTest(source=source):
+                self.trace.write_text(f"SF:{source}\nDA:1,1\nend_of_record\n")
+                self.diagnostic("--lcov", str(self.trace), code=1)
 
 
 class CoverageRunnerTests(unittest.TestCase):
@@ -165,7 +227,9 @@ reports=[Path(sys.argv[i+1]) for i,a in enumerate(sys.argv) if a=='--add-tracefi
 assert len(set(reports))==expected and all(p.is_file() for p in reports)
 assert all(p.read_text().startswith('SF:lib/a.dart\\n') for p in reports)
 if os.environ.get('MERGE_FAILURE'): sys.exit(9)
-Path(sys.argv[-1]).write_text('SF:lib/a.dart\\nDA:1,500\\nend_of_record\\n')
+if os.environ.get('MERGE_MISSING'): sys.exit(0)
+line = 2 if os.environ.get('COVERAGE_LOSS') or os.environ.get('MERGE_DRIFT') else 1
+Path(sys.argv[-1]).write_text(f'SF:lib/a.dart\\nDA:{line},500\\nend_of_record\\n')
 ''')
 
         self.tools = self.root / "tools"
@@ -234,7 +298,7 @@ m.main()
         path.write_text(f"#!{sys.executable}\n" + body)
         path.chmod(0o755)
 
-    def run_gate(self, **overrides):
+    def run_gate(self, *args, **overrides):
         env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
                    ALLOW_ORDINARY_CACHE="1",
                    FIXTURE_GROUPS=str(len(self.plan["groups"])),
@@ -242,8 +306,40 @@ m.main()
                    FIXTURE_RESOURCES=json.dumps({"effective_cpus": 4, "available_memory_bytes": 16 * RUNNER.GIB, "capacity_status": "VISIBLE_BOUNDS", "missing_interfaces": []}))
         env.pop("YUELINK_COVERAGE_MAX_WORKERS", None)
         env.update(overrides)
-        return subprocess.run([sys.executable, str(self.entry)],
+        return subprocess.run([sys.executable, str(self.entry), *args],
                               cwd=self.root, env=env, text=True, capture_output=True, timeout=40, check=False)
+
+    def test_json_reports_test_floor_on_failure(self):
+        result = self.run_gate("--json", LOW_COUNT="1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertFalse(data["ok"])
+        self.assertTrue(data["thresholds"]["inventory_files"]["passed"])
+        tests = data["thresholds"]["tests_observed"]
+        self.assertEqual(tests["minimum"], RUNNER.MINIMUM_TESTS)
+        self.assertLess(tests["actual"], tests["minimum"])
+        self.assertFalse(tests["passed"])
+
+    def test_merge_success_requires_matching_lcov(self):
+        for fault in ("MERGE_MISSING", "MERGE_DRIFT"):
+            with self.subTest(fault=fault):
+                shutil.rmtree(self.root / "coverage", ignore_errors=True)
+                result = self.run_gate("--json", COVERAGE_JOB_SHARD=f"0/{len(self.plan['groups'])}",
+                                       FIXTURE_GROUPS="1", **{fault: "1"})
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(json.loads(result.stdout)["ok"])
+                self.assertFalse((self.root / "coverage/lcov.info").exists())
+                receipt = json.loads((self.root / "coverage/source-gate/execution.json").read_text())
+                self.assertEqual(receipt["status"], "INCOMPLETE")
+
+    def test_shard_defers_corpus_thresholds(self):
+        result = self.run_gate("--json", COVERAGE_JOB_SHARD=f"0/{len(self.plan['groups'])}",
+                               FIXTURE_GROUPS="1", ALL_EMPTY_COVERAGE="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertTrue(data["thresholds"]["inventory_files"]["passed"])
+        self.assertIsNone(data["thresholds"]["tests_observed"]["passed"])
+        self.assertIsNone(data["thresholds"]["lines_found"]["passed"])
 
     def reviewed_filename_corpus(self):
         # Use every formal filename and group with source-bound fixture bytes.
