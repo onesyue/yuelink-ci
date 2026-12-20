@@ -5,9 +5,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
-import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,6 +18,7 @@ SCRIPT = ROOT / "scripts/apply-update-rollout.py"
 
 def load():
     spec = importlib.util.spec_from_file_location("apply_update_rollout", SCRIPT)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -67,7 +68,7 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
             APPLY.apply_rollout(
                 self.manifest(), salt="cohort", percent="101", force_platforms=None
             )
-        with self.assertRaises(Exception):
+        with self.assertRaisesRegex(ValueError, "forcePlatforms"):
             bad = self.manifest()
             APPLY.apply_rollout(
                 bad, salt="cohort", percent="10", force_platforms=["missing"]
@@ -76,18 +77,21 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
                 ROOT / "scripts/verify-update-manifest.py"
             )._validate_rollout_extension(bad)
 
-    def run_cli(self, overrides: dict[str, str]) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
+    def run_cli(
+        self, overrides: dict[str, str], *args: str, before: bytes | None = None,
+    ) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
         env = {key: value for key, value in os.environ.items() if key not in {
             "YUELINK_UPDATE_ROLLOUT_SALT", "YUELINK_UPDATE_ROLLOUT_PERCENT",
             "YUELINK_UPDATE_FORCE_PLATFORMS",
         }}
         env.update(overrides)
-        before = (ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes()
+        if before is None:
+            before = (ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "candidate.json"
             path.write_bytes(before)
             completed = subprocess.run(
-                [sys.executable, str(SCRIPT), "--manifest", str(path)],
+                [sys.executable, str(SCRIPT), "--manifest", str(path), *args],
                 env=env, capture_output=True, text=True, check=False,
             )
             return completed, before, path.read_bytes()
@@ -100,6 +104,58 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
         }):
             completed, before, after = self.run_cli({})
         self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual((completed.stdout, completed.stderr), ("", ""))
+        self.assertEqual(before, after)
+
+    def test_json_reports_actual_changes_and_percent_without_salt(self) -> None:
+        candidate = b'{ "version": "1.0.0", "platforms": {"ios": {}} }'
+        for percent in (None, "0", "100", "100"):
+            args = ["--salt", "private-cohort", "--percent", percent] if percent else []
+            run, before, after = self.run_cli({}, "--json", *args, before=candidate)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stderr, "")
+            self.assertNotIn("private-cohort", run.stdout)
+            self.assertEqual(json.loads(run.stdout), {
+                "ok": True, "issues": [], "version": "1.0.0",
+                "percent": int(percent or 100), "changed": before != after,
+            })
+            if percent is None:
+                self.assertEqual(before, after)
+            else:
+                self.assertEqual(json.loads(after)["rollout"]["percent"], int(percent))
+            candidate = after
+
+    def test_json_refuses_bad_candidate_or_rollout_without_writes(self) -> None:
+        for raw in (
+            b"{", b"[]", b"{}", b'{"version":false}', b'{"version":"1.2.3-beta"}',
+            b'{"version":"01.0.0"}', b'{"version":"1.2"}', b'{"version":"1.2.3","x":NaN}',
+            b'{"version":"1.2.3","version":"1.2.4"}', b'{"version":"1.2.3","x":"\\ud800"}',
+            b'{"version":"1.2.3","rollout":{"salt":"x"}}',
+        ):
+            with self.subTest(raw=raw):
+                run, before, after = self.run_cli(
+                    {}, "--json", "--salt", "cohort", "--percent", "20", before=raw,
+                )
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertEqual(run.stderr, "")
+                self.assertFalse(json.loads(run.stdout)["ok"])
+                self.assertTrue(json.loads(run.stdout)["issues"])
+                self.assertEqual(before, after)
+
+    def test_json_usage_error(self) -> None:
+        run = subprocess.run([sys.executable, str(SCRIPT), "--json"], capture_output=True, check=False)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stderr, b"")
+        self.assertEqual(json.loads(run.stdout)["issues"], ["invalid_arguments"])
+
+    def test_json_incomplete_verifier_leaves_candidate_unchanged(self) -> None:
+        run, before, after = self.run_cli(
+            {}, "--json", "--verifier", str(ROOT / "scripts/constants.py"),
+            "--salt", "cohort", "--percent", "1",
+        )
+        self.assertEqual(run.returncode, 1)
+        self.assertEqual(run.stderr, "")
+        self.assertEqual(json.loads(run.stdout)["issues"], ["verifier_unavailable"])
         self.assertEqual(before, after)
 
     def test_cli_applies_explicit_environment(self) -> None:
@@ -175,13 +231,15 @@ class ForcePolicyTest(unittest.TestCase):
             {"version": "1.3.176", "force": "hard", "forceReason": "重要修复"},
             {"version": "1.3.176", "force": "always", "forceReason": "security"},
             {"version": "v1.3.176", "force": "hard", "forceReason": "security"},
+            {"version": "1.03.176", "force": "hard", "forceReason": "security"},
+            {"version": "1.3.176", "force": [], "forceReason": "security"},
+            {"version": "1.3.176", "force": "hard", "forceReason": {}},
             {"version": "1.3.176", "force": "hard", "forceReason": "security", "x": 1},
         )
         with tempfile.TemporaryDirectory() as directory:
             for value in bad_values:
-                with self.subTest(value=value):
-                    with self.assertRaises(ValueError):
-                        APPLY.load_force_policy(self.write_policy(directory, value))
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    APPLY.load_force_policy(self.write_policy(directory, value))
 
     def test_existing_force_keys_are_not_overwritten(self) -> None:
         manifest = self.manifest("1.3.176")
@@ -191,6 +249,13 @@ class ForcePolicyTest(unittest.TestCase):
                 manifest,
                 {"version": "1.3.176", "force": "hard", "forceReason": "security"},
             )
+
+    def test_duplicate_policy_key_is_not_overridden(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "force.json"
+            path.write_text('{"version":"1.2.3","force":"soft","force":"hard","forceReason":"security"}')
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                APPLY.load_force_policy(path)
 
     def run_cli(self, version: str, policy) -> tuple[subprocess.CompletedProcess, bytes, bytes]:
         env = {key: value for key, value in os.environ.items() if not key.startswith(

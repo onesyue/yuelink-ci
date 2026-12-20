@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -59,9 +60,60 @@ class AdvanceReplayFloor(unittest.TestCase):
 
     def test_newest_archive_is_derived(self) -> None:
         for name in ("update-manifest-v1.3.9.json", "update-manifest-v1.3.24.json",
-                     "update-manifest-v1.3.211.json", "update-manifest-v1.json"):
+                     "update-manifest-v1.3.211.json", "update-manifest-v1.json",
+                     "update-manifest-v02.0.0.json", "update-manifest-v９.0.0.json",
+                     "update-manifest-v5.0.0.json\n"):
             (self.tmp / name).write_bytes(b"{}")
+        (self.tmp / "update-manifest-v7.0.0.json").mkdir()
         self.assertEqual(tool.newest_archive(self.tmp).name, "update-manifest-v1.3.211.json")
+
+    def diagnostic(self, *args: str, code: int = 0) -> dict:
+        run = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"), "--json", *args],
+            env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(run.returncode, code, run.stderr)
+        self.assertEqual(run.stderr, "")
+        self.assertNotIn(str(self.tmp), run.stdout)
+        result = json.loads(run.stdout)
+        self.assertIs(result["ok"], code == 0)
+        self.assertEqual(bool(result["issues"]), code != 0)
+        return result
+
+    def test_json_check_advance_and_noop_preserve_exact_roots(self) -> None:
+        floor = self.tmp / "update-manifest-v1.json"
+        floor.write_bytes(V210)
+        candidate = str(FIX / "update-manifest-v1.3.211.json")
+        preview = self.diagnostic(candidate, "--check")
+        self.assertTrue(preview["dry_run"])
+        self.assertEqual(list(self.tmp.iterdir()), [floor])
+        self.assertEqual(floor.read_bytes(), V210)
+        applied = self.diagnostic(candidate)
+        self.assertFalse(applied["dry_run"])
+        self.assertEqual(applied["writes"], preview["writes"])
+        self.assertEqual(len(applied["writes"]), 2)
+        self.assertEqual((self.tmp / "update-manifest-v1.3.210.json").read_bytes(), V210)
+        self.assertEqual(floor.read_bytes(), V211)
+        self.assertEqual(self.diagnostic(candidate)["writes"], [])
+
+    def test_json_refuses_invalid_inputs_without_writes(self) -> None:
+        self.diagnostic(code=2)
+        floor = self.tmp / "update-manifest-v1.json"
+        candidate = self.tmp / "candidate"
+        self.assertEqual(self.diagnostic(str(candidate), code=1)["issues"], ["manifest_unavailable"])
+        for old, new in (
+            (b"{", V211), (b"{}", V211), (V210, b"\xff"), (V210, b'{"version":"1.3"}'),
+            (V211, V210), (V211, V211 + b"\n"),
+        ):
+            with self.subTest(old_size=len(old), new_size=len(new)):
+                floor.write_bytes(old)
+                candidate.write_bytes(new)
+                result = self.diagnostic(str(candidate), code=2)
+                if old in (b"{", b"{}"):
+                    self.assertEqual(result["issues"], ["invalid_floor"])
+                self.assertEqual(floor.read_bytes(), old)
+                self.assertEqual(set(self.tmp.iterdir()), {candidate, floor})
 
     def test_repo_archive_is_older_than_floor(self) -> None:
         floor = tool.verifier.verify_historical_archive(CURRENT)

@@ -30,13 +30,22 @@ import importlib.util
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Final
-
 
 ROLLOUT_SALT_DEFAULT: Final = None
 ROLLOUT_PERCENT_DEFAULT: Final = None
 FORCE_PLATFORMS_DEFAULT: Final = ""
+DEFAULT_VERIFIER = Path(__file__).with_name("verify-update-manifest.py")
+
+
+class DiagnosticParser(argparse.ArgumentParser):
+    def error(self, message: str):
+        if "--json" in sys.argv[1:]:
+            print(json.dumps({"ok": False, "issues": ["invalid_arguments"]}, sort_keys=True))
+            self.exit(2)
+        super().error(message)
 
 
 def load_verifier(path: Path):
@@ -45,6 +54,8 @@ def load_verifier(path: Path):
         raise RuntimeError(f"cannot load verifier at {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if not callable(getattr(module, "_validate_rollout_extension", None)):
+        raise TypeError("verifier does not support rollout validation")
     return module
 
 
@@ -70,19 +81,21 @@ def parse_force_platforms(raw: str | None) -> list[str] | None:
 FORCE_POLICY_KEYS = {"version", "force", "forceReason"}
 
 
-def load_force_policy(path: Path | None) -> dict | None:
+def load_force_policy(path: Path | None, *, reader=None) -> dict | None:
     if path is None or not path.exists():
         return None
-    value = json.loads(path.read_bytes())
+    if reader is None:
+        reader = load_verifier(DEFAULT_VERIFIER)
+    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reader._reject_duplicate_keys)
     if not isinstance(value, dict) or set(value) != FORCE_POLICY_KEYS:
         raise ValueError("force policy must have exactly version, force, forceReason")
-    if not isinstance(value["version"], str) or re.fullmatch(
-        r"[0-9]+\.[0-9]+\.[0-9]+", value["version"]
-    ) is None:
-        raise ValueError("force policy version must be X.Y.Z")
-    if value["force"] not in {"soft", "hard"}:
+    try:
+        reader._stable_version(value["version"])
+    except ValueError:
+        raise ValueError("force policy version must be X.Y.Z") from None
+    if value["force"] not in ("soft", "hard"):
         raise ValueError("force policy force must be soft or hard")
-    if value["forceReason"] not in {"security", "incompatible"}:
+    if value["forceReason"] not in ("security", "incompatible"):
         raise ValueError("force policy forceReason must be security or incompatible")
     return value
 
@@ -123,12 +136,13 @@ def apply_rollout(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = DiagnosticParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="print a JSON diagnostic")
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument(
         "--verifier",
         type=Path,
-        default=Path(__file__).with_name("verify-update-manifest.py"),
+        default=DEFAULT_VERIFIER,
     )
     parser.add_argument(
         "--salt", default=os.environ.get("YUELINK_UPDATE_ROLLOUT_SALT", ROLLOUT_SALT_DEFAULT)
@@ -147,31 +161,57 @@ def main() -> int:
         default=Path(__file__).resolve().parents[1] / "policy/update-force.json",
     )
     args = parser.parse_args()
-    verifier = load_verifier(args.verifier)
-    manifest = json.loads(args.manifest.read_bytes())
-    if not isinstance(manifest, dict):
-        raise ValueError("manifest must be a JSON object")
-    changed = apply_rollout(
-        manifest,
-        salt=args.salt,
-        percent=args.percent,
-        force_platforms=parse_force_platforms(args.force_platforms),
-    )
-    changed = apply_force_policy(manifest, load_force_policy(args.force_policy)) or changed
-    # Shape only. The unsigned candidate does not yet carry promotionEvidence,
-    # so the full signed-manifest policy must not run here.
-    verifier._validate_rollout_extension(manifest)
-    if not changed:
-        return 0
-    encoded = json.dumps(
-        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True
-    )
-    args.manifest.write_text(encoded + "\n", encoding="utf-8")
+    issue = "verifier_unavailable"
+    try:
+        # A custom verifier only needs to implement the rollout extension check.
+        reader = load_verifier(DEFAULT_VERIFIER)
+        verifier = reader if args.verifier == DEFAULT_VERIFIER else load_verifier(args.verifier)
+        issue = "manifest_unavailable"
+        raw = args.manifest.read_bytes()
+        issue = "invalid_manifest"
+        manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=reader._reject_duplicate_keys)
+        if not isinstance(manifest, dict):
+            raise TypeError("manifest must be a JSON object")
+        issue = "invalid_version"
+        reader._stable_version(manifest.get("version"))
+        # Shape only. Unsigned candidates do not yet carry promotionEvidence.
+        # Reject malformed extensions before a supplied override can mask them.
+        issue = "invalid_rollout"
+        reader._validate_rollout_extension(manifest)
+        changed = apply_rollout(
+            manifest,
+            salt=args.salt,
+            percent=args.percent,
+            force_platforms=parse_force_platforms(args.force_platforms),
+        )
+        issue = "invalid_force_policy"
+        policy = load_force_policy(args.force_policy, reader=reader)
+        changed = apply_force_policy(manifest, policy) or changed
+        issue = "invalid_rollout"
+        verifier._validate_rollout_extension(manifest)
+        # Check encoding before opening the candidate for writing.
+        issue = "invalid_manifest"
+        encoded = json.dumps(
+            manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False
+        )
+        data = (encoded + "\n").encode("utf-8")
+        changed = changed and data != raw
+        if changed:
+            issue = "write_failed"
+            args.manifest.write_bytes(data)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, ImportError, SyntaxError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "issues": [issue]}, sort_keys=True))
+        else:
+            print(exc, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({
+            "ok": True, "issues": [], "changed": changed, "version": manifest["version"],
+            "percent": manifest.get("rollout", {}).get("percent", 100),
+        }, sort_keys=True))
     return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from exc
+    raise SystemExit(main())

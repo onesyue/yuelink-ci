@@ -8,8 +8,9 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import runpy
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -40,6 +41,31 @@ REQUIRED_CASES = (
     "secure host read timeout releases sync and ignores late completion",
     "obsolete secure read cannot install failure or resume sync",
 )
+
+
+class DiagnosticParser(argparse.ArgumentParser):
+    def error(self, message: str):
+        if "--json" in sys.argv[1:]:
+            print(json.dumps({"ok": False, "issues": ["invalid_arguments"]}, sort_keys=True))
+            self.exit(2)
+        super().error(message)
+
+
+def no_duplicates(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def reject_constant(value: str):
+    raise ValueError("invalid JSON number")
+
+
+def parse_json(raw: bytes):
+    return json.loads(
+        raw.decode("utf-8"), object_pairs_hook=no_duplicates, parse_constant=reject_constant
+    )
 
 
 def exact_sha(value: str) -> str:
@@ -75,13 +101,13 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
         ),
         0,
     )
-    for line in log.read_text(errors="replace").splitlines():
+    for line in log.read_bytes().splitlines():
         if not line.strip():
             continue
         try:
             try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
+                event = parse_json(line)
+            except (ValueError, RecursionError):
                 diagnostics["non_json_lines"] += 1
                 malformed = True
                 continue
@@ -109,9 +135,13 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                     raise ValueError("invalid auxiliary event")
                 diagnostics["started_process_events"] += 1
                 continue
+            if not isinstance(event, dict) or not isinstance(event.get("type"), str) or not event["type"]:
+                raise ValueError("invalid event")
             kind = event["type"]
             if kind == "suite":
                 suite = event["suite"]
+                if type(suite["id"]) is not int or suite["id"] in suites:
+                    raise ValueError("invalid suite")
                 path = Path(suite["path"])
                 relative = (
                     str(path.resolve().relative_to(source.resolve()))
@@ -129,13 +159,18 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 suites[suite["id"]] = relative if known else None
             elif kind == "testStart":
                 test = event["test"]
+                if (
+                    type(test["id"]) is not int or type(test["suiteID"]) is not int
+                    or not isinstance(test["name"], str)
+                ):
+                    raise ValueError("invalid test")
                 if test["id"] in tests:
                     diagnostics["duplicate_starts"] += 1
                     raise ValueError("duplicate test")
                 tests[test["id"]] = test
             elif kind == "testDone":
                 ident = event["testID"]
-                if ident not in tests:
+                if type(ident) is not int or ident not in tests:
                     diagnostics["completion_without_start"] += 1
                     raise ValueError("unknown completion")
                 test = tests[ident]
@@ -223,7 +258,10 @@ def verify(args: argparse.Namespace) -> int:
         exact_sha(args.expected_builder),
     )
     source, builder = args.checkout.resolve(), Path(__file__).resolve().parents[1]
-    temp = Path(os.environ["RUNNER_TEMP"]).resolve()
+    runner_temp = os.environ.get("RUNNER_TEMP")
+    if not runner_temp or not runner_temp.strip():
+        raise ValueError("runner temp")
+    temp = Path(runner_temp).resolve()
     output = args.receipt.resolve()
     if not output.is_relative_to(temp) or output.exists():
         raise ValueError("receipt location")
@@ -265,11 +303,10 @@ def verify(args: argparse.Namespace) -> int:
             receipt["exit_code"] = capture(
                 ["flutter", "--version", "--machine"], source, raw / "sdk", env=env
             )
-            if (
-                receipt["exit_code"] != 0
-                or json.loads((raw / "sdk").read_text()).get("frameworkVersion")
-                != "3.47.8"
-            ):
+            if receipt["exit_code"] != 0:
+                raise ValueError("sdk")
+            sdk = parse_json((raw / "sdk").read_bytes())
+            if not isinstance(sdk, dict) or sdk.get("frameworkVersion") != "3.47.8":
                 raise ValueError("sdk")
             receipt["stage"] = "dependencies"
             receipt["exit_code"] = capture(
@@ -309,22 +346,35 @@ def verify(args: argparse.Namespace) -> int:
         receipt["outcome"] = "timeout"
     except KeyboardInterrupt:
         receipt["outcome"] = "cancelled"
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         receipt["outcome"] = "verification_failed"
     finally:
         output.write_text(json.dumps(receipt, indent=2) + "\n")
+    if getattr(args, "json", False):
+        # Only fixed labels and aggregate counters may leave the receipt.
+        print(json.dumps({
+            "ok": result == 0,
+            "issues": [] if result == 0 else [receipt.get("outcome", "tests_failed")],
+            "stage": receipt["stage"],
+            "counts": receipt.get("counts", {}),
+            "protocol_diagnostics": receipt.get("protocol_diagnostics", {}),
+        }, sort_keys=True))
     return result
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = DiagnosticParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="print a redacted JSON diagnostic")
     parser.add_argument("--checkout", type=Path, required=True)
     parser.add_argument("--expected-source", required=True)
     parser.add_argument("--expected-builder", required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    args = parser.parse_args()
     try:
-        return verify(parser.parse_args())
-    except (OSError, ValueError):
+        return verify(args)
+    except (OSError, ValueError, RuntimeError):
+        if args.json:
+            print(json.dumps({"ok": False, "issues": ["invalid_setup_or_receipt"]}, sort_keys=True))
         return 1  # Never emit exception text, paths, configuration or environment.
 
 

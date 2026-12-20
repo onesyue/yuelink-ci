@@ -32,7 +32,7 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
         }
         self.candidate.write_text(json.dumps(self.candidate_value), encoding="utf-8")
 
-    def run_attach(self) -> subprocess.CompletedProcess[str]:
+    def run_attach(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
                 sys.executable,
@@ -45,6 +45,7 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
                 str(self.previous),
                 "--output",
                 str(self.output),
+                *args,
             ],
             cwd=self.output.parent,
             check=False,
@@ -64,6 +65,7 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
         original = [path.read_bytes() for path in inputs]
         completed = self.run_attach()
         self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual((completed.stdout, completed.stderr), ("", ""))
         self.assertEqual(
             json.loads(self.output.read_bytes()),
             {
@@ -76,6 +78,85 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
         )
         for path, before in zip(inputs, original, strict=True):
             self.assertTrue(path.read_bytes() == before, f"{path.name} changed")
+
+    def diagnostic(self, code: int, *args: str) -> dict:
+        run = self.run_attach("--json", *args)
+        self.assertEqual(run.returncode, code, run.stderr)
+        self.assertEqual(run.stderr, "")
+        self.assertNotIn(str(self.output.parent), run.stdout)
+        result = json.loads(run.stdout)
+        self.assertIs(result["ok"], code == 0)
+        self.assertEqual(bool(result["issues"]), code != 0)
+        return result
+
+    def test_json_reports_attachment_and_never_overwrites(self) -> None:
+        result = self.diagnostic(0)
+        raw = self.output.read_bytes()
+        attached = json.loads(raw)
+        self.assertEqual(result["version"], self.candidate_value["version"])
+        self.assertEqual(result["policy_revision"], attached["compatibility"]["policyRevision"])
+        self.assertEqual(result["release_count"], len(attached["compatibility"]["releases"]))
+        self.assertEqual(self.diagnostic(1)["issues"], ["output_unavailable"])
+        self.assertEqual(self.output.read_bytes(), raw)
+
+    def test_json_rejects_invalid_or_older_candidates(self) -> None:
+        for candidate in (
+            {}, {"version": "1.2.3"}, {"publishedAt": self.candidate_value["publishedAt"]},
+            {**self.candidate_value, "version": "099.0.0"},
+            {**self.candidate_value, "version": "0.0.1"},
+            {**self.candidate_value, "version": None},
+            {**self.candidate_value, "publishedAt": "bad"},
+            {**self.candidate_value, "notes": "\ud800"},
+        ):
+            with self.subTest(candidate=candidate):
+                self.candidate.write_text(json.dumps(candidate))
+                self.diagnostic(1)
+                self.assertFalse(self.output.exists())
+
+    def test_json_corruption_and_missing_files_do_not_create_output(self) -> None:
+        for path in (self.candidate, self.source, self.previous):
+            with self.subTest(name=path.name):
+                original = path.read_bytes()
+                path.write_bytes(b"{")
+                self.diagnostic(1)
+                path.unlink()
+                self.diagnostic(1)
+                self.assertFalse(self.output.exists())
+                path.write_bytes(original)
+
+    def test_json_usage_error(self) -> None:
+        run = subprocess.run([sys.executable, str(ATTACH), "--json"], capture_output=True, check=False)
+        self.assertEqual(run.returncode, 2)
+        self.assertEqual(run.stderr, b"")
+        self.assertEqual(json.loads(run.stdout)["issues"], ["invalid_arguments"])
+
+    def test_json_incomplete_verifier_rejected_without_traceback(self) -> None:
+        broken = self.output.parent / "broken.py"
+        broken.write_text(
+            "MINIMUM_MANIFEST = None\n"
+            "def _verify_signed_manifest(raw): return {}\n"
+            "def _enforce_minimum(current, floor): pass\n"
+        )
+        for verifier in (ROOT / "scripts/constants.py", broken):
+            result = self.diagnostic(1, "--verifier", str(verifier))
+            self.assertEqual(result["issues"], ["verifier_unavailable"])
+            self.assertFalse(self.output.exists())
+
+    def test_legacy_verifier_does_not_replace_local_transition_check(self) -> None:
+        legacy = self.output.parent / "legacy.py"
+        legacy.write_text(
+            "import json\nfrom pathlib import Path\n"
+            "MINIMUM_MANIFEST = Path(__file__).with_name('previous.json')\n"
+            "_verify_signed_manifest = json.loads\n"
+            "def _enforce_minimum(current, floor):\n"
+            "    if current['publishedAt'] < floor['publishedAt']:\n"
+            "        raise ValueError('publication decreased')\n"
+        )
+        self.source.write_bytes(self.source.read_bytes() + b"\n")
+        run = self.run_attach("--verifier", str(legacy))
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("same policyRevision changed", run.stderr)
+        self.assertFalse(self.output.exists())
 
     def test_rejects_signed_or_already_attached_candidate(self) -> None:
         for existing_field in ({"sig": "test-signature"}, {"compatibility": {}}):

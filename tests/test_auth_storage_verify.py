@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from unittest.mock import patch
 
@@ -39,7 +42,7 @@ def events() -> list[dict]:
 
 
 class AuthStorageTests(unittest.TestCase):
-    def summary(self, data: list[dict], code: int = 0) -> dict:
+    def summary(self, data: Sequence[object], code: int = 0) -> dict:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             log = root / "machine"
@@ -111,7 +114,8 @@ class AuthStorageTests(unittest.TestCase):
         self.assertEqual(self.summary(skipped_required)["status"], "failed")
 
     def run_fixture(
-        self, failing_stage: str | None = None, interrupt: Exception | None = None
+        self, failing_stage: str | None = None, interrupt: Exception | None = None,
+        *, diagnostic: bool = False, sdk_data: bytes | None = None,
     ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -136,7 +140,10 @@ class AuthStorageTests(unittest.TestCase):
                 if destination.name == "identity":
                     destination.write_text(("a" if cwd == source else "b") * 40)
                 elif destination.name == "sdk":
-                    destination.write_text(json.dumps({"frameworkVersion": "3.47.8"}))
+                    if sdk_data is not None:
+                        destination.write_bytes(sdk_data)
+                    else:
+                        destination.write_text(json.dumps({"frameworkVersion": "3.47.8"}))
                 elif destination.name == "machine":
                     destination.write_text(
                         "".join(json.dumps(e) + "\n" for e in events())
@@ -148,12 +155,90 @@ class AuthStorageTests(unittest.TestCase):
             with (
                 patch.dict(os.environ, RUNNER_TEMP=str(root)),
                 patch.object(verify, "capture", side_effect=capture),
+                patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                patch("sys.stderr", new_callable=io.StringIO) as stderr,
             ):
-                code = verify.verify(args)
+                if diagnostic:
+                    with patch.object(sys, "argv", [
+                        "verify", "--json", "--checkout", str(source),
+                        "--expected-source", args.expected_source,
+                        "--expected-builder", args.expected_builder, "--receipt", str(args.receipt),
+                    ]):
+                        code = verify.main()
+                else:
+                    code = verify.verify(args)
             receipt = json.loads(args.receipt.read_text())
+            self.assertEqual(stderr.getvalue(), "")
+            if diagnostic:
+                summary = json.loads(stdout.getvalue())
+                self.assertIs(summary["ok"], code == 0)
+                self.assertEqual(bool(summary["issues"]), code != 0)
+                self.assertEqual(summary["stage"], receipt["stage"])
+                self.assertEqual(summary["counts"], receipt.get("counts", {}))
+                for forbidden in (SECRET, str(source), args.expected_source, args.expected_builder, *verify.TEST_PATHS):
+                    self.assertNotIn(forbidden, stdout.getvalue())
+            else:
+                self.assertEqual(stdout.getvalue(), "")
             self.assertNotIn(SECRET, args.receipt.read_text())
             self.assertEqual(list(root.glob("auth-raw-*")), [])
             return code, receipt, commands
+
+    def test_json_runner_reports_safe_counts_and_stage(self):
+        code, receipt, _ = self.run_fixture(diagnostic=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["counts"]["passed"], 2)
+        code, receipt, _ = self.run_fixture("machine", diagnostic=True)
+        self.assertEqual(code, 1)
+        self.assertEqual(receipt["protocol_diagnostics"]["non_json_lines"], 1)
+
+    def test_invalid_sdk_receipt_stops_before_dependencies(self):
+        for raw in (
+            b"{", b"{}", b"null", b"[]", b"\xff",
+            b'{"frameworkVersion":null,"frameworkVersion":"3.47.8"}',
+        ):
+            with self.subTest(raw=raw):
+                code, receipt, commands = self.run_fixture(diagnostic=True, sdk_data=raw)
+                self.assertEqual(code, 1)
+                self.assertEqual(receipt["stage"], "sdk")
+                self.assertEqual(receipt["outcome"], "verification_failed")
+                self.assertEqual(commands[-1], ["flutter", "--version", "--machine"])
+
+    def test_missing_runner_temp_and_invalid_arguments_never_echo_inputs(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict(os.environ, clear=True),
+        ):
+            output = Path(directory) / "receipt"
+            args = [
+                "--checkout", SECRET, "--receipt", str(output),
+                "--expected-source", "a" * 40, "--expected-builder", "b" * 40,
+            ]
+            for flags, code in ((args, 1), (["--json", *args], 1), (["--json", SECRET], 2)):
+                run = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/auth-storage-verify.py"), *flags],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(run.returncode, code, run.stderr)
+                self.assertEqual(run.stderr, "")
+                self.assertFalse(output.exists())
+                if "--json" in flags:
+                    self.assertFalse(json.loads(run.stdout)["ok"])
+                    self.assertNotIn(SECRET, run.stdout)
+                else:
+                    self.assertEqual(run.stdout, "")
+
+    def test_missing_or_mistyped_protocol_fields_fail_even_after_valid_tests(self):
+        for extra in (
+            {"type": None}, {"type": "suite", "suite": {"id": False, "path": SECRET}},
+            {"type": "testStart", "test": {"id": 5, "suiteID": 0}},
+            {"type": "testStart", "test": {"id": True, "name": SECRET}},
+        ):
+            data = events()
+            data.insert(-1, extra)
+            actual = self.summary(data)
+            self.assertEqual(actual["status"], "failed")
+            self.assertGreater(actual["protocol_diagnostics"]["invalid_events"], 0)
+            self.assertNotIn(SECRET, json.dumps(actual))
 
     def test_runner_uses_full_modules_locked_dependencies_and_machine(self):
         code, receipt, commands = self.run_fixture()
@@ -196,9 +281,10 @@ class AuthStorageTests(unittest.TestCase):
         match = re.search(
             r"(?m)^  linux_auth_storage:\n(.*?)(?=^  [A-Za-z0-9_]+:\n|\Z)",
             text,
-            re.S,
+            re.DOTALL,
         )
-        self.assertIsNotNone(match)
+        if match is None:
+            self.fail("linux_auth_storage job missing")
         job = match.group(0)
         self.assertIn("inputs.run_pr_checks", job)
         self.assertIn("ubuntu-24.04", job)
@@ -218,7 +304,7 @@ class AuthStorageTests(unittest.TestCase):
 
     def test_pinned_flutter_started_process_array_never_exports_uri(self):
         for uri in (None, SECRET):
-            data = events()
+            data = list[object](events())
             data.insert(
                 1, [{"event": "test.startedProcess", "params": {"vmServiceUri": uri}}]
             )
@@ -248,7 +334,7 @@ class AuthStorageTests(unittest.TestCase):
                 }
             ],
         ):
-            data = events()
+            data = list[object](events())
             data.insert(1, bad)
             actual = self.summary(data)
             self.assertEqual(actual["status"], "failed")
