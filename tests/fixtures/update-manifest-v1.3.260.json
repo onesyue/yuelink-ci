@@ -1,0 +1,93 @@
+{
+  "channel": "stable",
+  "compatibility": {
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "enforcement": "observe",
+    "policyRevision": 1,
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4",
+    "releases": [
+      {
+        "certifications": [],
+        "evidence": {
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz"
+        },
+        "maintainedLatest": null,
+        "product": "sing-box",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "version": "1.13.21"
+      },
+      {
+        "certifications": [],
+        "evidence": {
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz"
+        },
+        "maintainedLatest": null,
+        "product": "sing-box",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "version": "1.14.3"
+      }
+    ],
+    "schemaVersion": 1,
+    "transitionDays": 90,
+    "unknownClient": "unverified"
+  },
+  "expiresAt": "2027-01-25T07:01:20Z",
+  "keyId": "update-manifest-2026-01",
+  "notes": "切节点更快、搜索更顺、通知与主题体验全面升级。\n\n- **切线与重载更快**：并行化内核重载配置读取与落盘，切节点后异步持久化选路且不再阻塞旧连接清理，消除冗余探活往返与快照反射开销。\n- **节点搜索与无障碍升级**：节点搜索仅刷新命中变化的卡片，大幅提升长列表输入流畅度，并补齐完整读屏语义播报。\n- **全局语义主题与桌面通知增强**：共享基础组件全量升级高对比度等四套原生语义色，桌面端顶部胶囊通知支持鼠标悬停暂停自动消失与无障碍阅读延时保底。\n",
+  "notesEn": "Faster proxy switching, smoother node search, and native semantic theme polish.\n\n- **Faster switching and kernel reload**: Parallelized reload configuration I/O, made proxy selection persistence non-blocking after immediate switch confirmation, and removed redundant probe round-trips and snapshot reflection overhead.\n- **Smoother node search and screen-reader semantics**: Scoped node card rebuilds strictly to match-range changes during search typing and enriched VoiceOver/TalkBack node announcements.\n- **Full semantic themes and hover-to-pause notifications**: Migrated shared UI primitives to native semantic colors across all four themes (including High Contrast) and added desktop mouse-hover pause plus accessible hold duration to top capsule alerts.\n",
+  "platforms": {
+    "android-arm64-v8a": {
+      "sha256": "7cdbe0a70a2ee687b14b935cfe8c1de98dd60b266f3ab347f8d9c703516e03ac",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-android-arm64-v8a.apk"
+    },
+    "android-armeabi-v7a": {
+      "sha256": "b6747ba6a0986b02391d0fe1e7f07ada156daa4d58280d49836c742ccc695c4e",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-android-armeabi-v7a.apk"
+    },
+    "android-universal": {
+      "sha256": "6495340e7d6a94565e9f967235f16857e22a8ff3373be995567b0f18208ab10b",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-android-universal.apk"
+    },
+    "android-x86_64": {
+      "sha256": "d27096ca5ec396462da30170222409e77114fc293d7b927cbd8481f1a863a90d",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-android-x86_64.apk"
+    },
+    "ios": {
+      "sha256": "601cfdaa7e3938ca354c2d898c7785d7de921107b33b704d2d9fddf858b60a22",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-ios.ipa"
+    },
+    "linux-amd64-appimage": {
+      "sha256": "ac93aecd07540cbcf58e1ad0fab2168f777ca8ed6b5d03b2616ae15920c1a2c7",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-linux-amd64.AppImage"
+    },
+    "macos-universal": {
+      "minimumSystemVersion": "13.0",
+      "sha256": "7b3d359af40a9afa26220a31531a58c3d82c3a032d53022604a815c645852f8c",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-macos-universal.dmg"
+    },
+    "windows-amd64-portable": {
+      "sha256": "11ab73b4fb339d41c7382ef407a6e4d3a35b714e43a4708db0efd183b62e1004",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-windows-amd64-portable.zip"
+    },
+    "windows-amd64-setup": {
+      "sha256": "9e7feee35f0b5218c63139d0d3b1ce78166853d8e3c6904056015e198622ec39",
+      "url": "https://yuetong.app/v1.3.260/YueLink-1.3.260-windows-amd64-setup.exe"
+    }
+  },
+  "publishedAt": "2026-12-21T07:01:20Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "schemaVersion": 1,
+  "sha256SumsSha256": "6d4dc8c3172c7e88d76e154fb1313cef3f4ea1acab6f330ed65b2f37846f7801",
+  "sourceCommit": "60553d2b7bb53551ed36459fd27801df43193398",
+  "version": "1.3.260",
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "fe885850b08ff63aab8ea4d2ea2115a9b2d320caee3ca4fe7d7fed0aa7026213",
+    "sha256SumsSha256": "6d4dc8c3172c7e88d76e154fb1313cef3f4ea1acab6f330ed65b2f37846f7801",
+    "payloadBundleSha256": "19ecdb1054c57cb8a3f04c0c59fe764353ef2eb6e4034ab20f0bafa57a3b9b50",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:kumuGa+RxKAG4No06237a0ihVRPhOerRQpbAdUFJMCkzY4ichP/hT5Jur+7QxwyvItuPKyUTroNX8taccxoOCw=="
+}
