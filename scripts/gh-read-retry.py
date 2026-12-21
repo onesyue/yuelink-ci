@@ -2,16 +2,17 @@
 """Bound a few release reads; never replay a release write or a rejected proof."""
 from __future__ import annotations
 
+import json
 import os
-import runpy
 import re
+import runpy
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from email.utils import parsedate_to_datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -22,9 +23,11 @@ OUTPUT_LIMIT = _LIMITS["GH_READ_OUTPUT_LIMIT"]
 OUTPUT_LIMIT_EXIT_CODE = _LIMITS["OUTPUT_LIMIT_EXIT_CODE"]
 TIMEOUT_EXIT_CODE = _LIMITS["TIMEOUT_EXIT_CODE"]
 REPOSITORY = "onesyue/yuelink-ci"
+TRANSIENT_SERVER_ERRORS = {500, 502, 503, 504}
 REJECTION = re.compile(
-    r"HTTP\s*[45][0-9]{2}|x509|certificate|invalid|expired|signature|verification failed|"
-    r"mismatch|not available|unauthorized|forbidden", re.IGNORECASE,
+    r"HTTP(?:/[0-9.]+)?\s*[45][0-9]{2}|x509|certificate|invalid|expired|signature|"
+    r"verification failed|mismatch|not available|unauthorized|forbidden|authentication|"
+    r"bad credentials|access denied|permission denied|malformed", re.IGNORECASE,
 )
 
 
@@ -103,7 +106,7 @@ def api_response(output: bytes) -> tuple[int | None, bytes, bytes]:
     """Separate gh api --include metadata without decoding the response body."""
     if not output.startswith(b"HTTP/"):
         return None, b"", output
-    status = re.match(rb"HTTP/[0-9.]+ ([0-9]{3})(?: [^\r\n]*)?\r?\n", output)
+    status = re.match(rb"HTTP/[0-9](?:\.[0-9])? ([0-9]{3})(?: [^\r\n]*)?\r?\n", output)
     end = re.search(rb"\r?\n\r?\n", output)
     if not status or not end:
         raise ValueError("GitHub 响应头不完整")
@@ -112,7 +115,7 @@ def api_response(output: bytes) -> tuple[int | None, bytes, bytes]:
 
 def retry_after(status: int | None, headers: bytes, stderr: bytes) -> float | None:
     """Only an explicit server wait on a transient API response permits replay."""
-    if status not in (429, 500, 502, 503, 504):
+    if status != 429 and status not in TRANSIENT_SERVER_ERRORS:
         return None
     # A second diagnostic or conflicting rejection must never become retryable.
     message = stderr.decode(errors="replace").strip()
@@ -120,18 +123,30 @@ def retry_after(status: int | None, headers: bytes, stderr: bytes) -> float | No
         diagnostic = re.fullmatch(rf"gh: ([^\r\n]*) \(HTTP {status}\)", message)
         if not diagnostic or REJECTION.search(diagnostic[1]):
             return None
-    values = [line.partition(b":")[2].strip() for line in headers.splitlines()
-              if line.lower().startswith(b"retry-after:")]
-    if len(values) != 1:
+    value = None
+    for line in headers.split(b"\n"):
+        name, separator, field = line.removesuffix(b"\r").partition(b":")
+        # Do not overlook a folded or malformed second Retry-After field.
+        if (not separator or b"\r" in field
+                or not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name)):
+            return None
+        if name.lower() == b"retry-after":
+            if value is not None:
+                return None
+            value = field.strip(b" \t")
+    if not value:
         return None
-    value = values[0]
     if value.isdigit():
         # Avoid converting an unbounded integer. The deadline rejects this wait.
         digits = value.lstrip(b"0") or b"0"
         return TOTAL_SECONDS if len(digits) > len(str(TOTAL_SECONDS)) else int(digits)
+    # The email date parser also accepts trailing junk and non-HTTP time zones.
+    if len(value) != 29:  # IMF-fixdate
+        return None
     try:
-        date = parsedate_to_datetime(value.decode("ascii"))
-        if date.tzinfo is not None:
+        stamp = value.decode("ascii")
+        date = parsedate_to_datetime(stamp)
+        if format_datetime(date, usegmt=True) == stamp:
             return max(0, date.timestamp() - time.time())
     except (ValueError, OverflowError, OSError):
         pass
@@ -143,9 +158,14 @@ def release_transport_class(stderr: bytes, *, download: bool) -> str | None:
     if download:
         message = re.sub(r"^(?:error fetching artifacts|error downloading "
                          r"yuelink-source-attestation-[0-9a-f]{40}): ", "", message)
-        status = re.fullmatch(r"(HTTP 5[0-9]{2})(?:[: ][^\r\n]*)?", message)
+        status = re.fullmatch(r"HTTP (5[0-9]{2})([: ][^\r\n]*)?", message)
         if status:
-            return status[1]
+            if int(status[1]) in TRANSIENT_SERVER_ERRORS and not REJECTION.search(status[2] or ""):
+                return f"HTTP {status[1]}"
+            return None
+    if REJECTION.search(message):
+        return None
+    if download:
         message = re.sub(r'^Get "https://[^"\r\n]+": |^error writing zip archive: ', "", message)
     else:
         message = re.sub(r"^fatal: unable to access '[^'\r\n]+': ", "", message)
@@ -229,7 +249,7 @@ def execute(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
         return process.returncode, stdout, stderr
 
 
-def run(argv: list[str]) -> int:
+def run(argv: list[str], *, summary: dict | None = None) -> int:
     target = validate(argv)
     original = target.lstat() if target is not None else None
     release_transport = argv[0] == "git" or (
@@ -251,35 +271,47 @@ def run(argv: list[str]) -> int:
                 command.append("--include")
             if target is not None:
                 command[-1] = temporary
+            if summary is not None:
+                summary["attempts"] = attempt
             code, stdout, stderr = execute(command, min(ATTEMPT_SECONDS, remaining))
             status, headers = None, b""
             if api and code in (0, 1):
-                status, headers, stdout = api_response(stdout)
+                try:
+                    status, headers, stdout = api_response(stdout)
+                except ValueError:
+                    if summary is None:
+                        print("GitHub 响应头不完整", file=sys.stderr)
+                    return 1
                 if code == 0 and status is not None and not 200 <= status < 300:
                     return 1
-            if release_transport and target is not None:
-                # Blob download diagnostics can include a signed URL.
-                stderr = re.sub(rb'(https://[^\s?"\x27]+)\?[^\s"\x27)]*', rb'\1?[redacted]', stderr)
-            if not release_transport or code == 0:
+            if target is not None or api:
+                # Both artifact downloads and release asset redirects can expose signed URLs.
+                stderr = re.sub(rb'(https://[^\s?"]+)\?[^\s"]*', rb'\1?[redacted]', stderr)
+            if summary is None and (not release_transport or code == 0):
                 sys.stderr.buffer.write(stderr)
                 sys.stderr.buffer.flush()
             if code == 0:
+                if time.monotonic() >= deadline:
+                    return TIMEOUT_EXIT_CODE
                 if target is not None and original is not None:
                     current = target.lstat()
                     if ((current.st_dev, current.st_ino) != (original.st_dev, original.st_ino)
                             or not stat.S_ISDIR(current.st_mode) or any(target.iterdir())):
                         raise ValueError("proof destination changed during download")
                     os.replace(temporary, target)
-                sys.stdout.buffer.write(stdout)
+                if summary is None:
+                    sys.stdout.buffer.write(stdout)
                 return 0
         # Deadline termination and arbitrary nonzero status are not evidence
         # of a retryable transport error. Keep them immediately red.
+        # Fixed schedules (1/2 or 5/10/20 seconds), with no random jitter.
         pause = interval * 2 ** (attempt - 1)
         if release_transport:
             fault = release_transport_class(stderr, download=target is not None)
-            if (code < 0 or code in (TIMEOUT_EXIT_CODE, OUTPUT_LIMIT_EXIT_CODE)
-                    or fault is None or attempt == attempts):
-                sys.stderr.buffer.write(stderr)
+            expected_code = 1 if target is not None else 128
+            if code != expected_code or fault is None or attempt == attempts:
+                if summary is None:
+                    sys.stderr.buffer.write(stderr)
                 return code if code > 0 else 1
             notice = f"transport retry {attempt}/{attempts}: {fault}"
         elif code == 1 and attempt < attempts and status is not None:
@@ -293,17 +325,33 @@ def run(argv: list[str]) -> int:
         else:
             return code if code > 0 else 1
         if time.monotonic() + pause >= deadline:
-            if release_transport:
+            if summary is None and release_transport:
                 sys.stderr.buffer.write(stderr)
             return TIMEOUT_EXIT_CODE
-        print(notice, file=sys.stderr)
+        if summary is None:
+            print(notice, file=sys.stderr)
+        else:
+            summary["wait_seconds"] += pause
         time.sleep(pause)
     return 1
 
 
-if __name__ == "__main__":
+def main(argv: list[str]) -> int:
+    """A leading --json requests only a redacted summary, never the payload."""
+    summary = None
+    if argv[:1] == ["--json"]:
+        argv = argv[1:]
+        summary = {"check": "gh_read_retry", "attempts": 0, "wait_seconds": 0}
     try:
-        raise SystemExit(run(sys.argv[1:]))
+        code = run(argv, summary=summary)
     except (OSError, ValueError) as exc:
-        print(f"release read refused: {exc}", file=sys.stderr)
-        raise SystemExit(2)
+        if summary is None:
+            print(f"release read refused: {exc}", file=sys.stderr)
+        code = 2
+    if summary is not None:
+        print(json.dumps({**summary, "ok": code == 0, "exit_code": code}, sort_keys=True))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

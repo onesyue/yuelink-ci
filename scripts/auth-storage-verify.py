@@ -6,12 +6,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import runpy
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
@@ -56,14 +58,38 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict:
     return data
 
 
+def _finite_number(raw: str) -> float:
+    number = float(raw)
+    if not math.isfinite(number):
+        raise ValueError("non-finite number")
+    return number
+
+
+def _strict_json(raw: bytes):
+    return json.loads(
+        raw.decode("utf-8"), object_pairs_hook=_unique_object,
+        parse_float=_finite_number, parse_constant=_finite_number,
+    )
+
+
+def _valid_id(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
 def summarize(log: Path, source: Path, exit_code: int) -> dict:
     """Consume test_core JSON events; names/messages/paths never pass through."""
+    with log.open("rb") as stream:
+        return _summarize_lines(stream, source, exit_code)
+
+
+def _summarize_lines(lines: Iterable[bytes], source: Path, exit_code: int) -> dict:
     suites: dict[int, str | None] = {}
     tests: dict[int, dict] = {}
     completed: set[int] = set()
     required: set[str] = set()
     counts = {"passed": 0, "failed": 0, "skipped": 0, "allowed_platform_skipped": 0}
     failure_ids: list[str] = []
+    started = False
     done = False
     malformed = False
     diagnostics = dict.fromkeys(
@@ -83,13 +109,13 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
         ),
         0,
     )
-    for line in log.read_text(errors="replace").splitlines():
-        if not line.strip():
+    for line in lines:
+        if not line.strip(b" \t\r\n"):
             continue
         try:
             try:
-                event = json.loads(line, object_pairs_hook=_unique_object)
-            except json.JSONDecodeError:
+                event = _strict_json(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 diagnostics["non_json_lines"] += 1
                 malformed = True
                 continue
@@ -118,11 +144,18 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 diagnostics["started_process_events"] += 1
                 continue
             kind = event["type"]
-            if not isinstance(kind, str) or not kind.strip():
+            if not isinstance(kind, str) or not kind or kind != kind.strip():
                 raise ValueError("invalid event type")
-            if kind == "suite":
+            if kind == "start":
+                if started or suites or tests:
+                    raise ValueError("duplicate or late start")
+                started = True
+            elif kind == "error":
+                # A later successful testDone must not erase a reported error.
+                raise ValueError("test error")
+            elif kind == "suite":
                 suite = event["suite"]
-                if type(suite["id"]) is not int or suite["id"] in suites:
+                if not _valid_id(suite["id"]) or suite["id"] in suites:
                     raise ValueError("invalid suite")
                 path = Path(suite["path"])
                 relative = (
@@ -141,7 +174,7 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 suites[suite["id"]] = relative if known else None
             elif kind == "testStart":
                 test = event["test"]
-                if (type(test["id"]) is not int or type(test["suiteID"]) is not int
+                if (not _valid_id(test["id"]) or not _valid_id(test["suiteID"])
                         or not isinstance(test["name"], str)):
                     raise ValueError("invalid test")
                 if test["id"] in tests:
@@ -150,7 +183,7 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                 tests[test["id"]] = test
             elif kind == "testDone":
                 ident = event["testID"]
-                if type(ident) is not int:
+                if not _valid_id(ident):
                     raise ValueError("invalid completion id")
                 if ident not in tests:
                     diagnostics["completion_without_start"] += 1
@@ -188,8 +221,8 @@ def summarize(log: Path, source: Path, exit_code: int) -> dict:
                     if path == TEST_PATHS[0] and test["name"] in REQUIRED_CASES:
                         required.add(test["name"])
             elif kind == "done":
-                done = event.get("success") is True
-                if not done:
+                done = True
+                if event.get("success") is not True:
                     diagnostics["unsuccessful_done"] += 1
                     malformed = True
             # Other protocol events contain arbitrary diagnostics; discard them.
@@ -262,54 +295,49 @@ def verify(args: argparse.Namespace) -> int:
     }
     result = 1
     env = dict(os.environ, TZ="UTC")
+
+    def run_stage(stage: str, command: list[str], cwd: Path, destination: Path) -> int:
+        # A timeout or spawn failure has no exit code. Do not reuse the last one.
+        receipt.update(stage=stage, exit_code=None)
+        code = capture(command, cwd, destination, env=env)
+        receipt["exit_code"] = code
+        return code
+
     try:
         with tempfile.TemporaryDirectory(prefix="auth-raw-", dir=temp) as directory:
             raw = Path(directory)
             for checkout, expected in ((source, source_sha), (builder, builder_sha)):
-                code = capture(
-                    ["git", "rev-parse", "HEAD"], checkout, raw / "identity", env=env
+                code = run_stage(
+                    "identity", ["git", "rev-parse", "HEAD"], checkout, raw / "identity"
                 )
                 if code != 0 or (raw / "identity").read_text().strip() != expected:
                     raise ValueError("identity")
                 if (
-                    capture(
+                    run_stage(
+                        "identity",
                         ["git", "diff", "--quiet", "HEAD", "--"],
                         checkout,
                         raw / "clean",
-                        env=env,
                     )
                     != 0
                 ):
                     raise ValueError("dirty tracked source")
-            receipt["stage"] = "sdk"
-            receipt["exit_code"] = capture(
-                ["flutter", "--version", "--machine"], source, raw / "sdk", env=env
-            )
-            if receipt["exit_code"] != 0:
+            if run_stage("sdk", ["flutter", "--version", "--machine"], source, raw / "sdk") != 0:
                 raise ValueError("sdk")
-            sdk = json.loads((raw / "sdk").read_text(), object_pairs_hook=_unique_object)
+            sdk = _strict_json((raw / "sdk").read_bytes())
             if not isinstance(sdk, dict) or sdk.get("frameworkVersion") != receipt["sdk"]:
                 raise ValueError("sdk")
-            receipt["stage"] = "dependencies"
-            receipt["exit_code"] = capture(
+            if run_stage(
+                "dependencies",
                 ["flutter", "pub", "get", "--enforce-lockfile"],
                 source,
                 raw / "pub",
-                env=env,
-            )
-            if receipt["exit_code"] != 0:
+            ) != 0:
                 raise ValueError("dependencies")
-            receipt["stage"] = "translations"
-            receipt["exit_code"] = capture(
-                ["dart", "run", "slang"],
-                source,
-                raw / "slang",
-                env=env,
-            )
-            if receipt["exit_code"] != 0:
+            if run_stage("translations", ["dart", "run", "slang"], source, raw / "slang") != 0:
                 raise ValueError("translations")
-            receipt["stage"] = "tests"
-            receipt["exit_code"] = capture(
+            code = run_stage(
+                "tests",
                 [
                     "flutter",
                     "test",
@@ -320,9 +348,8 @@ def verify(args: argparse.Namespace) -> int:
                 ],
                 source,
                 raw / "machine",
-                env=env,
             )
-            receipt.update(summarize(raw / "machine", source, receipt["exit_code"]))
+            receipt.update(summarize(raw / "machine", source, code))
             result = 0 if receipt["status"] == "passed" else 1
     except subprocess.TimeoutExpired:
         receipt["outcome"] = "timeout"

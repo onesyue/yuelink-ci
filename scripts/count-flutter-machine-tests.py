@@ -38,7 +38,7 @@ def _finite_number(raw: str) -> float:
 def count_test_starts(lines: Iterable[str]) -> int:
     decoder = json.JSONDecoder(object_pairs_hook=_unique_object, parse_float=_finite_number,
                                parse_constant=_finite_number)
-    count = 0
+    test_ids: set[int] = set()
     started = False
     done = False
     for line_number, line in enumerate(lines, start=1):
@@ -51,7 +51,8 @@ def count_test_starts(lines: Iterable[str]) -> int:
             # Flutter tooling may print dependency/build-hook status before the
             # machine protocol starts. Once the authenticated protocol stream
             # begins, any non-JSON line is corruption and must fail closed.
-            if not started and isinstance(error, json.JSONDecodeError) and not stripped.startswith("{"):
+            if (not started and isinstance(error, json.JSONDecodeError)
+                    and not stripped.startswith(("{", "[", "\ufeff"))):
                 continue
             raise ProtocolError(f"malformed Flutter machine JSON at line {line_number}") from None
         if not started:
@@ -68,16 +69,28 @@ def count_test_starts(lines: Iterable[str]) -> int:
         # Flutter also emits valid JSON arrays for VM service-extension events.
         # They are protocol records, but not testStart records.
         if isinstance(event, list):
+            if not event or not all(
+                isinstance(item, dict)
+                and isinstance(item.get("event"), str) and item["event"].strip()
+                and isinstance(item.get("params", {}), dict)
+                and "type" not in item
+                for item in event
+            ):
+                raise ProtocolError(f"invalid Flutter event array at line {line_number}")
             continue
         event_type = event.get("type") if isinstance(event, dict) else None
-        if not isinstance(event_type, str) or not event_type.strip():
+        if not isinstance(event_type, str) or not event_type or event_type != event_type.strip():
             raise ProtocolError(f"invalid Flutter machine event at line {line_number}")
         if event_type == "start":
             raise ProtocolError(f"duplicate Flutter protocol start at line {line_number}")
         if event_type == "testStart":
-            if "test" in event and not isinstance(event["test"], dict):
+            test = event.get("test")
+            ident = test.get("id") if isinstance(test, dict) else None
+            if type(ident) is not int or ident < 0:
                 raise ProtocolError(f"invalid Flutter testStart at line {line_number}")
-            count += 1
+            if ident in test_ids:
+                raise ProtocolError(f"duplicate Flutter testStart at line {line_number}")
+            test_ids.add(ident)
         elif event_type == "done":
             if event.get("success") is not True:
                 raise ProtocolError("Flutter protocol completed without success=true")
@@ -86,7 +99,7 @@ def count_test_starts(lines: Iterable[str]) -> int:
         raise ProtocolError("Flutter protocol start record is missing")
     if not done:
         raise ProtocolError("Flutter protocol done record is missing")
-    return count
+    return len(test_ids)
 
 
 def enforce_floor(count: int, minimum: int) -> None:
@@ -107,6 +120,8 @@ def main() -> int:
         help="Ignored. Older callers may still pass a floor; this report does not enforce one.",
     )
     if "--json" in sys.argv[1:]:
+        if sys.argv[1:].count("--json") > 1:
+            return _diagnostic(2, error="invalid arguments")
         try:
             with redirect_stderr(StringIO()):
                 args = parser.parse_args()
