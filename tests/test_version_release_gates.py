@@ -36,6 +36,50 @@ class ReleaseChangelogTests(unittest.TestCase):
                 self.assertIn(b'CHANGELOG.md', result.stderr)
 
 
+class SourceVersionTests(unittest.TestCase):
+    def parse(self, body):
+        return subprocess.run(
+            ['python3', str(ROOT / 'scripts/source_version.py')],
+            input=body, capture_output=True, check=False,
+        )
+
+    def test_stable_version_and_decimal_build(self):
+        for body, expected in (
+            (b'version: 0.0.0+0', b'0.0.0+0'),
+            (b'name: yuelink\r\nversion:\t10.2.30+1234567890\r\n', b'10.2.30+1234567890'),
+            (b'# version: old\nversion: 1.2.3+4\ndependency:\n  version: 2\n', b'1.2.3+4'),
+        ):
+            with self.subTest(body=body):
+                result = self.parse(body)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected + b'\n')
+
+    def test_malformed_semver_or_build_is_rejected(self):
+        for version in (
+            '1.2+4', '1.2.3.4+5', '01.2.3+4', '1.02.3+4', '1.2.03+4',
+            'v1.2.3+4', '1.2.3-pre.1+4', '1.2.3', '1.2.3+', '1.2.3+04',
+            '1.2.3+-1', '1.2.3++4', '1.2.3+4.0', '1.2.3+4+5', '1.2.3+4x',
+            '１.2.3+4', '1.2.3+４', '1.2.3+ 4', '1.2.3+4\x00', '1.2.3+4\rjunk',
+        ):
+            with self.subTest(version=version):
+                result = self.parse(f'version: {version}\n'.encode())
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b'')
+                self.assertIn(b'pubspec.yaml', result.stderr)
+
+    def test_missing_ambiguous_or_non_utf8_version_is_rejected(self):
+        for body in (
+            b'', b'name: yuelink', b'  version: 1.2.3+4', b'version:\n  1.2.3+4',
+            b'version: 1.2.3+4\nversion : bad', b'"version": bad\nversion: 1.2.3+4',
+            b'version: 1.2.3+4\n\xff', b'version: 1.2.3+4\n  junk\n',
+            b'version: 1.2.3+4\n\n  # comment\n  +5\n',
+        ):
+            with self.subTest(body=body):
+                result = self.parse(body)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(b'::error::pubspec.yaml', result.stderr)
+
+
 class SourceTagTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -63,15 +107,72 @@ class SourceTagTests(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(['git', *args], cwd=self.repo, stderr=subprocess.PIPE).decode().strip()
 
-    def verify(self, tag, sha=None, env=None):
-        return subprocess.run(['bash', str(ROOT / 'scripts/verify-source-version.sh'),
-                               str(self.repo), tag, sha or self.sha], text=True,
-                              capture_output=True, env=env)
+    def verify(self, tag, sha=None, env=None, *, as_json=False):
+        command = ['bash', str(ROOT / 'scripts/verify-source-version.sh')]
+        if as_json:
+            command.append('--json')
+        return subprocess.run([*command, str(self.repo), tag, sha or self.sha],
+                              text=True, capture_output=True, env=env, check=False)
+
+    def assert_summary(self, result, stage, *, code=1, tag='v1.2.3', version=''):
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
+        self.assertEqual(json.loads(result.stdout), {
+            'check': 'source-version', 'stage': stage, 'ok': code == 0, 'exit_code': code,
+            'tag': tag, 'pubspec_version': version,
+        })
 
     def test_signed_matching_tag_passes(self):
         self.git('tag', '-s', 'v1.2.3', '-m', 'release')
         (self.repo / 'CHANGELOG.md').unlink()
-        self.assertEqual(self.verify('v1.2.3').returncode, 0)
+        plain = self.verify('v1.2.3')
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertEqual(plain.stdout, 'Source release identity verified: v1.2.3\n')
+        result = self.verify('v1.2.3', as_json=True)
+        self.assert_summary(result, 'verified', code=0, version='1.2.3+4')
+        trailing = subprocess.run([*plain.args, '--json'], text=True, capture_output=True, check=False)
+        self.assertEqual(trailing.returncode, 0, trailing.stderr)
+        self.assertEqual(trailing.stdout, result.stdout)
+
+    def test_json_reports_early_failures_without_echoing_bad_inputs(self):
+        missing = subprocess.run(['bash', str(ROOT / 'scripts/verify-source-version.sh'), '--json'],
+                                 text=True, capture_output=True, check=False)
+        self.assert_summary(missing, 'usage', tag='')
+        for tag in ('v1.2.3+4', 'v1.2.03', 'v1.2.3-rc.1', 'v1.2.3\n"secret"'):
+            with self.subTest(tag=tag):
+                self.assert_summary(self.verify(tag, as_json=True), 'tag', tag='')
+        self.assert_summary(self.verify('v1.2.3', 'abc', as_json=True), 'source_sha')
+        self.assert_summary(self.verify('v1.2.3', as_json=True), 'tag_lookup')
+        self.repo = self.repo / 'missing'
+        self.assert_summary(self.verify('v1.2.3', as_json=True), 'source_repo')
+
+    def test_json_rejects_a_missing_build_even_with_a_matching_tag(self):
+        (self.repo / 'pubspec.yaml').write_text('version: 1.2.3\n')
+        self.git('commit', '-qam', 'missing build')
+        self.git('tag', '-s', 'v1.2.3', '-m', 'release')
+        result = self.verify('v1.2.3', self.git('rev-parse', 'HEAD'), as_json=True)
+        self.assert_summary(result, 'pubspec_version')
+        self.assertIn('X.Y.Z+N', result.stderr)
+
+    def assert_missing_input(self, name, stage, version=''):
+        self.git('rm', name)
+        self.git('commit', '-qm', 'missing release metadata')
+        self.git('tag', '-s', 'v1.2.3', '-m', 'release')
+        self.git('restore', '--source=HEAD^', '--worktree', name)
+        # Keep real failed git reads, skipping only the retry delays.
+        sleep = self.repo / 'sleep'
+        sleep.write_text('#!/bin/sh\nexit 0\n')
+        sleep.chmod(0o755)
+        env = dict(os.environ, PATH=f'{self.repo}{os.pathsep}{os.environ["PATH"]}')
+        result = self.verify('v1.2.3', self.git('rev-parse', 'HEAD'), env=env, as_json=True)
+        self.assert_summary(result, stage, version=version)
+        self.assertIn(f'cannot read {name}', result.stderr)
+
+    def test_missing_signed_pubspec(self):
+        self.assert_missing_input('pubspec.yaml', 'pubspec_read')
+
+    def test_missing_signed_changelog(self):
+        self.assert_missing_input('CHANGELOG.md', 'changelog_read', '1.2.3+4')
 
     def test_uncommitted_changelog_cannot_supply_the_release_heading(self):
         changelog = self.repo / 'CHANGELOG.md'
@@ -79,14 +180,16 @@ class SourceTagTests(unittest.TestCase):
         self.git('commit', '-qam', 'wrong release')
         self.git('tag', '-s', 'v1.2.3', '-m', 'release')
         changelog.write_text('## v1.2.3\n')
-        result = self.verify('v1.2.3', self.git('rev-parse', 'HEAD'))
-        self.assertEqual(result.returncode, 1)
+        result = self.verify('v1.2.3', self.git('rev-parse', 'HEAD'), as_json=True)
+        self.assert_summary(result, 'changelog', version='1.2.3+4')
         self.assertIn('CHANGELOG.md requires exactly one', result.stderr)
 
     def test_signed_alias_and_nested_tag_fail(self):
         self.git('tag', '-s', 'other', '-m', 'release')
         self.git('update-ref', 'refs/tags/v1.2.3', self.git('rev-parse', 'other'))
-        self.assertIn('signed tag name', self.verify('v1.2.3').stderr)
+        alias = self.verify('v1.2.3', as_json=True)
+        self.assert_summary(alias, 'tag_binding')
+        self.assertIn('signed tag name', alias.stderr)
         self.git('tag', '-s', 'v1.2.4', 'other', '-m', 'nested')
         self.assertIn('direct commit binding', self.verify('v1.2.4').stderr)
 
@@ -129,15 +232,19 @@ exec "$REAL_GIT" "$@"
 
     def test_signed_wrong_version_and_wrong_sha_fail(self):
         self.git('tag', '-s', 'v1.2.4', '-m', 'release')
-        self.assertIn('differs from pubspec', self.verify('v1.2.4').stderr)
+        mismatch = self.verify('v1.2.4', as_json=True)
+        self.assert_summary(mismatch, 'version_mismatch', tag='v1.2.4', version='1.2.3+4')
+        self.assertIn('differs from pubspec', mismatch.stderr)
         self.git('tag', '-s', 'v1.2.3', '-m', 'release')
-        self.assertIn('attested source SHA', self.verify('v1.2.3', '0' * 40).stderr)
+        wrong_commit = self.verify('v1.2.3', '0' * 40, as_json=True)
+        self.assert_summary(wrong_commit, 'attested_commit')
+        self.assertIn('attested source SHA', wrong_commit.stderr)
 
     def test_unsigned_and_lightweight_tags_fail(self):
         for tag, flags in (('v1.2.3', ['-a', '-m', 'unsigned']), ('v1.2.4', ['--no-sign'])):
             self.git('tag', *flags, tag)
-            result = self.verify(tag)
-            self.assertEqual(result.returncode, 1)
+            result = self.verify(tag, as_json=True)
+            self.assert_summary(result, 'signature', tag=tag)
             self.assertIn('signature verification failed', result.stderr)
 
     def test_missing_trust_fails(self):
@@ -270,6 +377,7 @@ class SourceServiceIntegrationTests(unittest.TestCase):
                 git('config', key, value)
             (repo / 'scripts').mkdir()
             for name in ('check-version-bump.sh', 'version_gate.py'):
+                self.assertTrue((scripts / name).is_file(), f'Missing source gate fixture: {scripts / name}')
                 shutil.copyfile(scripts / name, repo / 'scripts' / name)
             (repo / 'pubspec.yaml').write_text('version: 1.2.3+4\n')
             (repo / 'service').mkdir()
