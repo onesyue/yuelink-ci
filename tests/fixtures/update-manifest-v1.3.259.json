@@ -1,0 +1,93 @@
+{
+  "channel": "stable",
+  "compatibility": {
+    "effectiveAt": "2026-10-15T00:00:00Z",
+    "enforcement": "observe",
+    "policyRevision": 1,
+    "policySourceSha256": "f1a12d625595963fb3c16b69ac216101c733fd21f18aad8b95c7ccdefada58b4",
+    "releases": [
+      {
+        "certifications": [],
+        "evidence": {
+          "sha256": "3e30b876c9a93c19e503e2a2d6249cf05e6a26766553d4b61e1daf48223f304f",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.13.21/sing-box-1.13.21-linux-arm64.tar.gz"
+        },
+        "maintainedLatest": null,
+        "product": "sing-box",
+        "releasedAt": "2026-08-30T11:24:04Z",
+        "version": "1.13.21"
+      },
+      {
+        "certifications": [],
+        "evidence": {
+          "sha256": "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-arm64.tar.gz"
+        },
+        "maintainedLatest": null,
+        "product": "sing-box",
+        "releasedAt": "2026-10-09T05:35:00Z",
+        "version": "1.14.3"
+      }
+    ],
+    "schemaVersion": 1,
+    "transitionDays": 90,
+    "unknownClient": "unverified"
+  },
+  "expiresAt": "2027-01-25T02:55:02Z",
+  "keyId": "update-manifest-2026-01",
+  "notes": "切网更稳、分流与托盘更准。\n\n- **节点切换与测速更稳**：优化故障自动切换与节点延迟测速，及时清理过期探测，弱网下切线更利落。\n- **分流与 DNS 更可靠**：改进应用分流与自定义规则优先级判定，强化 DNS 回退并保护 Android 私人 DNS 设置。\n- **桌面托盘与恢复更顺**：修复桌面端托盘状态同步与窗口位置恢复边界问题，提升休眠唤醒与反复开关连接时的稳定性。\n",
+  "notesEn": "Steadier failover, sharper routing, and cleaner tray sync.\n\n- **Steadier failover and latency checks**: Improved automatic node failover and latency sweeps so stale probes retire cleanly and weak-network switching recovers faster.\n- **More reliable split tunneling and DNS**: Refined priority resolution between split-tunnel selections and custom rules, hardened DNS fallbacks, and protected Android Private DNS settings.\n- **Smoother desktop tray and lifecycle recovery**: Fixed desktop tray status synchronization and window geometry restoration edge cases, and hardened tunnel startup/shutdown across sleep and wake transitions.\n",
+  "platforms": {
+    "android-arm64-v8a": {
+      "sha256": "b5abef46c2a925881b048902b5f3693d987afe8b475f22b054ed84b9859a1033",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-android-arm64-v8a.apk"
+    },
+    "android-armeabi-v7a": {
+      "sha256": "cf1cce4d680fdf7c39fa04f4a568c17735d80dc7066138eaff736c70f6fbacb2",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-android-armeabi-v7a.apk"
+    },
+    "android-universal": {
+      "sha256": "82603a8d1e54f42dfa068011118a726c4c26c7ef5d401dee33ce491cea97ea51",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-android-universal.apk"
+    },
+    "android-x86_64": {
+      "sha256": "10ef536542d441af63631b395cdb43cfa4353f0f2a19316b567544645a29f592",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-android-x86_64.apk"
+    },
+    "ios": {
+      "sha256": "4c40d59c9b9c1969fd31d8810feba1a4efdd460a3a6269a1f94fb2b966578c11",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-ios.ipa"
+    },
+    "linux-amd64-appimage": {
+      "sha256": "70ca41db8141383e483536df441ed5a80b57a4aff82ea1a6d1acdda8d9cf5afb",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-linux-amd64.AppImage"
+    },
+    "macos-universal": {
+      "minimumSystemVersion": "13.0",
+      "sha256": "7a7e7fcf94b463b272cdc15ab46946630a6f079920e9ade707f9014e0ae6c7a0",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-macos-universal.dmg"
+    },
+    "windows-amd64-portable": {
+      "sha256": "4bbb42a883dacd04d495bff61354242110d76e82d0f54b5f5e15f31bcd5a72db",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-windows-amd64-portable.zip"
+    },
+    "windows-amd64-setup": {
+      "sha256": "9356ec0375f7df685d525238ee09e36be07ce383b47d3522af6500a982afc8a4",
+      "url": "https://yuetong.app/v1.3.259/YueLink-1.3.259-windows-amd64-setup.exe"
+    }
+  },
+  "publishedAt": "2026-12-21T02:55:02Z",
+  "releaseUrl": "https://yue.to/download.html",
+  "schemaVersion": 1,
+  "sha256SumsSha256": "c98819dceb63ee7327a9e826c4da8236b925c7e22b6bf8a1305ddd8019623fca",
+  "sourceCommit": "8ad85602a32a371c3501b6f65784753650c0b353",
+  "version": "1.3.259",
+  "promotionEvidence": {
+    "schemaVersion": 1,
+    "candidateSha256": "6c27e6e7d2b3484e3e92b723ede84d39f75705b0b921841396f53e37ac0e2cee",
+    "sha256SumsSha256": "c98819dceb63ee7327a9e826c4da8236b925c7e22b6bf8a1305ddd8019623fca",
+    "payloadBundleSha256": "7453a9a653be74a423b7f8ef0809a1453474eaf4672910eb78c2ec0268eafaa2",
+    "payloadCount": 19
+  },
+  "sig": "ed25519:IC79uHBBc0RkA2wyTyGJs7LVNHjGhK6bJeE0T43GnIA6CY7NWh43eUnoQhR/Q67IjftZj3iAaHY8hZJTz1sOCw=="
+}
