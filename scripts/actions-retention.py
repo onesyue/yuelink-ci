@@ -32,7 +32,7 @@ retried. 5xx / network errors are retried with backoff.
 Exit codes: 0 clean; 1 some deletions failed; 2 configuration error; 3 stopped
 by rate limiting. Nothing but ids, counts and reasons is logged; the token is
 never printed. ``--dry-run`` (or RETENTION_DRY_RUN=1) lists decisions without
-deleting.
+deleting. ``--json`` changes output only, emitting one redacted summary.
 """
 import argparse
 import json
@@ -43,14 +43,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-
 from pathlib import Path as _Path
-import sys as _sys
+
 _SCRIPTS = str(_Path(__file__).resolve().parent)
-if _SCRIPTS not in _sys.path:
-    _sys.path.insert(0, _SCRIPTS)
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
 from constants import (
     RETENTION_ATTEMPTS,
     RETENTION_CACHE_DAYS,
@@ -72,6 +72,7 @@ PROTECTED_CACHE_REF = "refs/heads/master"
 DEFAULT_API_URL = RETENTION_GITHUB_API_ORIGIN
 PER_PAGE = RETENTION_PER_PAGE
 PAGE_CAP = RETENTION_PAGE_CAP
+FILTERED_RUN_RESULTS = 1000  # GitHub caps a single filtered workflow-run search.
 READ_PAUSE = RETENTION_READ_PAUSE_SECONDS
 WRITE_PAUSE = RETENTION_WRITE_PAUSE_SECONDS
 ATTEMPTS = RETENTION_ATTEMPTS
@@ -155,18 +156,39 @@ class Client:
             raise ApiError(status, message or "request failed")
         raise ApiError(0, "retries exhausted")  # pragma: no cover
 
-    def paginate(self, path, key, params=None):
+    def paginate(self, path, key, params=None, *, result_cap=None):
         items = []
+        seen = set()
+        total = None
         for page in range(1, PAGE_CAP + 1):
             status, data = self.request("GET", path, {**(params or {}), "per_page": PER_PAGE, "page": page})
-            batch = data.get(key) if isinstance(data, dict) else None
-            if not isinstance(batch, list) or not all(isinstance(item, dict) for item in batch):
+            if not isinstance(data, dict) or not isinstance(data.get(key), list):
                 raise ApiError(status, "清理列表响应格式无效，已停止清理")
+            batch = data[key]
+            if len(batch) > PER_PAGE:
+                raise ApiError(status, "清理列表超出每页上限，已停止清理")
+            count = data.get("total_count")
+            if "total_count" in data and (type(count) is not int or count < 0):
+                raise ApiError(status, "清理列表总数无效，已停止清理")
+            if page == 1:
+                total = count
+            elif count != total:
+                raise ApiError(status, "分页期间清理列表总数变化，已停止清理")
+            for item in batch:
+                ident = item.get("id") if isinstance(item, dict) else None
+                if type(ident) is not int or ident <= 0 or ident in seen:
+                    raise ApiError(status, "清理列表标识无效或重复，已停止清理")
+                seen.add(ident)
             items.extend(batch)
-            if len(batch) < PER_PAGE:
+            if total is not None and len(items) > total:
+                raise ApiError(status, "清理列表超出声明总数，已停止清理")
+            if len(items) == total or len(items) == result_cap:
                 return items
-        print(f"warning: {path} truncated at {PAGE_CAP} pages")
-        return items
+            if len(batch) < PER_PAGE:
+                if total is not None:
+                    raise ApiError(status, "清理列表提前结束，已停止清理")
+                return items
+        raise ApiError(0, "清理列表超过分页上限，已停止清理")
 
 
 def _json(body):
@@ -265,13 +287,18 @@ def run_keep_reason(run, now, keep: Keep) -> str:
     return ""
 
 
-def artifact_keep_reason(artifact, now, keep: Keep, protected_run_ids) -> str:
-    run = artifact.get("workflow_run") or {}
+def artifact_keep_reason(artifact, now, keep: Keep, eligible_run_ids) -> str:
+    run = artifact.get("workflow_run")
+    if run is None:
+        run = {}
+    if not isinstance(run, dict):
+        return "run-protected"
     run_id = run.get("id")
     kept = keep.run_kept(run_id, run.get("head_sha"))
     if kept:
         return kept
-    if run_id is not None and str(run_id) in protected_run_ids:
+    # An absent parent in a filtered or capped listing is not proof of completion.
+    if run_id is not None and (type(run_id) is not int or run_id not in eligible_run_ids):
         return "run-protected"
     stamp = newest(artifact.get("created_at"), artifact.get("updated_at"))
     if stamp is None:
@@ -318,14 +345,18 @@ def _delete(client, path, label, ident, summary, kind, dry_run) -> bool:
 
 def collect_old_runs(client, repo, now):
     cutoff = (now - timedelta(days=RUN_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return client.paginate(f"/repos/{repo}/actions/runs", "workflow_runs", {"created": f"<{cutoff}"})
+    return client.paginate(f"/repos/{repo}/actions/runs", "workflow_runs", {"created": f"<{cutoff}"},
+                           result_cap=FILTERED_RUN_RESULTS)
 
 
-def prune_artifacts(client, repo, now, keep, protected_run_ids, summary, dry_run, budget):
-    for artifact in client.paginate(f"/repos/{repo}/actions/artifacts", "artifacts"):
-        if artifact.get("id") is None:
-            continue
-        if artifact_keep_reason(artifact, now, keep, protected_run_ids):
+def collect_caches(client, repo):
+    return client.paginate(f"/repos/{repo}/actions/caches", "actions_caches",
+                           {"sort": "last_accessed_at", "direction": "asc"})
+
+
+def prune_artifacts(client, repo, now, keep, artifacts, eligible_run_ids, summary, dry_run, budget):
+    for artifact in artifacts:
+        if artifact_keep_reason(artifact, now, keep, eligible_run_ids):
             summary.kept["artifacts"] += 1
             continue
         if summary.deleted["artifacts"] >= budget:
@@ -335,12 +366,13 @@ def prune_artifacts(client, repo, now, keep, protected_run_ids, summary, dry_run
                 summary, "artifacts", dry_run)
 
 
-def prune_runs(client, repo, now, keep, summary, dry_run, budget, max_rounds):
+def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_rounds):
     """The run listing is capped by the API (1000 per filtered search), so re-list after each pass."""
     failed = set()
     for round_no in range(max_rounds):
-        runs = collect_old_runs(client, repo, now)
-        doomed = [run for run in runs if run.get("id") is not None and run["id"] not in failed
+        if round_no:
+            runs = collect_old_runs(client, repo, now)
+        doomed = [run for run in runs if run["id"] not in failed
                   and not run_keep_reason(run, now, keep)]
         if round_no == 0:
             summary.kept["runs"] = sum(1 for run in runs if run_keep_reason(run, now, keep))
@@ -360,12 +392,8 @@ def prune_runs(client, repo, now, keep, summary, dry_run, budget, max_rounds):
             return
 
 
-def prune_caches(client, repo, now, summary, dry_run, budget):
-    caches = client.paginate(f"/repos/{repo}/actions/caches", "actions_caches",
-                             {"sort": "last_accessed_at", "direction": "asc"})
+def prune_caches(client, repo, now, caches, summary, dry_run, budget):
     for cache in caches:
-        if cache.get("id") is None:
-            continue
         if cache_keep_reason(cache, now):
             summary.kept["caches"] += 1
             continue
@@ -380,12 +408,19 @@ def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
         max_rounds=ROUND_CAP) -> Summary:
     summary = Summary()
     try:
+        # Validate all three listings before issuing the first DELETE.
         runs = collect_old_runs(client, repo, now)
-        protected = {str(item["id"]) for item in runs if item.get("id") is not None
-                     and run_keep_reason(item, now, keep)}
-        prune_artifacts(client, repo, now, keep, protected, summary, dry_run, max_deletes)
-        prune_runs(client, repo, now, keep, summary, dry_run, max_deletes, max_rounds)
-        prune_caches(client, repo, now, summary, dry_run, max_deletes)
+        artifacts = client.paginate(f"/repos/{repo}/actions/artifacts", "artifacts")
+        caches = collect_caches(client, repo)
+        eligible = {item["id"] for item in runs if not run_keep_reason(item, now, keep)}
+        prune_artifacts(client, repo, now, keep, artifacts, eligible, summary, dry_run, max_deletes)
+        # Throttled writes can take long enough for a re-run or a cache access.
+        if not dry_run and (summary.deleted["artifacts"] or summary.errors):
+            runs = collect_old_runs(client, repo, now)
+        prune_runs(client, repo, now, keep, runs, summary, dry_run, max_deletes, max_rounds)
+        if not dry_run and (summary.deleted["artifacts"] or summary.deleted["runs"] or summary.errors):
+            caches = collect_caches(client, repo)
+        prune_caches(client, repo, now, caches, summary, dry_run, max_deletes)
     except RateLimited as exc:
         summary.stopped = True
         print(f"stopped: {exc}")
@@ -395,17 +430,42 @@ def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
     return summary
 
 
+def _summary(code, *, issue=None, dry_run=False, summary=None):
+    report = {"check": "actions_retention", "exit_code": code, "issues": [issue] if issue else []}
+    if summary is not None:
+        # The legacy text report counts simulated and actual deletions together.
+        zero = dict.fromkeys(summary.deleted, 0)
+        report.update(dry_run=dry_run, deleted=zero if dry_run else summary.deleted,
+                      would_delete=summary.deleted if dry_run else zero, kept=summary.kept,
+                      errors=summary.errors, stopped=summary.stopped)
+    print(json.dumps(report, sort_keys=True))
+    return code
+
+
 def main(argv=None, env=None, transport=urllib_transport, sleep=time.sleep, now=None) -> int:
     env = os.environ if env is None else env
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__ and __doc__.splitlines()[0])
     parser.add_argument("--repo", default=env.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--dry-run", action="store_true",
-                        default=env.get("RETENTION_DRY_RUN", "").lower() in ("1", "true", "yes"))
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--json", action="store_true", help="仅输出脱敏汇总，试运行请另加 --dry-run")
     parser.add_argument("--max-deletes", type=int, default=DELETE_CAP,
                         help="per-category deletion budget for one invocation")
     parser.add_argument("--max-rounds", type=int, default=ROUND_CAP)
-    args = parser.parse_args(argv)
+    if any(arg.partition("=")[0] == "--json" for arg in argv):
+        try:
+            with redirect_stderr(None), redirect_stdout(None):
+                args = parser.parse_args(argv)
+        except SystemExit as exc:
+            return _summary(0 if exc.code == 0 else 2, issue="usage")
+    else:
+        args = parser.parse_args(argv)
     try:
+        mode = env.get("RETENTION_DRY_RUN", "false").strip().lower()
+        if mode in ("1", "true", "yes"):
+            args.dry_run = True
+        elif mode not in ("0", "false", "no"):
+            raise ConfigError("RETENTION_DRY_RUN 应为 1、true、yes 或 0、false、no")
         token = env.get("GITHUB_TOKEN", "")
         if not token:
             raise ConfigError("GITHUB_TOKEN is required")
@@ -418,16 +478,21 @@ def main(argv=None, env=None, transport=urllib_transport, sleep=time.sleep, now=
             raise ConfigError("--max-deletes and --max-rounds must be positive")
         keep = parse_keep(env.get("KEEP_RUN_IDS", ""), env.get("KEEP_SHAS", ""))
     except ConfigError as exc:
+        if args.json:
+            return _summary(2, issue="configuration")
         print(f"config error: {exc}", file=sys.stderr)
         return 2
     client = Client(token, api_url, transport=transport, sleep=sleep)
     when = now or datetime.now(timezone.utc)
-    summary = run(client, args.repo, when, keep, args.dry_run, args.max_deletes, args.max_rounds)
+    with redirect_stdout(None) if args.json else nullcontext():
+        summary = run(client, args.repo, when, keep, args.dry_run, args.max_deletes, args.max_rounds)
+    code = 3 if summary.stopped else int(bool(summary.errors))
+    if args.json:
+        issue = "rate_limited" if summary.stopped else "api_error" if summary.errors else None
+        return _summary(code, issue=issue, dry_run=args.dry_run, summary=summary)
     print(json.dumps({"repo": args.repo, "dry_run": args.dry_run, "deleted": summary.deleted,
                       "kept": summary.kept, "errors": summary.errors, "stopped": summary.stopped}))
-    if summary.stopped:
-        return 3
-    return 1 if summary.errors else 0
+    return code
 
 
 if __name__ == "__main__":

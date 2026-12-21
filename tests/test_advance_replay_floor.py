@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests/fixtures"
@@ -64,6 +65,26 @@ class AdvanceReplayFloor(unittest.TestCase):
                 tool.plan(CURRENT, floor_raw=V211, fixtures=self.tmp)
             archive.unlink()
 
+    def test_newer_archive_arriving_before_lock_prevents_install(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        floor.write_bytes(V210)
+        writes = tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
+        newer = self.tmp / "update-manifest-v1.3.211.json"
+        newer.write_bytes(V211)
+        with (
+            patch.object(tool, "FIXTURES", self.tmp),
+            patch.object(tool, "FLOOR", floor),
+            self.assertRaisesRegex(tool.Refusal, "below.*archive"),
+        ):
+            tool.apply_plan(writes, V210)
+        self.assertEqual({p: p.read_bytes() for p in self.tmp.iterdir()}, {floor: V210, newer: V211})
+
+    def test_broken_archive_link_cannot_hide_a_rollback(self) -> None:
+        (self.tmp / "update-manifest-v1.3.211.json").symlink_to(self.tmp / "missing")
+        with self.assertRaises(tool.Refusal) as caught:
+            tool.plan(V210, floor_raw=V210, fixtures=self.tmp)
+        self.assertEqual(caught.exception.issue, "invalid_archive")
+
     def test_dry_run_json_is_read_only_for_advance_equal_rollback_and_corruption(self) -> None:
         floor = self.tmp / tool.FLOOR.name
         candidate = self.tmp / "private-marker"
@@ -77,23 +98,31 @@ class AdvanceReplayFloor(unittest.TestCase):
         ):
             floor.write_bytes(old)
             candidate.write_bytes(new)
-            result = subprocess.run(
-                [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"),
-                 "--dry-run", "--json", str(candidate)],
-                env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
-                capture_output=True, text=True, timeout=15, check=False,
-            )
-            self.assertEqual((result.returncode, result.stderr), (code, ""))
-            self.assertNotIn("private-marker", result.stdout)
-            report = json.loads(result.stdout)
-            self.assertTrue(report["dry_run"])
-            self.assertEqual((report["exit_code"], report["ok"]), (code, code == 0))
-            self.assertEqual([row["file"] for row in report["writes"]], planned)
-            self.assertEqual({p: p.read_bytes() for p in self.tmp.iterdir()}, {floor: old, candidate: new})
+            for flag in ("--dry-run", "--check"):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"),
+                     flag, "--json", str(candidate)],
+                    env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
+                    capture_output=True, text=True, timeout=15, check=False,
+                )
+                with self.subTest(flag=flag, code=code):
+                    self.assertEqual((result.returncode, result.stderr), (code, ""))
+                    self.assertNotIn("private-marker", result.stdout)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(result.stdout, json.dumps(report, sort_keys=True) + "\n")
+                    self.assertTrue(report["dry_run"])
+                    self.assertEqual((report["exit_code"], report["ok"]), (code, code == 0))
+                    self.assertEqual([row["file"] for row in report["writes"]], planned)
+                    self.assertEqual(
+                        {p: p.read_bytes() for p in self.tmp.iterdir()}, {floor: old, candidate: new}
+                    )
 
     def test_diagnostic_rejections_are_redacted_and_leave_no_writes(self) -> None:
         duplicate = b'{"private-marker":1,"private-marker":2}'
         for old, new, expected in (
+            (b"", V211, "invalid_floor"),
+            (b"[]", V211, "invalid_floor"),
+            (V210.replace(b"1.3.210", b"1.3.209"), V211, "invalid_floor"),
             (duplicate, V211, "invalid_floor"),
             (duplicate, duplicate, "invalid_floor"),
             (V210, duplicate, "manifest_rejected"),

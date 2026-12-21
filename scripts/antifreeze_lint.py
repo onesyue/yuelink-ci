@@ -30,10 +30,10 @@ from pathlib import Path
 
 _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py")))
 
-HEX64 = re.compile(r"\b[0-9a-f]{64}\b")
-TUPLE_PIN = re.compile(r"\(\s*\d+\s*,\s*['\"][0-9a-f]{7,64}['\"]\s*\)")
+HEX64 = re.compile(r"\b[0-9a-fA-F]{64}\b")
+TUPLE_PIN = re.compile(r"\(\s*\d+\s*,\s*(['\"])[0-9a-fA-F]{7,64}\1\s*,?\s*\)")
 LEN_EQ = re.compile(
-    r"(?:len\(\s*(inventory|WORKFLOWS|workflows)\s*\)\s*==\s*\d+"
+    r"\b(?:len\(\s*(inventory|WORKFLOWS|workflows)\s*\)\s*==\s*\d+"
     r"|assertEqual\(\s*len\(\s*(inventory|WORKFLOWS|workflows)\s*\)\s*,\s*\d+"
     r"|expect\(\s*(inventory|workflows)\.length\s*,\s*\d+)"
 )
@@ -152,18 +152,18 @@ def text_hits(
 ) -> set[str]:
     hits: set[str] = set()
     for token in set(HEX64.findall(text)):
-        pinned = hashes.get(token)
+        pinned = hashes.get(token.lower())
         if pinned is not None and pinned != rel:
             hits.add(f"repo-hash {rel} {pinned}")
+    # Formatters can put each argument of a tuple or assertion on its own line.
+    if TUPLE_PIN.search(text):
+        hits.add(f"line-sha {rel}")
+    if LEN_EQ.search(text):
+        hits.add(f"inventory-len {rel}")
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        window = "\n".join(lines[index : index + 5])
-        if "line_count" in line and re.search(r"[0-9a-f]{7,64}", window):
+        if "line_count" in line and re.search(r"\b[0-9a-fA-F]{7,64}\b", "\n".join(lines[index : index + 5])):
             hits.add(f"line-sha {rel}")
-        if TUPLE_PIN.search(line):
-            hits.add(f"line-sha {rel}")
-        if LEN_EQ.search(line):
-            hits.add(f"inventory-len {rel}")
         for match in FILE_LINE.findall(line):
             # A runtime f-string such as "{name}:{number}" is not a source pin.
             if "{" in match or "}" in match:
@@ -214,11 +214,8 @@ def baseline_path(root: Path) -> Path:
 def _baseline_entries(text: str) -> set[str]:
     if "\0" in text:
         raise RuntimeError("invalid anti-freeze baseline: embedded NUL")
-    return {
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.startswith("#")
-    }
+    lines = text.removeprefix("\ufeff").splitlines()
+    return {entry for line in lines if (entry := line.strip()) and not entry.startswith("#")}
 
 
 def read_baseline(root: Path) -> set[str]:
@@ -398,7 +395,7 @@ def main() -> int:
         help="scan tracked and non-ignored current files in a private Git snapshot",
     )
     parser.add_argument("--summary-json", "--json", action="store_true", help="离线输出防冻结检查的分类计数")
-    if "--json" in sys.argv or "--summary-json" in sys.argv:
+    if any(arg.partition("=")[0] in {"--json", "--summary-json"} for arg in sys.argv[1:]):
         try:
             with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
                 args = parser.parse_args()

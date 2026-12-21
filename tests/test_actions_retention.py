@@ -7,9 +7,10 @@ import subprocess
 import sys
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,7 @@ SHA_A, SHA_B = "a" * 40, "b" * 40
 
 def load():
     spec = importlib.util.spec_from_file_location("actions_retention_under_test", SCRIPT)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -147,6 +149,112 @@ class ActionsRetention(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("would delete run 1", out)
         self.assertFalse([c for c in fake.calls if c[0] == "DELETE"])
+
+    def test_json_dry_run_only_reads_and_separates_planned_counts(self):
+        for flag, args in ((" TrUe ", ()), ("false", ("--dry-run",))):
+            fake = FakeGitHub(runs=[run_(101, 90)], artifacts=[artifact(102, 90, 101)], caches=[cache(103, 30)])
+            code, out = Env(fake, RETENTION_DRY_RUN=flag).main("--json", *args)
+            self.assertEqual(code, 0)
+            self.assertEqual({method for method, _ in fake.calls}, {"GET"})
+            report = json.loads(out)
+            self.assertEqual(out, json.dumps(report, sort_keys=True) + "\n")
+            self.assertTrue(report["dry_run"])
+            self.assertEqual(report["would_delete"], {"artifacts": 1, "runs": 1, "caches": 1})
+            self.assertEqual(report["deleted"], {"artifacts": 0, "runs": 0, "caches": 0})
+            for private in (REPO, TOKEN, "101", "102", "103"):
+                self.assertNotIn(private, out)
+
+    def test_json_empty_lists_and_live_deletion(self):
+        for runs in ([], [run_(1, 90)]):
+            fake = FakeGitHub(runs=runs)
+            code, out = Env(fake).main("--json")
+            self.assertEqual(code, 0)
+            report = json.loads(out)
+            self.assertEqual(report["deleted"], {"artifacts": 0, "runs": len(runs), "caches": 0})
+            self.assertEqual(sum(report["would_delete"].values()), 0)
+            self.assertEqual(len(fake.deleted("runs")), len(runs))
+
+    def test_json_usage_config_and_server_failures_are_redacted(self):
+        for args, env, status, expected in (
+            (("--json=private",), {}, 0, 2),
+            (("--json", "--max-rounds", "private"), {}, 0, 2),
+            (("--json",), {"RETENTION_DRY_RUN": "private"}, 0, 2),
+            (("--json",), {}, 403, 1),
+            (("--json",), {}, 429, 3),
+        ):
+            fake = FakeGitHub()
+            headers = {"Retry-After": "86400"} if status == 429 else {}
+            fake.canned[("GET", f"/repos/{REPO}/actions/runs")] = [(status, headers, b'{"message":"private"}')]
+            with self.subTest(args=args, status=status), redirect_stderr(io.StringIO()) as err:
+                code, out = Env(fake, **env).main(*args)
+                self.assertEqual((code, err.getvalue()), (expected, ""))
+                self.assertEqual(json.loads(out)["exit_code"], expected)
+                self.assertNotIn("private", out)
+                self.assertNotIn(REPO, out)
+                self.assertEqual(len(fake.calls), int(bool(status)))
+
+    def test_inconsistent_pages_abort_before_deleting(self):
+        module = load()
+        item = run_(1, 90)
+        for pages in (
+            [(1, [])], [(False, [])], [(0, [item])], [(1, [{"id": "bad/id"}])],
+            [(2, [item]), (2, [])], [(2, [item]), (2, [item])], [(2, [item]), (1, [])],
+        ):
+            fake = FakeGitHub(artifacts=[artifact(2, 60, 1)])
+            fake.canned[("GET", f"/repos/{REPO}/actions/runs")] = [
+                (200, {}, json.dumps({"total_count": count, "workflow_runs": batch}).encode())
+                for count, batch in pages
+            ]
+            with self.subTest(pages=pages), patch.object(module, "PER_PAGE", 1):
+                self.assertEqual(Env(fake).main(module=module)[0], 1)
+                self.assertEqual({method for method, _ in fake.calls}, {"GET"})
+
+    def test_page_cap_requires_complete_listing_and_preserves_unseen_runs_artifacts(self):
+        module = load()
+        with patch.object(module, "PER_PAGE", 1), patch.object(module, "PAGE_CAP", 1):
+            fake = FakeGitHub(runs=[run_(1, 90), run_(2, 90)], artifacts=[artifact(3, 60, 2)])
+            self.assertEqual(Env(fake).main(module=module)[0], 1)
+            self.assertEqual({method for method, _ in fake.calls}, {"GET"})
+            fake = FakeGitHub(runs=[run_(1, 90)], artifacts=[artifact(3, 60, 2)])
+            self.assertEqual(Env(fake).main(module=module)[0], 0)
+            self.assertEqual(fake.runs, {})
+            self.assertIn(3, fake.artifacts)
+
+    def test_incomplete_cache_listing_blocks_otherwise_eligible_deletions(self):
+        fake = FakeGitHub(runs=[run_(1, 90)], artifacts=[artifact(2, 90, 1)])
+        fake.canned[("GET", f"/repos/{REPO}/actions/caches")] = [
+            (200, {}, b'{"total_count":1,"actions_caches":[]}')
+        ]
+        code, out = Env(fake).main("--json")
+        self.assertEqual(code, 1)
+        self.assertEqual(sum(json.loads(out)["deleted"].values()), 0)
+        self.assertEqual({method for method, _ in fake.calls}, {"GET"})
+
+    def test_new_activity_during_deletions_protects_later_categories(self):
+        class BusyGitHub(FakeGitHub):
+            def __call__(self, method, url, headers):
+                response = super().__call__(method, url, headers)
+                if method == "DELETE" and "/artifacts/" in url:
+                    self.runs[1]["status"] = "in_progress"
+                if method == "DELETE" and "/runs/" in url:
+                    self.caches[4]["last_accessed_at"] = ago(1)
+                return response
+
+        fake = BusyGitHub(runs=[run_(1, 90), run_(2, 90)], artifacts=[artifact(3, 90, 2)], caches=[cache(4, 90)])
+        code, out = Env(fake).main()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((set(fake.runs), set(fake.caches)), ({1}, {4}))
+        self.assertEqual(fake.artifacts, {})
+
+    def test_filtered_search_repeats_only_after_real_progress(self):
+        module = load()
+        for args, expected in ((("--dry-run",), 1), ((), 2)):
+            fake = FakeGitHub(runs=[run_(1, 90), run_(2, 90)])
+            with patch.object(module, "PER_PAGE", 1), patch.object(module, "FILTERED_RUN_RESULTS", 1):
+                code, out = Env(fake).main("--json", *args, module=module)
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["would_delete" if args else "deleted"]["runs"], expected)
+            self.assertEqual(len(fake.deleted("runs")), 0 if args else expected)
 
     def test_every_call_is_preceded_by_a_pause_and_the_token_never_leaks(self):
         fake = FakeGitHub(runs=[run_(1, 90)], artifacts=[artifact(2, 90, 1)], caches=[cache(3, 30)])
