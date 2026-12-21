@@ -84,7 +84,7 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
             "YUELINK_UPDATE_FORCE_PLATFORMS",
         }}
         env.update(overrides)
-        before = (ROOT / "tests/fixtures/update-manifest-v1.json").read_bytes() if raw is None else raw
+        before = json.dumps(self.manifest()).encode() if raw is None else raw
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "candidate.json"
             path.write_bytes(before)

@@ -11,8 +11,10 @@ or use --allow-rollback for a partial decrease. An already-upgraded client
 is not downgraded. A rollback build must use a higher version.
 
 --dry-run validates the planned update and prints a redacted JSON diff.
-Percentages include the implicit 100 when rollout is absent. Only a real
-write sets changed or force_policy_applied.
+Percentages include the implicit 100 when rollout is absent. The summary
+includes channel, percent, force platform count, and force-policy match.
+Only a real write sets changed or force_policy_applied. An encoded result
+over the manifest byte limit is write_failed, including on --dry-run.
 
 Environment (empty means absent):
   YUELINK_UPDATE_ROLLOUT_SALT
@@ -64,6 +66,8 @@ def load_verifier(path: Path):
 def _present(value: str | None) -> str | None:
     if value is None:
         return None
+    if not isinstance(value, str):
+        raise TypeError("rollout arguments must be strings")
     stripped = value.strip()
     return stripped or None
 
@@ -153,9 +157,12 @@ def apply_rollout(
 def validate_candidate(manifest: dict) -> None:
     # The unsigned candidate does not yet carry promotionEvidence. Check the
     # inputs we are about to edit without applying signed-manifest policy.
-    schema = manifest.get("schemaVersion", 1)
-    if type(schema) is not int or schema != 1:
+    if not isinstance(manifest, dict) or "sig" in manifest:
+        raise ValueError("expected an unsigned candidate")
+    if type(manifest.get("schemaVersion")) is not int or manifest["schemaVersion"] != 1:
         raise ValueError("candidate schemaVersion must be integer 1")
+    if manifest.get("channel") != "stable":
+        raise ValueError("candidate channel must be stable")
     # The ramp guard and public diff use this number even with a custom verifier.
     if "rollout" in manifest:
         rollout = manifest["rollout"]
@@ -171,12 +178,15 @@ def validate_candidate(manifest: dict) -> None:
     if not isinstance(platforms, dict) or not platforms:
         raise ValueError("candidate platforms must be a non-empty object")
     for name, asset in platforms.items():
-        if not name or name.strip() != name:
-            raise ValueError("candidate platform name must be non-empty and trimmed")
-        if (not isinstance(asset, dict)
-                or not isinstance(asset.get("url"), str) or not asset["url"].strip()
-                or not isinstance(asset.get("sha256"), str)
-                or not re.fullmatch("[0-9a-f]{64}", asset["sha256"])):
+        if not isinstance(name, str) or re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) is None:
+            raise ValueError("invalid candidate platform name")
+        if (
+            not isinstance(asset, dict)
+            or not isinstance(asset.get("url"), str)
+            or re.fullmatch(r"https://[^\s/?#]+/\S+", asset["url"]) is None
+            or not isinstance(asset.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", asset["sha256"]) is None
+        ):
             raise ValueError("candidate artifact requires a URL and SHA-256")
 
 
@@ -273,27 +283,46 @@ def main() -> int:
             forced = apply_force_policy(manifest, load_force_policy(args.force_policy))
             stage = "invalid_rollout"
             verifier._validate_rollout_extension(manifest)
-            diff = rollout_diff(original, manifest) if args.dry_run else None
-            if rollout or forced:
+            # Only expose bounded scalars, even with a custom verifier.
+            percent = manifest["rollout"]["percent"] if "rollout" in manifest else 100
+            platforms = manifest.get("forcePlatforms", [])
+            if type(percent) is not int or not 0 <= percent <= 100 or not isinstance(platforms, list):
+                raise ValueError("invalid rollout summary")
+            would_change = rollout or forced
+            diff = rollout_diff(original, manifest)
+            if would_change:
+                # Encoding is part of the write, including a preview that must
+                # refuse an over-limit result before any byte is published.
                 stage = "write_failed"
                 raw = encode_candidate(manifest)
                 if not args.dry_run:
                     write_candidate(args.manifest, raw)
     except (Exception, SystemExit) as exc:
         if summary:
-            details = {"dry_run": True} if args.dry_run else {}
-            return release_drift.diagnostic("update_rollout", 1, stage, changed=False, **details)
+            return release_drift.diagnostic(
+                "update_rollout", 1, stage, changed=False, dry_run=args.dry_run
+            )
         if isinstance(exc, SystemExit):
             raise
-        print(str(exc) if isinstance(exc, ValueError) else "cannot apply update rollout", file=sys.stderr)
-        return 1
-    if diff is not None:
-        return release_drift.diagnostic(
-            "update_rollout", 0, dry_run=True, changed=False, force_policy_applied=False,
-            would_change=rollout or forced, diff=diff,
+        print(
+            str(exc) if isinstance(exc, ValueError) else "cannot apply update rollout",
+            file=sys.stderr,
         )
-    if args.json:
-        return release_drift.diagnostic("update_rollout", 0, changed=rollout or forced, force_policy_applied=forced)
+        return 1
+    if summary:
+        return release_drift.diagnostic(
+            "update_rollout",
+            0,
+            dry_run=args.dry_run,
+            would_change=would_change,
+            changed=would_change and not args.dry_run,
+            channel="stable",
+            percent=percent,
+            force_platforms_count=len(platforms),
+            force_policy_matched=forced,
+            force_policy_applied=forced and not args.dry_run,
+            diff=diff,
+        )
     return 0
 
 
