@@ -112,6 +112,37 @@ class DiagnosticTests(unittest.TestCase):
         self.assertTrue(failed.errors)
         self.assertNotIn(file.name, str(failed.errors))
 
+    def test_bot_file_missing_after_enumeration(self) -> None:
+        vanished = self.root / "scripts/gone.py"
+        with patch.object(bot, "candidate_files", return_value=[vanished]):
+            result = bot.scan(self.root)
+        self.assertEqual(result.errors, ("scripts/gone.py: missing during scan",))
+
+    def test_bot_missing_or_linked_root_never_scans_the_target(self) -> None:
+        root = self.root / "private-fixture"
+        missing = self.diagnostic(BOT, str(root), "--json", status=1)
+        self.assertEqual(missing["errors"], ["scan root is missing"])
+        root.symlink_to(ROOT, target_is_directory=True)
+        linked = self.diagnostic(BOT, "--json", str(root), status=1)
+        self.assertEqual(linked["scanned"], 0)
+        self.assertEqual(linked["errors"], ["scan root is a symlink"])
+
+    def test_bot_detects_uppercase_suffix_and_rejects_null_bytes(self) -> None:
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        for index in range(bot.MIN_FILES):
+            (scripts / f"{index}.py").touch()
+        doc = scripts / "guide.MD"
+        doc.write_text("@yuetoo_bot", encoding="utf-8-sig")
+        clean = self.diagnostic(BOT, "--json", str(self.root))
+        self.assertEqual(clean["scanned"], bot.MIN_FILES + 1)
+        doc.write_text(bot.RETIRED_HANDLE.upper(), encoding="utf-8-sig")
+        (scripts / "0.py").write_bytes(bot.RETIRED_HANDLE.encode("utf-16-le"))
+        bad = self.diagnostic(BOT, str(self.root), "--json", status=1)
+        self.assertEqual(bad["hits"], [{"path": "scripts/guide.MD", "label": "retired-handle"}])
+        self.assertEqual(bad["errors"], ["scripts/0.py: null byte in UTF-8 text"])
+        self.assertNotIn(bot.RETIRED_HANDLE, str(bad).lower())
+
     def test_public_default_and_json(self) -> None:
         plain = self.cli(PUBLIC, str(BUILD))
         self.assertEqual(plain.stdout, "public build workflow self-check passed\n")
@@ -143,6 +174,32 @@ class DiagnosticTests(unittest.TestCase):
             "plan.yml",
             self.diagnostic(PUBLIC, "--json", str(entry), status=1)["issues"][0],
         )
+
+    def test_public_bom_and_missing_nested_reference_are_actionable(self) -> None:
+        entry = self.root / ".github/workflows/build.yml"
+        entry.parent.mkdir(parents=True)
+        for name in public.CALLED.values():
+            (entry.parent / name).write_text("jobs: {}\n", encoding="utf-8")
+        entry.write_bytes(b"\xef\xbb\xbf")
+        empty = self.diagnostic(PUBLIC, "--json", str(entry), status=1)
+        self.assertEqual(empty["issues"], ["public build workflow is empty: build.yml"])
+        entry.write_text("uses: ./.github/workflows/plan.yml\n", encoding="utf-8-sig")
+        plan = entry.with_name("plan.yml")
+        plan.write_text("# caller\n  uses : './.github/workflows/private-fixture.yml' # note\n")
+        bad = self.diagnostic(PUBLIC, str(entry), "--json", status=1)
+        self.assertEqual(bad["issues"], ["reusable workflow is missing: workflow (plan.yml:2)"])
+        plain = self.cli(PUBLIC, str(entry), status=1)
+        self.assertEqual(plain.stderr, f"::error::{bad['issues'][0]}\n")
+
+    def test_public_job_and_traversal_agree_on_quoted_references(self) -> None:
+        for quote in ("", "'", '"'):
+            with self.subTest(quote=quote):
+                call = f"    uses : {quote}./.github/workflows/plan.yml{quote}  # note\n"
+                text = f"  plan:\n{call}"
+                message = "build.yml plan job does not call plan.yml"
+                self.assertNotIn(message, public.issues(text))
+                self.assertIn(message, public.issues(text.replace("plan.yml", "plan.yml@ref")))
+                self.assertIn(message, public.issues(text.replace(": ", ":")))
 
     def test_malformed_pin_cannot_hide_among_valid_pins(self) -> None:
         text = "  GO_VERSION: '1.2.3'\n  GO_VERSION: '..'\n"

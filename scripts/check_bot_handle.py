@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import runpy
+import stat
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -97,7 +98,7 @@ def candidate_files(root: Path) -> list[Path]:
             found.extend(parent / name for name in dirs if (parent / name).is_symlink())
             for name in files:
                 file = parent / name
-                if file.suffix in SUFFIXES and (file.is_symlink() or file.is_file()):
+                if file.suffix.lower() in SUFFIXES:
                     found.append(file)
     return sorted(found)
 
@@ -112,24 +113,42 @@ def scan(root: Path) -> ScanResult:
     hits: list[Hit] = []
     errors: list[str] = []
     try:
-        if not root.is_dir():
-            return ScanResult((), (), ("scan root is not a directory",))
+        mode = root.lstat().st_mode
+    except FileNotFoundError:
+        return ScanResult((), (), ("scan root is missing",))
+    except (OSError, ValueError):
+        return ScanResult((), (), ("cannot inspect scan root",))
+    if stat.S_ISLNK(mode):
+        return ScanResult((), (), ("scan root is a symlink",))
+    if not stat.S_ISDIR(mode):
+        return ScanResult((), (), ("scan root is not a directory",))
+    try:
         candidates = candidate_files(root)
     except (OSError, ValueError, RecursionError):
         return ScanResult((), (), ("cannot enumerate scan files",))
     for file in candidates:
         relative = file.relative_to(root).as_posix()
         paths.append(relative)
-        if file.is_symlink():
-            errors.append(f"{relative}: symlink")
-            continue
         try:
+            mode = file.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                errors.append(f"{relative}: symlink")
+                continue
+            if not stat.S_ISREG(mode):
+                errors.append(f"{relative}: not a regular file")
+                continue
             text = file.read_text(encoding="utf-8")
         except UnicodeError:
             errors.append(f"{relative}: not utf-8")
             continue
+        except FileNotFoundError:
+            errors.append(f"{relative}: missing during scan")
+            continue
         except OSError:
             errors.append(f"{relative}: unreadable")
+            continue
+        if "\0" in text:
+            errors.append(f"{relative}: null byte in UTF-8 text")
             continue
         for label in needle_labels(text):
             hits.append(Hit(relative, label))
@@ -154,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     if as_json:
         args.remove("--json")
     if len(args) > 1 or (args and (not args[0].strip() or args[0].startswith("--"))):
-        usage = "usage: check_bot_handle.py [root]"
+        usage = "usage: check_bot_handle.py [root] [--json]"
         if as_json:
             print(json.dumps({"check": "bot_handle", "ok": False, "exit_code": 2,
                               "issues": [usage]}, sort_keys=True))

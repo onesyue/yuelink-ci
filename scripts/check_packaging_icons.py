@@ -27,6 +27,7 @@ import hashlib
 import json
 import plistlib
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -275,7 +276,7 @@ RC_ICON_RE = re.compile(
     re.IGNORECASE,
 )
 LINUX_CP_RE = re.compile(
-    r"""^\s*cp\s+(?:-\S+\s+)*["']?([^"'\s]+\.(?i:png|svg|ico|icns|bmp|webp))["']?\s+"""
+    r"""^\s*cp\s+(?:-\S+\s+)*("[^"]+"|'[^']+'|[^"'\s]+)\s+"""
     r"""["']?\$(?:\{APPDIR\}|APPDIR)(?=/|["'\s]|$)""",
 )
 
@@ -726,10 +727,17 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
     return manifest, by_path
 
 
+def _descriptor_lines(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8-sig")
+    if "\0" in text:
+        raise UnicodeError("null byte in packaging descriptor")
+    return text.splitlines()
+
+
 def _parse_inno_setup_icons(iss_path: Path) -> set[str]:
     found: set[str] = set()
     section = ""
-    for raw_line in iss_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in _descriptor_lines(iss_path):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith(";"):
             continue
@@ -759,7 +767,7 @@ def _parse_inno_setup_icons(iss_path: Path) -> set[str]:
 
 def _parse_runner_rc_icons(rc_path: Path) -> set[str]:
     found: set[str] = set()
-    for raw_line in rc_path.read_text(encoding="utf-8-sig").splitlines():
+    for raw_line in _descriptor_lines(rc_path):
         match = RC_ICON_RE.match(raw_line)
         if match:
             rel_rc = match.group(1).replace("\\", "/")
@@ -769,12 +777,14 @@ def _parse_runner_rc_icons(rc_path: Path) -> set[str]:
 
 def _parse_linux_script_icons(script_path: Path) -> set[str]:
     found: set[str] = set()
-    for raw_line in script_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in _descriptor_lines(script_path):
         if raw_line.lstrip().startswith("#"):
             continue
         match = LINUX_CP_RE.match(raw_line)
         if match:
-            found.add(_normalize_rel(match.group(1)))
+            source = match.group(1).strip("\"'")
+            if source.lower().endswith(tuple(ARTWORK_SUFFIXES)):
+                found.add(_normalize_rel(source))
     return found
 
 
@@ -840,26 +850,29 @@ def collect_packaging_inputs(
         raise PackagingIconError("\n".join(audit.problems))
     paths = set(audit.packaging_paths)
 
-    iss_path = _source_path(source_root, "windows/installer.iss")
-    if iss_path.is_file():
-        iss_icons = _parse_inno_setup_icons(iss_path)
-        if not iss_icons:
-            raise PackagingIconError("PACKAGING-SCAN-EMPTY: windows/installer.iss yielded no icons")
-        paths |= iss_icons
-
-    rc_path = _source_path(source_root, "windows/runner/Runner.rc")
-    if rc_path.is_file():
-        runner_icons = _parse_runner_rc_icons(rc_path)
-        if not runner_icons:
-            raise PackagingIconError("PACKAGING-SCAN-EMPTY: windows/runner/Runner.rc yielded no icons")
-        paths |= runner_icons
-
-    linux_script = _source_path(source_root, "scripts/build_linux.sh")
-    if linux_script.is_file():
-        linux_icons = _parse_linux_script_icons(linux_script)
-        if not linux_icons:
-            raise PackagingIconError("PACKAGING-SCAN-EMPTY: scripts/build_linux.sh yielded no icons")
-        paths |= linux_icons
+    for relative, parse in (
+        ("windows/installer.iss", _parse_inno_setup_icons),
+        ("windows/runner/Runner.rc", _parse_runner_rc_icons),
+        ("scripts/build_linux.sh", _parse_linux_script_icons),
+    ):
+        try:
+            descriptor = _source_path(source_root, relative)
+            try:
+                mode = descriptor.stat().st_mode
+            except FileNotFoundError:
+                continue  # Platform descriptors are optional until present.
+            if not stat.S_ISREG(mode):
+                raise PackagingIconError(f"PACKAGING-DESCRIPTOR-UNREADABLE: {relative} 必须是普通文件")
+            icons = parse(descriptor)
+        except UnicodeError as exc:
+            raise PackagingIconError(
+                f"PACKAGING-DESCRIPTOR-ENCODING: {relative} 必须是无空字节的 UTF-8 文本"
+            ) from exc
+        except OSError as exc:
+            raise PackagingIconError(f"PACKAGING-DESCRIPTOR-UNREADABLE: 无法读取 {relative}") from exc
+        if not icons:
+            raise PackagingIconError(f"PACKAGING-SCAN-EMPTY: {relative} yielded no icons")
+        paths |= icons
 
     for platform in ("macos", "ios"):
         plist = _source_path(source_root, f"{platform}/Runner/Info.plist")
