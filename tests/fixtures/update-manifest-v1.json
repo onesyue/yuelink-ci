@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-01-25T10:38:10Z",
+  "expiresAt": "2027-01-25T17:41:12Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "抗封锁更强、单端口限流零断流、切线秒级自愈。\n\n- **登录与订阅防黑洞竞速**：拆分多边缘网关发送前建连独立预算并优先启用动态签名镜像，订阅直连支持 2.5 秒交错对冲下载，彻底消除主域名被阻断时的登录与拉取卡顿。\n- **HY2 2.5 秒响应式零断流跳端口与丢包加权选路**：升级内核至 `mihomo 555e8c7f`，单 UDP 端口遇限流或黑洞满 2.5 秒即原地无锁跳端口不断流，修复 HY2 握手反馈并在自动选路中惩罚间歇丢包与高抖动节点。\n- **8 秒单向僵死快探与桌面切网原子重置**：有上行无下行满 8 秒即快速复核出口、自动组换线定向排空旧死连接（保留国内直连与 Fake-IP）、新线连通后 1 秒内清除异常提示，并统一桌面切网原子重置 QUIC 与加密 DNS 连接池。\n",
-  "notesEn": "Stronger anti-block failover, zero-drop port hopping, and faster self-healing.\n\n- **Blackhole-resilient login and hedged subscription sync**: Added per-gateway pre-send connect budgets with dynamic signed mirror priority for login, plus 2.5-second staggered hedging and pure-IP DoH naming for subscription fetches.\n- **2.5s reactive zero-drop HY2 port hopping and loss-aware routing**: Upgraded `mihomo` to `555e8c7f` with lock-free 2.5s reactive QUIC port hopping on unanswered packets, accurate first-read HY2 handshake failure accounting, and packet-loss/jitter penalties in `URLTest` scoring.\n- **8s traffic-stall fast detection and atomic desktop network reset**: Trigger immediate egress verification on unidirectional stalls, selectively drain dead-leaf flows while keeping `DIRECT` and Fake-IP state intact, clear degraded banners within 1 second after failover, and atomically reset QUIC and DoH/DoT pools on desktop network switches.\n",
+  "notes": "HY2 首包爆发更快、切网零卡顿、智能选路秒锁定。\n\n- **HY2 满血窗口与零噪声会话预热**：升级内核至 `mihomo 864cdbfb`，桌面与 Android HY2 接收窗口提升至 `16 / 32 MiB`（iOS `8 / 16 MiB`），启用 BBR `64` 初窗与启动期 ACK 聚合、无锁原子路由模式与零噪声出口预热、150ms 双栈快速回退及代理域名临期 DNS 预刷。\n- **跨网切换零顿挫**：消除切网首轮重置成功后的 15 秒多余退避等待，FFI 模式直调进程内重置并触发零噪声活跃出口预热，附带单次 600ms 后台路由稳定复刷。\n- **瞬时智能选路与秒级自愈**：首轮测得可用线路即刻完成切换并将超时节点二次确认移至后台异步执行，收紧选路滞回与出口异常复核（1.5s 复探、250ms 换线验证、80–200ms 故障转移间隔）。\n- **全并行连接 I/O 与极速界面响应**：并行化全平台启动配置读取并以 20ms 轮询本地就绪状态，首屏过渡收紧至 300ms 且消除切页闪烁，多架构 Go 内核支持 `GOCACHE` 预热后有界并行构建。\n",
+  "notesEn": "Faster HY2 initial burst, zero-stall network handoff, and instant Smart-Select lock-on.\n\n- **Full-window HY2 burst and zero-noise session pre-warm**: Upgraded `mihomo` to `864cdbfb` with `16 / 32 MiB` Hysteria2 QUIC receive windows on desktop & Android (`8 / 16 MiB` on iOS), initial BBR CWND `64` with startup ACK aggregation, lock-free atomic tunnel mode and zero-noise active outbound transport pre-warm, `150ms` Happy Eyeballs dual-stack fallback, and `10s` near-expiry proxy-host DNS prefetch.\n- **Zero-stall network switch**: Exited the transport handoff retry loop immediately upon first-attempt flush success instead of sleeping through 15 seconds of remaining backoff, bypassed redundant pre-FFI HTTP health probes on embedded FFI resets, triggered zero-noise active outbound pre-warm, and scheduled a single 600ms cancellable follow-up DNS settle flush.\n- **Instant Smart-Select lock-on and faster recovery**: Deferred 10-second timeout confirmation probes to background UI updates once a healthy primary candidate is measured, tightened hysteresis to 12ms / 10% / 10s (bypassed on explicit switch and degraded recovery), raised priority and total delay-probe concurrency (`8` / `16`), and tightened egress confirmation (`1.5s`), hedged 204 probing (`500ms`), post-switch verification (`250ms`), and native recovery retry jitter (`80–200ms`).\n- **Parallel startup I/O, electric UI motion, and parallel core builds**: Parallelized config-build and TUN-bypass I/O across desktop service, FFI, iOS, and reload paths while moving legacy ruleset cleanup post-start, tightened local readiness polling to `20ms`, shortened launch splash and list entrance windows to `300ms` (`YLMotion.fast`) without `0.0` tab-switch opacity flashes, and parallelized multi-target Go core builds in `setup.dart` after warming `GOCACHE`.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "5471faeaeb583115598c863df33bd3e6c0da24f214013c56601c29ec27c41ea1",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-android-arm64-v8a.apk"
+      "sha256": "5236b134416d5b4c2d638938381b3c4906446a1709067af1cba056f1bbb31bdb",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "b092feea26369de5077e2475fc02322b935d2809d56c09d7440fb102c9a715fb",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-android-armeabi-v7a.apk"
+      "sha256": "c34e692212613efbef6df0ff844a78b545b54a8f8d0b268d3ebde2c05c921dd9",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "f4d94bbaeaf31ccaf87672864c875c58790d2109c3894b031aec1257a941ad1b",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-android-universal.apk"
+      "sha256": "5ffa551f9edfb840c25056068aa6894f3f4030331d48c58de023bd90ea1eb7ac",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "a6e03241f5c79d3028b0f2656b007e06eb1609ec3cfcbbeb26b8263d15f5b16a",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-android-x86_64.apk"
+      "sha256": "0448c6566a384764872dc89dceb15bf55788df546a1e2550e0d0a9f1d9603d08",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "642bc2e5922abe0a9b391b986b68020171017febbc02bebecf93b95298efe3f9",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-ios.ipa"
+      "sha256": "12b1c0b6d40d2b5b0e33a1d61ac8a91d1f8a3cdce68cf10dfe14f92b845b8ebb",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "4b0349d6baa44ad3ee8111632a360fbfcadedddb663a082b1ab86b398deab4ba",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-linux-amd64.AppImage"
+      "sha256": "356727f39846e6dbe0b76d2d1e73911d65ef543a1317c8796fd80e4764664a40",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "88bfd644b5959fe749950a973946a3907848071a6bb2a852cf6fd4852b5a0c73",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-macos-universal.dmg"
+      "sha256": "d75e2f3a50290ecd83a319db4f6c1ed4634e385dfb166a8e65a664cef2e099b6",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "f5d3d5459274827bffe7f64cb1783c2a8847966326d443686c8b2e41da0e4d97",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-windows-amd64-portable.zip"
+      "sha256": "7fd01841951080ac1eab70099ea2e43176b0fe10498c2e6ce2dc44e94dacbc08",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "cdb93a8e92f0b41b2890fb50e87af39557773433132cc74376abcceaef750716",
-      "url": "https://yuetong.app/v1.3.261/YueLink-1.3.261-windows-amd64-setup.exe"
+      "sha256": "94b44914c98b42768e6d6a312a3f0dcd9cfc89f159fc89a777640b0717a6806a",
+      "url": "https://yuetong.app/v1.3.262/YueLink-1.3.262-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-21T10:38:10Z",
+  "publishedAt": "2026-12-21T17:41:12Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "c40a0de4213f9f39382676983aca273a3809e37cd56cc370b919c16e73f2fc14",
-  "sourceCommit": "0601434cfff7d70ee9306efbee29bd6ce23ca48f",
-  "version": "1.3.261",
+  "sha256SumsSha256": "f26c495c1a22d95ebeeef68bc5d5a365c3d45655b3c76214d5980eb3344790d5",
+  "sourceCommit": "1d5482fe9fd8b9d1e157b900ac54ab68966eacdc",
+  "version": "1.3.262",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "ff50ed8cbcae792b3de1b6f88e7b669c1ccf1427ad3bca113d7ce2ba527d8109",
-    "sha256SumsSha256": "c40a0de4213f9f39382676983aca273a3809e37cd56cc370b919c16e73f2fc14",
-    "payloadBundleSha256": "5a2dad68ddf8d914ff043cdbd4cf21e8e55fbeff4e8f1bfd5acb6c0a92beb6d7",
+    "candidateSha256": "b23d460131b43638adf3e24217718004910edcf4b3ba4b2aed616e032225d9fe",
+    "sha256SumsSha256": "f26c495c1a22d95ebeeef68bc5d5a365c3d45655b3c76214d5980eb3344790d5",
+    "payloadBundleSha256": "3a790aed5651a8559d7756c3aa07326aa70e4c4639a70a581a5c9c6598ca98d1",
     "payloadCount": 19
   },
-  "sig": "ed25519:hZ3GlFu4wQyAotGv54gFWxHpus9bgoJVh2ozhJ2JxvhE8Hx/t7cBQPQ+kRlh2mk91IlE88viI78cmoGVTDLwBQ=="
+  "sig": "ed25519:BitOYVu0EiTSgKIvfaE4E1FWuZf13mxTs0/w9nFRpYPsMqJJO0o+tw6JFzqUIgNRUmdnar7OhT1z0poWKLV6Aw=="
 }
