@@ -118,12 +118,11 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
                     "scripts/verify-update-manifest.py", "scripts/brand_literals.py", "scripts/release_drift.py",
                     "scripts/lib/client_support_policy.py", "scripts/constants.py"):
             shutil.copy2(ROOT / rel, self.ci / rel)
-        (self.ci / "tests/fixtures").mkdir(parents=True)
-        for f in (ROOT / "tests/fixtures").glob("update-manifest-v1*.json"):
-            shutil.copy2(f, self.ci / "tests/fixtures" / f.name)
+        # Recreate the archive as of 1.3.210. Later archives imply a rollback.
         fx = self.ci / "tests/fixtures"
-        fx.joinpath("update-manifest-v1.json").write_bytes(
-            (ROOT / "tests/fixtures/update-manifest-v1.3.210.json").read_bytes())
+        fx.mkdir(parents=True)
+        (fx / "update-manifest-v1.3.173.json").write_bytes(self.signed("1.3.173"))
+        (fx / "update-manifest-v1.json").write_bytes(self.signed("1.3.210"))
         self.g(self.ci, "checkout", "-q", "-b", "master")
         self.g(self.ci, "add", "-A")
         self.g(self.ci, "commit", "-q", "-S", "-m", "ci base")

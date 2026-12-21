@@ -12,9 +12,9 @@ tree; the change still lands as a reviewed, gated, signed commit.
 The replay-regression test derives its "previous root" fixture from the
 archive (newest versioned fixture), so no test constant is edited by hand.
 
-usage: advance-replay-floor.py MANIFEST [--check] [--json]
-  --check   print what would change, write nothing (exit 0 = would advance or no-op)
-  --json    change output only; combine with --check for a dry run
+usage: advance-replay-floor.py MANIFEST [--check | --dry-run] [--json]
+  --dry-run, --check   plan changes without writing (exit 0 = would advance or no-op)
+  --json               change output only; combine with --dry-run for a preview
 Exit: 0 advanced / already current, 2 refused.
 """
 from __future__ import annotations
@@ -53,9 +53,12 @@ class Refusal(SystemExit):
 def archived_versions(fixtures: Path = FIXTURES) -> list[tuple[int, int, int]]:
     out = []
     for path in fixtures.iterdir():
+        if path.name == FLOOR.name or not path.match("update-manifest-v*.json"):
+            continue
         match = ARCHIVE_RE.fullmatch(path.name)
-        if match and not path.is_symlink() and path.is_file():
-            out.append(tuple(int(part) for part in match.groups()))
+        if not match or path.is_symlink() or not path.is_file():
+            raise Refusal("invalid_archive", "expected a regular update-manifest-vX.Y.Z.json archive")
+        out.append(tuple(int(part) for part in match.groups()))
     return sorted(out)
 
 
@@ -69,12 +72,39 @@ def newest_archive(fixtures: Path = FIXTURES) -> Path:
 
 def read_input(path: Path, label: str) -> bytes:
     if path.is_symlink() or not path.is_file():
-        raise SystemExit(f"REFUSED: expected a regular file for {label}")
+        raise Refusal(f"invalid_{label}", f"expected a regular file for {label}")
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
-        raise SystemExit(f"REFUSED: {label} exceeds size limit")
+        raise Refusal(f"invalid_{label}", f"{label} exceeds size limit")
     return raw
+
+
+def check_archive(floor: dict, floor_raw: bytes, fixtures: Path, *, advancing: bool = False) -> None:
+    """A signed but restored older floor must not make a replay look current."""
+    versions = archived_versions(fixtures)
+    if not versions:
+        return
+    newest = versions[-1]
+    current = verifier._stable_version(floor.get("version"))
+    if current < newest:
+        raise Refusal("floor_rollback", "replay floor is below the newest archive")
+    version = ".".join(map(str, newest))
+    raw = read_input(fixtures / f"update-manifest-v{version}.json", "archive")
+    if current == newest:
+        # A previous advance may have published the archive before interruption.
+        if raw != floor_raw:
+            raise Refusal("archive_conflict", "floor archive exists with different bytes")
+        if not advancing:
+            raise Refusal("floor_rollback", "replay floor is already archived")
+        return
+    try:
+        previous = verifier.verify_historical_archive(raw)
+        if previous["version"] != version:
+            raise Refusal("invalid_archive", "archive name differs from signed version")
+        verifier._enforce_minimum(floor, previous)
+    except ValueError as exc:
+        raise Refusal("invalid_archive", "cannot verify the floor against the newest archive") from exc
 
 
 def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path, bytes]]:
@@ -83,16 +113,17 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
         raise Refusal("input_too_large", "replay floor input exceeds size limit")
     try:
         floor = verifier.verify_historical_archive(floor_raw)
-    except verifier.ManifestError as exc:
+        old_v = verifier._stable_version(floor.get("version"))
+    except ValueError as exc:
         raise Refusal("invalid_floor", str(exc)) from None
     try:
         manifest = verifier.verify(new_raw, minimum_raw=floor_raw)
-    except verifier.ManifestError as exc:
+        new_v = verifier._stable_version(manifest.get("version"))
+    except ValueError as exc:
         raise Refusal("manifest_rejected", str(exc)) from None
+    check_archive(floor, floor_raw, fixtures, advancing=new_v > old_v)
     if new_raw == floor_raw:
         return []
-    old_v = verifier._stable_version(floor["version"])
-    new_v = verifier._stable_version(manifest["version"])
     if new_v <= old_v:
         raise Refusal(
             "not_newer", f"{manifest['version']} is not newer than the floor {floor['version']}"
@@ -140,17 +171,18 @@ def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
 
 
 def main(argv: list[str]) -> int:
-    check = "--check" in argv
-    args = [arg for arg in argv if arg not in {"--check", "--json"}]
+    previews = argv.count("--check") + argv.count("--dry-run")
+    check = previews > 0
+    args = [arg for arg in argv if arg not in {"--check", "--dry-run", "--json"}]
     writes = []
     error = None
     issue = "usage"
     try:
         if (
             len(args) != 1 or not args[0].strip() or args[0].startswith("-")
-            or argv.count("--check") > 1 or argv.count("--json") > 1
+            or previews > 1 or argv.count("--json") > 1
         ):
-            raise SystemExit("usage: advance-replay-floor.py MANIFEST [--check] [--json]")
+            raise SystemExit("usage: advance-replay-floor.py MANIFEST [--check | --dry-run] [--json]")
         issue = "invalid_fixtures"
         if not os.environ.get("REPLAY_FLOOR_FIXTURES_DIR", ".").strip() or FIXTURES.is_symlink() or not FIXTURES.is_dir():
             raise SystemExit("REFUSED: invalid fixture directory")

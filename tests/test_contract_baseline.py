@@ -1,5 +1,6 @@
 """Bounded Git and subprocess tests for the trusted contract baseline path."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+FLOOR = ROOT / "tests/fixtures/update-manifest-v1.json"
 
 
 def load(name, filename):
@@ -36,7 +38,8 @@ class ContractBaselineTests(unittest.TestCase):
         self.git("config", "commit.gpgsign", "false")
         self.git("config", "core.hooksPath", "/dev/null")
         (self.root / "contract").write_text("v1\n")
-        self.git("add", "contract")
+        (self.root / "pubspec.yaml").write_text("version: 1.3.9+99\n")
+        self.git("add", "contract", "pubspec.yaml")
         self.git("commit", "-qm", "baseline")
         self.baseline = self.git("rev-parse", "HEAD")
 
@@ -126,6 +129,91 @@ class ContractBaselineTests(unittest.TestCase):
             ], self.root, log)
         self.assertEqual(result.returncode, 0)
         self.assertEqual((self.root / "worker.log").read_text().strip(), self.baseline)
+
+    def test_checks_committed_version_and_build_independently(self):
+        pubspec = self.root / "pubspec.yaml"
+        for version, error in (
+            ("1.3.10+100", None),
+            ("1.3.8+101", "version_rollback"),
+            ("1.4.0+98", "build_rollback"),
+            ("1.3.9+98", "build_rollback"),
+        ):
+            with self.subTest(version=version):
+                pubspec.write_text(f"version: {version}\n")
+                self.git("commit", "-qam", "candidate")
+                pubspec.write_text("version: 9.9.9+999\n")
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        BASELINE.validate_baseline(self.root, self.baseline)
+                else:
+                    BASELINE.validate_baseline(self.root, self.baseline)
+
+    def test_source_version_must_match_signed_baseline(self):
+        self.candidate()
+        with self.assertRaisesRegex(ValueError, "baseline_version_mismatch"):
+            BASELINE.validate_baseline(self.root, self.baseline, "1.3.8")
+
+    def test_signed_advance_and_invalid_reviewed_archive(self):
+        floor = self.root / FLOOR.name
+        previous = FLOOR.parent / "update-manifest-v1.3.210.json"
+        newer = FLOOR.parent / "update-manifest-v1.3.211.json"
+        floor.write_bytes(previous.read_bytes())
+        with patch.object(BASELINE, "FLOOR", floor):
+            self.assertEqual(BASELINE.select_baseline(newer), json.loads(newer.read_bytes())["sourceCommit"])
+            for raw, issue in (
+                (previous.read_bytes(), "floor_rollback"),
+                (b"x" * (BASELINE.GUARD.MAX_BYTES + 1), "invalid_archive"),
+            ):
+                (self.root / previous.name).write_bytes(raw)
+                with (
+                    self.subTest(issue=issue),
+                    patch.object(sys, "argv", ["contract-baseline.py", "--dry-run", "--json"]),
+                    patch.object(sys, "stdout", new_callable=io.StringIO) as output,
+                ):
+                    self.assertEqual(BASELINE.main(), 1)
+                    self.assertEqual(json.loads(output.getvalue())["issues"], [issue])
+
+    def test_rejects_malformed_or_ambiguous_pubspec_in_either_commit(self):
+        pubspec = self.root / "pubspec.yaml"
+        for version in ("1.3", "1.3.010+100", "1.3.10-rc+100", "1.3.10", "1.3.10+",
+                        "1.3.10+-1", "1.3.10+0", "1.3.10+01", "1.3.10+１２",
+                        "1.3.10+100\nversion: broken"):
+            with self.subTest(version=version):
+                pubspec.write_text(f"version: {version}\n")
+                self.git("commit", "-qam", "invalid")
+                with self.assertRaisesRegex(ValueError, "invalid_candidate_version"):
+                    BASELINE.validate_baseline(self.root, self.baseline)
+        bad = self.git("rev-parse", "HEAD")
+        pubspec.write_text("version: 1.3.10+100\n")
+        self.git("commit", "-qam", "valid")
+        with self.assertRaisesRegex(ValueError, "invalid_baseline_version"):
+            BASELINE.validate_baseline(self.root, bad)
+
+    def test_dry_run_uses_reviewed_minimum_and_redacts_failures(self):
+        path = self.root / "private.json"
+        current = FLOOR.read_bytes()
+        older = (FLOOR.parent / "update-manifest-v1.3.211.json").read_bytes()
+        for raw, code, issue in (
+            (current, 0, None),
+            (older, 1, "version_rollback"),
+            (current + b" ", 1, "same_version_conflict"),
+            (b"{", 1, "manifest_rejected"),
+        ):
+            with self.subTest(issue=issue):
+                path.write_bytes(raw)
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/contract-baseline.py"), "--dry-run",
+                     "--json", "--manifest", str(path)],
+                    capture_output=True, text=True, timeout=15, check=False,
+                )
+                self.assertEqual((result.returncode, result.stderr), (code, ""))
+                self.assertNotIn("private", result.stdout)
+                self.assertNotIn(json.loads(current)["sourceCommit"], result.stdout)
+                report = json.loads(result.stdout)
+                self.assertTrue(report["dry_run"])
+                self.assertEqual((report["exit_code"], report["ok"]), (code, code == 0))
+                self.assertEqual(report["issues"], [issue] if issue else [])
+                self.assertEqual(path.read_bytes(), raw)
 
     def test_missing_baseline_object_fails(self):
         self.candidate()
