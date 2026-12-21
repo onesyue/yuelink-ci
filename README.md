@@ -77,10 +77,8 @@ remote read. The script never deletes, overwrites or re-tags an immutable name.
 [sync-build.sh](sync-build.sh) `--check` validates that file. It does not copy
 a private template. Edit the public workflow in this repository.
 
-The public [key-recovery workflow](.github/workflows/backup-critical-workstation-keys.yml)
-is manual and hosted. The private counterpart supports an ephemeral recovery
-runner and a different script path; it is not an interchangeable duplicate.
-No new backup/drill task is introduced here.
+The public workstation key-recovery workflow has been retired and is not
+part of this repository. No new backup or drill task is introduced here.
 
 ## Actions permissions
 

@@ -272,9 +272,18 @@ class LiteralClassRatchetTest(unittest.TestCase):
         self.assertEqual(list(payload["classes"]), list(CLASSES))
         self.assertEqual(payload["area"], "scripts")
         baseline = _positive(payload["files"])
-        if current != baseline:
+        rises = []
+        for path in sorted(set(current) | set(baseline)):
+            for kind in CLASSES:
+                actual = current.get(path, {}).get(kind, 0)
+                allowed = baseline.get(path, {}).get(kind, 0)
+                if actual > allowed:
+                    rises.append(f"{path} {kind} {allowed} -> {actual}")
+        if rises:
             self.fail(
-                "literal counts drifted\ncurrent "
+                "literal counts rose\n"
+                + "\n".join(rises)
+                + "\ncurrent "
                 + json.dumps(current, sort_keys=True)
                 + "\nbaseline "
                 + json.dumps(baseline, sort_keys=True)

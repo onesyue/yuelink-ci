@@ -173,15 +173,14 @@ Actions repository/protected-environment Secrets hold `SRC_DEPLOY_KEY`,
 Public verification/recipient inputs are named
 `UPDATE_MANIFEST_ED25519_PUBLIC_KEY_B64`, `YUEOPS_KEYVAULT_BREAKGLASS_RECIPIENT`
 and `YUEOPS_KEYVAULT_VERIFIER_RECIPIENT`. Keep all secret values out of source,
-logs and artifacts; the existing manual recovery workflow emits ciphertext only.
+logs and artifacts. The public workstation key-recovery workflow is retired.
 
 ## Sources
 
 Consolidated from README.md at base `dda16708a19405d0822a1862fc2ecb6b5a2ec519`,
 [release.sh](../release.sh), [build workflow](../.github/workflows/build.yml),
-[source attestation](../.github/workflows/source-attestation.yml),
-[manifest watchdog](../.github/workflows/nightly.yml) and
-[key-recovery workflow](../.github/workflows/backup-critical-workstation-keys.yml).
+[source attestation](../.github/workflows/source-attestation.yml) and
+[manifest watchdog](../.github/workflows/nightly.yml).
 
 ## Required dial evidence
 
