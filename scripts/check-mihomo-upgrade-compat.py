@@ -7,6 +7,12 @@ ledger's declared base. When --source-root is used, a reviewed patch-id floor
 shipped in this repository is applied even if --previous-ledger is omitted.
 Source-ledger retired_backports alone cannot drop a floor patch-id.
 CI uses --fetch-ci-history to acquire the declared tag from canonical upstream.
+
+With --previous-ledger, optional config_keys arrays list supported dotted key
+paths. The new ledger can declare config_key_renames as an old-to-new object.
+Removing or renaming a key breaks compatibility. No rename is guessed.
+--diff-json reports validated pins, commit IDs and key names. A null config_keys
+diff means there was no comparable inventory. Use --json for counts only.
 """
 from __future__ import annotations
 
@@ -31,7 +37,8 @@ DEFAULT_FLOOR = (
     / "tests/fixtures/mihomo-upgrade-compat/reviewed-patch-floor.json"
 )
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
+TAG_RE = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+CONFIG_KEY_RE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
 GITLINK_RE = re.compile(r"^160000 ([0-9a-f]{40}) 0\tcore/mihomo$")
 REQUIRED_TOP = (
     "schema",
@@ -111,7 +118,10 @@ def _string(value: Any, label: str) -> str:
 
 def _sha(value: Any, label: str) -> str:
     text = _string(value, label)
-    _require(bool(SHA_RE.fullmatch(text)), f"{label} must be a full lowercase commit SHA")
+    _require(
+        bool(SHA_RE.fullmatch(text)) and text != "0" * 40,
+        f"{label} must be a nonzero full lowercase commit SHA",
+    )
     return text
 
 
@@ -119,6 +129,27 @@ def _tag(value: Any, label: str) -> str:
     text = _string(value, label)
     _require(bool(TAG_RE.fullmatch(text)), f"{label} must be a stable vX.Y.Z tag")
     return text
+
+
+def _version(tag: str) -> tuple[tuple[int, str], ...]:
+    # Canonical decimal components sort numerically by length, then digits.
+    return tuple((len(part), part) for part in tag[1:].split("."))
+
+
+def _check_config_keys(ledger: dict[str, Any]) -> None:
+    if "config_keys" not in ledger and "config_key_renames" not in ledger:
+        return
+    keys = ledger.get("config_keys")
+    if not isinstance(keys, list):
+        raise CompatError("config_keys must be an array")
+    renames = _mapping(ledger.get("config_key_renames", {}), "config_key_renames")
+    for key in [*keys, *renames, *renames.values()]:
+        _require(isinstance(key, str) and bool(CONFIG_KEY_RE.fullmatch(key)), "invalid config key path")
+    names = set(keys)
+    _require(len(names) == len(keys), "duplicate config key")
+    targets = set(renames.values())
+    _require(len(targets) == len(renames), "duplicate config rename target")
+    _require(not names.intersection(renames) and targets <= names, "inconsistent config_key_renames")
 
 
 def _entries(value: Any, label: str) -> list[dict[str, Any]]:
@@ -154,13 +185,15 @@ def inspect(ledger: dict[str, Any]) -> None:
     _require(upstream.get("channel") == "Meta", "upstream channel must remain Meta")
     stable = _tag(upstream.get("stable_tag"), "stable_tag")
     latest = _tag(upstream.get("latest_stable_tag"), "latest_stable_tag")
-    _sha(upstream.get("base"), "base")
+    _require(_version(stable) <= _version(latest), "latest_stable_tag precedes stable_tag")
+    base = _sha(upstream.get("base"), "base")
     assessed = _sha(upstream.get("assessed_meta_head"), "assessed_meta_head")
-    compare = upstream.get("assessment_compare_url")
-    if isinstance(compare, str) and compare:
+    if "assessment_compare_url" in upstream:
+        compare = _string(upstream["assessment_compare_url"], "assessment_compare_url")
+        expected = f"{UPSTREAM_URL.removesuffix('.git')}/compare/{stable}...{latest}"
         _require(
-            stable in compare and latest in compare,
-            "assessment_compare_url must mention stable_tag and latest_stable_tag",
+            compare.partition("#")[0].partition("?")[0] == expected,
+            "assessment_compare_url must compare stable_tag to latest_stable_tag",
         )
     pin = _sha(fork.get("pinned_head"), "pinned_head")
     ahead = fork.get("ahead_by")
@@ -175,9 +208,11 @@ def inspect(ledger: dict[str, Any]) -> None:
     _require(ahead == len(order), "ahead_by must match commit_order")
     _require(len(order) == len(set(order)), "commit_order contains duplicate SHAs")
     _require(set(order) == set(commits), "commit_order must equal classified fork commits")
-    if ahead == 0 or (pin == assessed and not commits):
+    if ahead == 0 or pin == assessed:
         raise CompatError("upstream tag adopted without a patch-preserving rebase")
+    _require(base not in commits, "declared base cannot be a fork commit")
     _require(order[-1] == pin, "commit_order must end at pinned_head")
+    _check_config_keys(ledger)
     # Ledger behind_by is a claim only. Ancestry versus the declared base is
     # verified separately when history is available; missing history fails closed.
 
@@ -346,21 +381,75 @@ def enforce_floor(computed: dict[str, str], floor: dict[str, Any]) -> None:
         )
 
 
-def validate_transition(current: dict[str, Any], previous: dict[str, Any]) -> None:
-    """Optional ledger-to-ledger check. Intent text is not a retention proof."""
+def _config_diff(current: dict[str, Any], previous: dict[str, Any]) -> dict[str, Any] | None:
+    renames = current.get("config_key_renames", {})
+    if "config_keys" not in previous or "config_keys" not in current:
+        _require(not renames, "config_key_renames requires a previous config_keys inventory")
+        return None
+    old, new = set(previous["config_keys"]), set(current["config_keys"])
+    removed, added = old - new, new - old
+    _require(
+        set(renames) <= removed and set(renames.values()) <= added,
+        "config_key_renames must map removed keys to new keys",
+    )
+    return {
+        "added": sorted(added.difference(renames.values())),
+        "removed": sorted(removed.difference(renames)),
+        "renamed": renames,
+    }
+
+
+def validate_transition(
+    current: dict[str, Any], previous: dict[str, Any], *, diff: dict[str, Any] | None = None,
+) -> None:
+    """Report all breaking changes together. Only the reviewed floor proves patch retention."""
     inspect(current)
     inspect(previous)
-    current_upstream = _mapping(current.get("upstream"), "upstream")
-    previous_upstream = _mapping(previous.get("upstream"), "upstream")
-    if current_upstream.get("stable_tag") != previous_upstream.get("stable_tag"):
-        _require(
-            current_upstream.get("base") != previous_upstream.get("base"),
-            "stable_tag advanced without changing the rebase base",
+    old, new = previous["upstream"], current["upstream"]
+    before, after = previous["commit_order"], current["commit_order"]
+    breaking: dict[str, str] = {}
+    if _version(new["stable_tag"]) < _version(old["stable_tag"]):
+        breaking["stable_tag_downgrade"] = "stable_tag cannot move backwards"
+    if old["stable_tag"] == new["stable_tag"]:
+        if old["base"] != new["base"]:
+            breaking["base_changed"] = "declared base changed for the same stable_tag"
+    elif old["base"] == new["base"]:
+        breaking["base_unchanged"] = "stable_tag changed without changing the rebase base"
+    if old["base"] == new["base"] and before[-1] == after[-1] and set(before) != set(after):
+        breaking["commit_range_changed"] = "commit set changed for the same base and pinned_head"
+
+    keys = _config_diff(current, previous)
+    if keys is None:
+        if "config_keys" in previous:
+            breaking["config_keys_missing"] = "missing current config_keys inventory"
+    else:
+        if keys["removed"]:
+            breaking["config_keys_removed"] = "removed config keys: " + ", ".join(keys["removed"])
+        if keys["renamed"]:
+            pairs = (f"{src} -> {dst}" for src, dst in sorted(keys["renamed"].items()))
+            breaking["config_keys_renamed"] = "renamed config keys: " + ", ".join(pairs)
+
+    if diff is not None:
+        common = set(before).intersection(after)
+        diff.update(
+            pins={
+                field: {"before": previous[group][field], "after": current[group][field]}
+                for group, fields in (
+                    ("upstream", ("stable_tag", "base", "latest_stable_tag", "assessed_meta_head")),
+                    ("fork", ("pinned_head",)),
+                )
+                for field in fields if previous[group][field] != current[group][field]
+            },
+            commits={
+                "added": [sha for sha in after if sha not in common],
+                "removed": [sha for sha in before if sha not in common],
+                "reordered": [sha for sha in before if sha in common] != [sha for sha in after if sha in common],
+            },
+            config_keys=keys,
+            breaking=list(breaking),
         )
-    # Intent strings are not sufficient to prove patch retention after a rebase.
-    # They can still catch an explicit previous-ledger comparison when SHAs
-    # were rewritten but the source claims the same work. The reviewed patch-id
-    # floor is the authority that cannot be waived from the source ledger.
+    if breaking:
+        raise CompatError("; ".join(breaking.values()))
 
 
 def check_source_root(
@@ -370,6 +459,7 @@ def check_source_root(
     *,
     fetch_ci_history: bool = False,
     counts: dict[str, int] | None = None,
+    diff: dict[str, Any] | None = None,
 ) -> None:
     ledger = load_ledger(source_root / LEDGER_RELATIVE)
     inspect(ledger)
@@ -414,18 +504,26 @@ def check_source_root(
         if counts is not None:
             counts["floor_verified"] = 1
     if previous is not None:
-        validate_transition(ledger, previous)
+        validate_transition(ledger, previous, diff=diff)
 
 
-def _summary(counts: dict[str, int], code: int) -> int:
-    print(json.dumps({"check": "mihomo_upgrade_compat", "counts": counts, "exit_code": code}, sort_keys=True))
+def _summary(counts: dict[str, int], code: int, diff: dict[str, Any] | None = None) -> int:
+    report: dict[str, Any] = {"check": "mihomo_upgrade_compat", "counts": counts, "exit_code": code}
+    if diff is not None:
+        report["diff"] = diff or None
+    print(json.dumps(report, sort_keys=True))
     return code
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--summary-json", "--json", action="store_true", help="emit only redacted check counts")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--summary-json", "--json", action="store_true", help="emit only redacted check counts")
+    output.add_argument(
+        "--diff-json", action="store_true",
+        help="emit pin, commit and config key changes as JSON (requires --previous-ledger)",
+    )
     parser.add_argument("--source-root", type=Path, help="YueLink checkout containing the ledger and gitlink")
     parser.add_argument(
         "--fetch-ci-history",
@@ -445,21 +543,26 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="reviewed patch-id floor (default: the shipped fixture when using --source-root)",
     )
-    if "--json" in argv or "--summary-json" in argv:
+    if any(flag in argv for flag in ("--json", "--summary-json", "--diff-json")):
         try:
             with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
                 args = parser.parse_args(argv)
         except SystemExit as exc:
-            return _summary({"usage": 1}, 0 if exc.code == 0 else 2)
+            diff_only = "--diff-json" in argv and "--json" not in argv and "--summary-json" not in argv
+            return _summary({"usage": 1}, 0 if exc.code == 0 else 2, {} if diff_only else None)
     else:
         args = parser.parse_args(argv)
+    diff: dict[str, Any] | None = {} if args.diff_json else None
+    json_output = args.summary_json or args.diff_json
+    if args.diff_json and args.previous_ledger is None:
+        return _summary({"usage": 1}, 2, diff)
     if args.fetch_ci_history and args.source_root is None:
-        if args.summary_json:
-            return _summary({"usage": 1}, 2)
+        if json_output:
+            return _summary({"usage": 1}, 2, diff)
         parser.error("--fetch-ci-history requires --source-root")
     if args.source_root is None and args.ledger is None:
-        if args.summary_json:
-            return _summary({"usage": 1}, 2)
+        if json_output:
+            return _summary({"usage": 1}, 2, diff)
         parser.print_usage(sys.stderr)
         return 2
     counts: dict[str, int] = {}
@@ -471,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
             floor = args.floor if args.floor is not None else DEFAULT_FLOOR
             check_source_root(
                 args.source_root, previous, floor_path=floor,
-                fetch_ci_history=args.fetch_ci_history, counts=counts,
+                fetch_ci_history=args.fetch_ci_history, counts=counts, diff=diff,
             )
         else:
             stage = "ledger"
@@ -486,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
             counts.update(ledger_verified=1, commits=len(ledger["commit_order"]))
             if previous is not None:
                 stage = "transition"
-                validate_transition(ledger, previous)
+                validate_transition(ledger, previous, diff=diff)
             # --ledger without a mihomo history cannot enforce the patch-id floor
             # or declared-base ancestry; that is an incomplete admission, not a pass
             # over those gates. The CLI still reports structural inspection only.
@@ -499,13 +602,13 @@ def main(argv: list[str] | None = None) -> int:
         if previous is not None:
             counts["transition_verified"] = 1
     except (CompatError, OSError, UnicodeError, subprocess.SubprocessError) as exc:
-        if args.summary_json:
+        if json_output:
             counts[f"{stage}_rejected"] = 1
-            return _summary(counts, 1)
+            return _summary(counts, 1, diff)
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
-    if args.summary_json:
-        return _summary(counts, 0)
+    if json_output:
+        return _summary(counts, 0, diff)
     print("PASS: mihomo ledger is internally consistent and patch-preserving")
     return 0
 

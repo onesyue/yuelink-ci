@@ -302,6 +302,162 @@ class MihomoUpgradeCompatTests(unittest.TestCase):
         with self.assertRaisesRegex(self.checker.CompatError, "base"):
             self.checker.validate_transition(self.ledger, previous)
 
+    def test_stable_pins_are_canonical_and_ordered_numerically(self) -> None:
+        upstream = self.ledger["upstream"]
+        upstream["assessment_compare_url"] += "?diff=split#files"
+        self.checker.inspect(self.ledger)
+        del upstream["assessment_compare_url"]
+        upstream.update(stable_tag="v1.9.0", latest_stable_tag="v1.10.0")
+        self.checker.inspect(self.ledger)
+        for field, value in (
+            ("stable_tag", "v01.9.0"), ("stable_tag", "v1.09.0"),
+            ("stable_tag", "v1.9.00"), ("stable_tag", "v1.9.0-rc1"),
+            ("stable_tag", "1.9.0"), ("stable_tag", "v1.9.0\n"),
+            ("latest_stable_tag", "v1.010.0"), ("latest_stable_tag", "v1.8.999"),
+            ("latest_stable_tag", None), ("latest_stable_tag", True),
+            ("assessment_compare_url", "https://github.com/MetaCubeX/mihomo/compare/v1.9.0...v1.10.01"),
+            ("assessment_compare_url", "https://github.com/MetaCubeX/mihomo/compare/v1.10.0...v1.9.0"),
+            ("assessment_compare_url", "https://github.com/MetaCubeX/mihomo/compare/a...b#/compare/v1.9.0...v1.10.0"),
+        ):
+            with self.subTest(field=field, value=value), self.assertRaises(self.checker.CompatError):
+                self.checker.inspect({**self.ledger, "upstream": {**upstream, field: value}})
+
+    def test_commit_pins_reject_null_shas_and_inconsistent_patch_trains(self) -> None:
+        for value in (None, 123, "abcd1234", "A" * 40, "a" * 41, sha(0), sha(2) + "\n"):
+            with self.subTest(value=value), self.assertRaises(self.checker.CompatError):
+                ledger = deepcopy(self.ledger)
+                ledger["commit_order"][-1] = ledger["fork"]["pinned_head"] = value
+                ledger["backport_commits"][0]["sha"] = value
+                self.checker.inspect(ledger)
+        for field, value in (
+            ("base", sha(0)), ("base", sha(1)), ("base", sha(4)),
+            ("assessed_meta_head", sha(0)), ("assessed_meta_head", sha(4)),
+        ):
+            with self.subTest(field=field, value=value), self.assertRaises(self.checker.CompatError):
+                ledger = deepcopy(self.ledger)
+                ledger["upstream"][field] = value
+                self.checker.inspect(ledger)
+
+    def compare_ledgers(self, previous: dict, *flags: str) -> subprocess.CompletedProcess[str]:
+        root = self.scratch()
+        write_json(root / "old.json", previous)
+        write_json(root / "new.json", self.ledger)
+        return run_checker("--ledger", root / "new.json", "--previous-ledger", root / "old.json", *flags)
+
+    def test_diff_reports_valid_upgrade_and_additions_without_ledger_text(self) -> None:
+        previous = deepcopy(self.ledger)
+        previous["config_keys"] = ["dns.enable"]
+        self.ledger["config_keys"] = ["tun.enable", "dns.enable", "allow-lan"]
+        self.ledger["upstream"].update(stable_tag="v1.19.34", base=sha(101))
+        del self.ledger["upstream"]["assessment_compare_url"]
+        self.ledger["fork"]["pinned_head"] = sha(5)
+        self.ledger["commit_order"] = [sha(2), sha(1), sha(3), sha(5)]
+        self.ledger["backport_commits"][0].update(sha=sha(5), intent="private intent")
+        result = self.compare_ledgers(previous, "--diff-json")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertNotIn("private", result.stdout)
+        self.assertEqual(json.loads(result.stdout), {
+            "check": "mihomo_upgrade_compat", "exit_code": 0,
+            "counts": {"commits": 4, "ledger_verified": 1, "transition_verified": 1},
+            "diff": {
+                "pins": {
+                    "stable_tag": {"before": "v1.19.31", "after": "v1.19.34"},
+                    "base": {"before": sha(100), "after": sha(101)},
+                    "pinned_head": {"before": sha(4), "after": sha(5)},
+                },
+                "commits": {"added": [sha(5)], "removed": [sha(4)], "reordered": True},
+                "config_keys": {"added": ["allow-lan", "tun.enable"], "removed": [], "renamed": {}},
+                "breaking": [],
+            },
+        })
+
+    def test_diff_does_not_infer_config_changes_from_legacy_ledgers(self) -> None:
+        previous = deepcopy(self.ledger)
+        for additions in ({}, {"config_keys": ["mode"]}):
+            self.ledger.update(additions)
+            result = self.compare_ledgers(previous, "--diff-json")
+            self.assertEqual(result.returncode, 0)
+            self.assertEqual(json.loads(result.stdout)["diff"], {
+                "pins": {}, "commits": {"added": [], "removed": [], "reordered": False},
+                "config_keys": None, "breaking": [],
+            })
+
+    def test_fixed_base_and_pin_cannot_describe_a_different_commit_set(self) -> None:
+        previous = deepcopy(self.ledger)
+        self.ledger["commit_order"][0] = self.ledger["runtime_commits"][0]["sha"] = sha(7)
+        result = self.compare_ledgers(previous, "--diff-json")
+        self.assertEqual(result.returncode, 1)
+        diff = json.loads(result.stdout)["diff"]
+        self.assertEqual(diff["breaking"], ["commit_range_changed"])
+        self.assertEqual(diff["commits"], {"added": [sha(7)], "removed": [sha(1)], "reordered": False})
+
+    def test_removed_and_renamed_keys_are_separate_breaking_changes(self) -> None:
+        previous = {**self.ledger, "config_keys": ["dns.enable", "old-key", "mode"]}
+        self.ledger.update(config_keys=["new-key", "mode", "dns.enabled"],
+                           config_key_renames={"old-key": "new-key"})
+        result = self.compare_ledgers(previous, "--diff-json")
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        report = json.loads(result.stdout)
+        self.assertEqual(report["exit_code"], 1)
+        self.assertEqual(report["counts"]["transition_rejected"], 1)
+        self.assertEqual(report["diff"]["config_keys"], {
+            "added": ["dns.enabled"], "removed": ["dns.enable"], "renamed": {"old-key": "new-key"},
+        })
+        self.assertEqual(report["diff"]["breaking"], ["config_keys_removed", "config_keys_renamed"])
+        plain = self.compare_ledgers(previous)
+        self.assertEqual(plain.returncode, 1)
+        self.assertIn("removed config keys: dns.enable", plain.stderr)
+        self.assertIn("old-key -> new-key", plain.stderr)
+        for flag in ("--json", "--summary-json"):
+            summary = self.compare_ledgers(previous, flag)
+            self.assertEqual((summary.returncode, summary.stderr), (1, ""))
+            self.assertEqual(json.loads(summary.stdout), {k: v for k, v in report.items() if k != "diff"})
+
+    def test_transition_rejects_downgrade_moved_tag_and_missing_inventory(self) -> None:
+        previous = {**deepcopy(self.ledger), "config_keys": ["mode"]}
+        del self.ledger["upstream"]["assessment_compare_url"]
+        self.ledger["upstream"]["base"] = sha(101)
+        for tag, reason in (("v1.19.31", "base_changed"), ("v1.9.99", "stable_tag_downgrade")):
+            with self.subTest(tag=tag):
+                self.ledger["upstream"]["stable_tag"] = tag
+                result = self.compare_ledgers(previous, "--diff-json")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout)["diff"]["breaking"], [reason, "config_keys_missing"])
+
+    def test_malformed_config_inventories_and_renames_are_rejected(self) -> None:
+        previous = {**self.ledger, "config_keys": ["a", "b"]}
+        for keys, renames in (
+            (None, {}), ("a", {}), (["a", "a"], {}), ([""], {}), (["a..b"], {}),
+            (["a\n"], {}), ([{}], {}), (["c"], []), (["c"], {"a": []}),
+            (["c"], {"a": "c", "b": "c"}), (["c"], {"a": "missing"}),
+            (["a", "c"], {"a": "c"}), (["c"], {"unknown": "c"}), (["b"], {"a": "b"}),
+        ):
+            with self.subTest(keys=keys, renames=renames), self.assertRaises(self.checker.CompatError):
+                self.checker.validate_transition(
+                    {**self.ledger, "config_keys": keys, "config_key_renames": renames}, previous,
+                )
+
+    def test_diff_json_usage_and_malformed_inputs_are_redacted(self) -> None:
+        path = self.scratch() / "private.json"
+        write_json(path, self.ledger)
+        bad = path.with_name("invalid.json")
+        bad.write_text('{"private":1,"private":2}', encoding="utf-8")
+        for args, code, reason in (
+            (("--ledger", path), 2, "usage"),
+            (("--ledger", path, "--previous-ledger"), 2, "usage"),
+            (("--ledger", path, "--previous-ledger", bad), 1, "previous_rejected"),
+            (("--ledger", bad, "--previous-ledger", path), 1, "ledger_rejected"),
+        ):
+            with self.subTest(reason=reason):
+                result = run_checker("--diff-json", *args)
+                self.assertEqual((result.returncode, result.stderr), (code, ""))
+                self.assertEqual(json.loads(result.stdout), {
+                    "check": "mihomo_upgrade_compat", "exit_code": code, "counts": {reason: 1}, "diff": None,
+                })
+        conflict = run_checker("--diff-json", "--json", "--ledger", path, "--previous-ledger", path)
+        self.assertEqual(conflict.returncode, 2)
+        self.assertNotIn("diff", json.loads(conflict.stdout))
+
     def test_cli_without_arguments_is_usage_only(self) -> None:
         result = subprocess.run(
             ["python3", str(SCRIPT)],
@@ -472,6 +628,23 @@ class MihomoHistoryAndFloorTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(self.checker.CompatError, "history unavailable"):
             self.checker.check_source_root(parent, floor_path=self.floor_path())
+
+    def test_source_diff_checks_history_and_floor_before_reporting_a_rename(self) -> None:
+        previous = self.root / "previous.json"
+        write_json(previous, {**self.fork["ledger"], "config_keys": ["tun.old"]})
+        ledger = {**self.fork["ledger"], "config_keys": ["tun.new"], "config_key_renames": {"tun.old": "tun.new"}}
+        parent = populated_source(self.root / "source", self.fork, ledger)
+        args = ("--diff-json", "--source-root", parent, "--previous-ledger", previous, "--floor")
+        rejected = run_checker(*args, self.floor_path({"schema": 1, "patch_ids": [sha(7)]}))
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIsNone(json.loads(rejected.stdout)["diff"])
+        result = run_checker(*args, self.floor_path())
+        self.assertEqual((result.returncode, result.stderr), (1, ""))
+        report = json.loads(result.stdout)
+        self.assertEqual(report["counts"]["history_verified"], 1)
+        self.assertEqual(report["counts"]["floor_verified"], 1)
+        self.assertEqual(report["diff"]["breaking"], ["config_keys_renamed"])
+        self.assertEqual(report["diff"]["config_keys"]["renamed"], {"tun.old": "tun.new"})
 
     def ci_source(self, *, shallow: bool = False) -> Path:
         parent = populated_source(self.root / "ci", self.fork)
