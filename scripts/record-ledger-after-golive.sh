@@ -155,10 +155,10 @@ only_paths_changed() { # only_paths_changed REPO RANGE ledger|floor ; prints str
 }
 
 all_signed() { # all_signed REPO RANGE
-  local s
+  local target_repo="$1" range="$2" s
   while read -r s; do
     [ "$s" = G ] || return 1
-  done < <(git -C "$repo" log --format=%G? "$2")
+  done < <(git -C "$target_repo" log --format=%G? "$range")
   return 0
 }
 
@@ -230,20 +230,20 @@ wait_lane_checks() { # wait_lane_checks REPO LANE SHA
   done
 }
 
-# Bring YUETO_ROOT up to origin/master before recording, so the ledger commit
+# Bring REPO up to origin/master before recording, so the ledger/floor commit
 # is a fast-forward. Only a clean master checkout is moved.
 sync_master() { # sync_master REPO : fast-forward a clean master checkout to origin/master
-  fetch_master "$1"
-  local head origin_head
-  head="$(git -C "$1" rev-parse HEAD)"
-  origin_head="$(git -C "$1" rev-parse origin/master)"
+  local repo="$1" head origin_head
+  fetch_master "$repo"
+  head="$(git -C "$repo" rev-parse HEAD)"
+  origin_head="$(git -C "$repo" rev-parse origin/master)"
   [ "$head" = "$origin_head" ] && return 0
-  if git -C "$YUETO_ROOT" merge-base --is-ancestor "$head" "$origin_head"; then
-    [ "$(git -C "$1" symbolic-ref -q --short HEAD || true)" = master ] ||
-      fail "$1 is behind origin/master and not on master; update it first"
-    [ -z "$(git -C "$1" status --porcelain --untracked-files=no)" ] ||
-      fail "$1 is behind origin/master with local changes; clean it first"
-    git -C "$1" merge -q --ff-only origin/master || fail "cannot fast-forward $1"
+  if git -C "$repo" merge-base --is-ancestor "$head" "$origin_head" 2>/dev/null; then
+    [ "$(git -C "$repo" symbolic-ref -q --short HEAD || true)" = master ] ||
+      fail "$repo is behind origin/master and not on master; update it first"
+    [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] ||
+      fail "$repo is behind origin/master with local changes; clean it first"
+    git -C "$repo" merge -q --ff-only origin/master || fail "cannot fast-forward $repo"
   fi
 }
 

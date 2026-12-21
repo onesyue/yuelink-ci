@@ -5,7 +5,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -399,6 +402,270 @@ class PinPlanTests(unittest.TestCase):
                         pin.plan(b"{}", repo)
         finally:
             self.identity.start()
+
+
+def _extract_shell_function(script_text: str, name: str) -> str:
+    lines = script_text.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(f"{name}() {{"))
+    captured = [lines[start]]
+    if lines[start].rstrip().endswith("}") and "{" in lines[start]:
+        # Single-line function definition like `fail() { ...; }`
+        if lines[start].count("{") == lines[start].count("}"):
+            return lines[start]
+    for line in lines[start + 1 :]:
+        captured.append(line)
+        if line == "}":
+            break
+    return "\n".join(captured)
+
+
+class SyncMasterAndPolicyQuickTests(unittest.TestCase):
+    GIT_ID = (
+        "-c",
+        "user.name=Lane",
+        "-c",
+        "user.email=lane@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    )
+
+    def _init_repo_with_origin(self, root: Path, name: str, filename: str) -> tuple[Path, Path]:
+        origin = root / f"origin-{name}.git"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", "-b", "master", str(origin)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        clone = root / name
+        clone.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", "-b", "master", str(clone)], check=True)
+        _run(clone, "remote", "add", "origin", str(origin))
+        (clone / filename).write_text("base\n", encoding="utf-8")
+        _run(clone, "add", filename)
+        _run(clone, *self.GIT_ID, "commit", "-q", "-m", f"{name} base")
+        _run(clone, "push", "-q", "-u", "origin", "master")
+        return origin, clone
+
+    def _advance_origin(self, root: Path, origin: Path, tag: str) -> str:
+        writer = root / f"writer-{tag}"
+        subprocess.run(
+            ["git", "clone", "-q", "--local", str(origin), str(writer)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        (writer / f"{tag}.txt").write_text(f"{tag}\n", encoding="utf-8")
+        _run(writer, "add", f"{tag}.txt")
+        _run(writer, *self.GIT_ID, "commit", "-q", "-m", f"advance {tag}")
+        _run(writer, "push", "-q", "origin", "master")
+        return subprocess.check_output(
+            ["git", "-C", str(writer), "rev-parse", "HEAD"], text=True
+        ).strip()
+
+    def _invoke_sync_master(self, yueto_root: Path, target_repo: Path) -> subprocess.CompletedProcess[str]:
+        script_text = (ROOT / "scripts/record-ledger-after-golive.sh").read_text(encoding="utf-8")
+        harness = "\n".join(
+            [
+                "set -euo pipefail",
+                _extract_shell_function(script_text, "fail"),
+                _extract_shell_function(script_text, "fetch_master"),
+                _extract_shell_function(script_text, "sync_master"),
+                'sync_master "$1"',
+            ]
+        )
+        return subprocess.run(
+            ["bash", "-c", harness, "_", str(target_repo)],
+            env={**os.environ, "YUETO_ROOT": str(yueto_root)},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_sync_master_fast_forwards_disjoint_ci_repo_and_preserves_safety_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _origin_yueto, yueto = self._init_repo_with_origin(root, "yueto", "release.yaml")
+            origin_ci, ci = self._init_repo_with_origin(root, "yuelink-ci", "README.md")
+            new_ci_sha = self._advance_origin(root, origin_ci, "floor-bump")
+
+            # Verify the CI commit SHA does NOT exist in YUETO_ROOT.
+            missing_in_yueto = subprocess.run(
+                ["git", "-C", str(yueto), "cat-file", "-e", f"{new_ci_sha}^{{commit}}"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(missing_in_yueto.returncode, 0)
+
+            # 1. Dirty CI checkout behind origin/master must fail closed.
+            (ci / "README.md").write_text("dirty\n", encoding="utf-8")
+            dirty_res = self._invoke_sync_master(yueto, ci)
+            self.assertNotEqual(dirty_res.returncode, 0)
+            self.assertIn("with local changes", dirty_res.stderr)
+            _run(ci, "checkout", "--", "README.md")
+
+            # 2. Non-master CI checkout behind origin/master must fail closed.
+            _run(ci, "checkout", "-q", "-b", "lane/side")
+            branch_res = self._invoke_sync_master(yueto, ci)
+            self.assertNotEqual(branch_res.returncode, 0)
+            self.assertIn("not on master", branch_res.stderr)
+            _run(ci, "checkout", "-q", "master")
+
+            # 3. Clean master CI checkout behind origin/master fast-forwards cleanly.
+            ok_res = self._invoke_sync_master(yueto, ci)
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+            head_after = subprocess.check_output(
+                ["git", "-C", str(ci), "rev-parse", "HEAD"], text=True
+            ).strip()
+            self.assertEqual(head_after, new_ci_sha)
+
+            # 4. Ahead local commit on CI master is left untouched.
+            (ci / "local.txt").write_text("ahead\n", encoding="utf-8")
+            _run(ci, "add", "local.txt")
+            _run(ci, *self.GIT_ID, "commit", "-q", "-m", "ahead")
+            ahead_sha = subprocess.check_output(
+                ["git", "-C", str(ci), "rev-parse", "HEAD"], text=True
+            ).strip()
+            ahead_res = self._invoke_sync_master(yueto, ci)
+            self.assertEqual(ahead_res.returncode, 0, ahead_res.stderr)
+            self.assertEqual(
+                subprocess.check_output(["git", "-C", str(ci), "rev-parse", "HEAD"], text=True).strip(),
+                ahead_sha,
+            )
+
+    def test_check_policy_portable_yuelink_resolution_and_quick_git_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            workspace = base / "workspace"
+            ci_repo = workspace / "yuelink-ci"
+            (ci_repo / "scripts").mkdir(parents=True)
+            (ci_repo / ".github/workflows").mkdir(parents=True)
+            (ci_repo / "tests").mkdir(parents=True)
+            shutil.copy2(ROOT / "scripts/check-policy.sh", ci_repo / "scripts/check-policy.sh")
+            (ci_repo / ".github/workflows/policy-ci.yml").write_text("name: Policy\non: push\njobs: {}\n")
+            (ci_repo / "scripts/sample.sh").write_text("#!/usr/bin/env bash\necho ok\n")
+            (ci_repo / "tests/test_sample.py").write_text(
+                "import unittest\nclass SampleTest(unittest.TestCase):\n"
+                "    def test_ok(self):\n        self.assertTrue(True)\n"
+            )
+
+            bin_dir = base / "bin"
+            bin_dir.mkdir()
+            trace = base / "trace.jsonl"
+            for tool in ("python3", "actionlint", "shellcheck", "sync-build.sh"):
+                dest = (ci_repo if tool == "sync-build.sh" else bin_dir) / tool
+                dest.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, os, sys\n"
+                    "from pathlib import Path\n"
+                    "cmd = [Path(sys.argv[0]).name, *sys.argv[1:]]\n"
+                    "if cmd[0] == 'python3':\n"
+                    "    if os.environ.get('STUB_PYTHON_CI') == '1':\n"
+                    "        raise SystemExit(0)\n"
+                    f"    os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])\n"
+                    "if cmd == ['actionlint', '-version']:\n"
+                    "    print('1.7.12')\n"
+                    "    raise SystemExit(0)\n"
+                    "if cmd[0] == 'sync-build.sh' and len(cmd) >= 3:\n"
+                    "    cmd.append((Path(cmd[2]) / 'marker').read_text().strip())\n"
+                    "with open(os.environ['TRACE'], 'a') as f:\n"
+                    "    print(json.dumps(cmd), file=f)\n"
+                )
+                dest.chmod(0o755)
+            (ci_repo / "scripts/check_bot_handle.py").write_text("raise SystemExit(0)\n")
+
+            def make_yuelink(path: Path, label: str, seed: Path | None = None) -> Path:
+                if seed is not None:
+                    shutil.copytree(seed, path)
+                else:
+                    path.mkdir(parents=True)
+                    subprocess.run(["git", "init", "-q", "-b", "master", str(path)], check=True)
+                (path / "marker").write_text(label + "\n")
+                _run(path, "add", "marker")
+                _run(path, *self.GIT_ID, "commit", "-q", "-m", label)
+                _run(path, "update-ref", "refs/remotes/origin/master", "HEAD")
+                return path
+
+            sibling_yl = make_yuelink(workspace / "yuelink", "sibling")
+            explicit_yl = make_yuelink(base / "explicit-yuelink", "explicit", seed=sibling_yl)
+            yueto_yl = make_yuelink(base / "umbrella/yuelink", "yueto-root", seed=sibling_yl)
+
+            base_env = {
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "TRACE": str(trace),
+                "GITHUB_ACTIONS": "false",
+                "HOME": str(base / "empty-home"),
+            }
+            base_env.pop("YUELINK_CHECKOUT", None)
+            base_env.pop("YUETO_ROOT", None)
+
+            ci_env = {**base_env, "STUB_PYTHON_CI": "1"}
+
+            # 1. Explicit YUELINK_CHECKOUT wins over sibling ../yuelink.
+            trace.write_text("")
+            res = subprocess.run(
+                ["bash", str(ci_repo / "scripts/check-policy.sh"), "ci"],
+                cwd=ci_repo,
+                env={**ci_env, "YUELINK_CHECKOUT": str(explicit_yl), "YUETO_ROOT": str(base / "umbrella")},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cmds = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertTrue(any(c[0] == "sync-build.sh" and c[-1] == "explicit" for c in cmds), cmds)
+
+            # 2. Sibling ../yuelink wins when YUELINK_CHECKOUT is unset.
+            trace.write_text("")
+            res = subprocess.run(
+                ["bash", str(ci_repo / "scripts/check-policy.sh"), "ci"],
+                cwd=ci_repo,
+                env={**ci_env, "YUETO_ROOT": str(base / "umbrella")},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cmds = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertTrue(any(c[0] == "sync-build.sh" and c[-1] == "sibling" for c in cmds), cmds)
+
+            # 3. YUETO_ROOT/yuelink wins when running from an isolated worktree without sibling ../yuelink.
+            shutil.rmtree(sibling_yl)
+            trace.write_text("")
+            res = subprocess.run(
+                ["bash", str(ci_repo / "scripts/check-policy.sh"), "ci"],
+                cwd=ci_repo,
+                env={**ci_env, "YUETO_ROOT": str(yueto_yl.parent)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cmds = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertTrue(any(c[0] == "sync-build.sh" and c[-1] == "yueto-root" for c in cmds), cmds)
+
+            # 4. Git quick mode lints only changed shell scripts and runs targeted tests.
+            subprocess.run(["git", "init", "-q", "-b", "master", str(ci_repo)], check=True)
+            _run(ci_repo, "add", ".")
+            _run(ci_repo, *self.GIT_ID, "commit", "-q", "-m", "base")
+            _run(ci_repo, "update-ref", "refs/remotes/origin/master", "HEAD")
+            (ci_repo / "scripts/sample.sh").write_text("#!/usr/bin/env bash\necho changed\n")
+            (ci_repo / "tests/test_sample.py").write_text(
+                "import unittest\nclass SampleTest(unittest.TestCase):\n"
+                "    def test_changed(self):\n        self.assertEqual(1 + 1, 2)\n"
+            )
+            trace.write_text("")
+            quick_res = subprocess.run(
+                ["bash", str(ci_repo / "scripts/check-policy.sh"), "quick"],
+                cwd=ci_repo,
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(quick_res.returncode, 0, quick_res.stderr)
+            quick_cmds = [json.loads(line) for line in trace.read_text().splitlines()]
+            self.assertIn(["shellcheck", "--severity=warning", "scripts/sample.sh"], quick_cmds)
+            self.assertFalse(any(c[0] == "actionlint" for c in quick_cmds), quick_cmds)
+            self.assertIn("Ran 1 test", quick_res.stderr)
 
 
 if __name__ == "__main__":
