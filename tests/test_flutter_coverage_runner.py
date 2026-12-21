@@ -59,6 +59,8 @@ class CoverageDiagnosticsTests(unittest.TestCase):
         data = self.diagnostic("--lcov", str(self.trace), "--min-line-percent=0", code=1)
         self.assertIsNone(data["line_percent"])
         self.assertFalse(data["thresholds"]["line_percent"]["passed"])
+        self.assertEqual(data["thresholds"]["line_percent"]["reason"],
+                         data["thresholds"]["lines_found"]["reason"])
 
     def test_exact_minimum_and_next_decimal(self):
         self.trace.write_text("SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
@@ -66,9 +68,31 @@ class CoverageDiagnosticsTests(unittest.TestCase):
             data = self.diagnostic("--lcov", self.trace, "--min-line-percent", minimum, code=code)
             self.assertEqual(data["thresholds"]["line_percent"]["passed"], code == 0)
 
+    def test_coverage_boundaries_report_failure_without_rounding(self):
+        for hits, minimum, code in ((0, "0", 0), (0, "0.000001", 1),
+                                    (1, "33.333333", 0), (1, "33.333334", 1), (3, "100", 0)):
+            with self.subTest(hits=hits, minimum=minimum):
+                counters = "".join(f"DA:{i},{int(i <= hits)}\n" for i in range(1, 4))
+                self.trace.write_text(f"SF:lib/a.dart\n{counters}end_of_record\n")
+                data = self.diagnostic("--lcov", self.trace, "--min-line-percent", minimum, code=code)
+                check = data["thresholds"]["line_percent"]
+                self.assertEqual(check["passed"], code == 0)
+                self.assertEqual(data["per_file"]["lib/a.dart"]["lines_hit"], hits)
+                if code:
+                    self.assertIn("覆盖率", check["reason"])
+                    self.assertEqual(check["minimum"], float(minimum))
+                    self.assertLess(check["actual"], check["minimum"])
+                else:
+                    self.assertNotIn("reason", check)
+
     def test_json_does_not_expose_input_path(self):
         data = self.diagnostic("--lcov", self.trace.parent / "private-value", code=1)
         self.assertNotIn("private-value", json.dumps(data))
+        self.assertEqual(data["error_type"], "FileNotFoundError")
+        self.assertIn("不存在", data["error"])
+        directory = self.diagnostic("--lcov", self.trace.parent, code=1)
+        self.assertIn("目录", directory["error"])
+        self.assertNotIn(str(self.trace.parent), json.dumps(directory))
 
     def test_unicode_in_a_machine_message_cannot_hide_a_failure(self):
         self.trace.write_text('{"type":"testDone","result":"failure","message":"a\u2028b"}\n')
@@ -352,6 +376,8 @@ m.main()
         self.assertEqual(tests["minimum"], RUNNER.MINIMUM_TESTS)
         self.assertLess(tests["actual"], tests["minimum"])
         self.assertFalse(tests["passed"])
+        self.assertEqual(data["error"], tests["reason"])
+        self.assertIn("测试", tests["reason"])
 
     def test_merge_success_requires_matching_lcov(self):
         for fault in ("MERGE_MISSING", "MERGE_DRIFT"):
@@ -360,7 +386,11 @@ m.main()
                 result = self.run_gate("--json", COVERAGE_JOB_SHARD=f"0/{len(self.plan['groups'])}",
                                        FIXTURE_GROUPS="1", **{fault: "1"})
                 self.assertEqual(result.returncode, 1)
-                self.assertFalse(json.loads(result.stdout)["ok"])
+                data = json.loads(result.stdout)
+                self.assertFalse(data["ok"])
+                if fault == "MERGE_MISSING":
+                    self.assertIn("LCOV", data["error"])
+                    self.assertNotIn(str(self.root), result.stdout)
                 self.assertFalse((self.root / "coverage/lcov.info").exists())
                 receipt = json.loads((self.root / "coverage/source-gate/execution.json").read_text())
                 self.assertEqual(receipt["status"], "INCOMPLETE")
@@ -373,6 +403,19 @@ m.main()
         self.assertTrue(data["thresholds"]["inventory_files"]["passed"])
         self.assertIsNone(data["thresholds"]["tests_observed"]["passed"])
         self.assertIsNone(data["thresholds"]["lines_found"]["passed"])
+
+    def test_retry_missing_coverage_identifies_attempt_without_input_path(self):
+        target = "test/services/rotating_log_file_test.dart"
+        groups = self.prepare_timeout_groups()
+        index = groups.index([target])
+        result = self.run_gate(
+            "--json", SINGLE_FAULT=target, BEFORE_TIMEOUT="", MISSING_COVERAGE="1",
+            COVERAGE_JOB_SHARD=f"{index}/{len(groups)}", FIXTURE_GROUPS="1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["error_type"], "FileNotFoundError")
+        self.assertIn(f"{index}.retry", data["error"])
+        self.assertNotIn(str(self.root), result.stdout)
 
     def reviewed_filename_corpus(self):
         # Use every formal filename and group with source-bound fixture bytes.

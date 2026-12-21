@@ -152,9 +152,15 @@ class PackageRatchetTests(unittest.TestCase):
                 self.compare("--json", head=path, code=1)
         self.compare("--json", base=self.root / "absent", code=1)
 
-    def test_package_sources_remain_out_of_scope_for_single_trace(self):
-        result = json.loads(self.invoke("--json", "--lcov", HEAD, code=1))
-        self.assertIn("escaped", result["error"])
+    def test_single_trace_attributes_package_sources_and_rejects_escapes(self):
+        result = json.loads(self.invoke("--json", "--lcov", HEAD))
+        self.assertIn("packages/new/lib/a.dart", result["per_file"])
+        self.assertIn("packages/core/lib/src/store.dart", result["per_file"])
+        self.assertIn("new", result["per_package"])
+        escaped = self.trace("outside", "SF:/outside/lib/file.dart\nDA:1,1\nend_of_record\n")
+        refused = json.loads(self.invoke("--json", "--lcov", escaped, code=1))
+        self.assertIn("escaped", refused["error"])
+        self.assertNotIn("per_file", refused)
 
     def test_invalid_arguments_never_start_a_run(self):
         for args in (
