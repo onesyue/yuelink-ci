@@ -34,9 +34,9 @@ class PullRequestBaseTests(unittest.TestCase):
             # Keep the fetch offline. It must request exactly the supplied object.
             fake_git = Path(tmp, "git")
             fake_git.write_text(
-                '#!/bin/sh\nif [ "$1" = fetch ]; then\n'
-                '  test "$*" = "fetch --no-tags --depth=1 origin $BASE_SHA" || exit 9\n'
-                '  echo "fetch $BASE_SHA"\nelse\n  exec "$REAL_GIT" "$@"\nfi\n'
+                '#!/bin/sh\ncase " $* " in\n  *" fetch "*)\n'
+                '    test "$*" = "-c http.connectTimeout=15 -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 fetch --no-tags --depth=1 origin $BASE_SHA" || exit 9\n'
+                '    echo "fetch $BASE_SHA" ;;\n  *)\n    exec "$REAL_GIT" "$@" ;;\nesac\n'
             )
             fake_git.chmod(0o755)
             git = shutil.which("git")

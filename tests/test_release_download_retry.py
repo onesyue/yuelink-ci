@@ -128,6 +128,15 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((attempts, sleeps), (2, ["5"]))
         self.assertIn("transport retry 1/4: SSL_ERROR_SYSCALL", result.stderr)
+        for fault, label in [
+            ("Operation too slow. Less than 1024 bytes/sec transferred the last 20 seconds", "low-speed timeout"),
+            ("Connection timed out after 15000 milliseconds", "connect timeout"),
+        ]:
+            with self.subTest(fault=fault):
+                res, att, slp = self.invoke([GIT_ERROR + fault], fetch=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual((att, slp), (2, ["5"]))
+                self.assertIn(f"transport retry 1/4: {label}", res.stderr)
         for error in ["SSL certificate problem: certificate has expired", "The requested URL returned error: 503"]:
             with self.subTest(error=error):
                 result, attempts, sleeps = self.invoke([GIT_ERROR + error], fetch=True)

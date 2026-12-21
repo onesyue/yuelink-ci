@@ -295,6 +295,7 @@ class ReleaseSourceSnapshotFetchTests(unittest.TestCase):
                     "-c", "http.version=HTTP/1.1",
                     "-c", "credential.helper=",
                     "-c", "credential.helper=!gh auth git-credential",
+                    "-c", "http.connectTimeout=15",
                     "-c", "http.lowSpeedLimit=1000",
                     "-c", "http.lowSpeedTime=60",
                     "fetch", "--filter=blob:none", "--depth=1", "--quiet", "--no-tags",

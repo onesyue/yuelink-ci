@@ -178,6 +178,18 @@ def release_transport_class(stderr: bytes, *, download: bool) -> str | None:
     if re.fullmatch(r"(?:(?:LibreSSL|OpenSSL) SSL_connect: )?SSL_ERROR_SYSCALL"
                     r"(?: in connection to [^\s]+)?", message):
         return "SSL_ERROR_SYSCALL"
+    if not download:
+        if re.fullmatch(
+            r"Operation too slow\. Less than [0-9]+ bytes/sec transferred the last [0-9]+ seconds",
+            message,
+        ):
+            return "low-speed timeout"
+        if re.fullmatch(
+            r"(?:Failed to connect to [^\r\n]+: Timeout was reached|"
+            r"Connection timed out after [0-9]+ milliseconds)",
+            message,
+        ):
+            return "connect timeout"
     return None
 
 
@@ -223,12 +235,28 @@ def stop(process: subprocess.Popen) -> None:
     process.wait()
 
 
+def _inject_git_http_config(env: dict[str, str]) -> None:
+    raw_count = env.get("GIT_CONFIG_COUNT", "0")
+    base = int(raw_count) if raw_count.isdigit() else 0
+    pairs = (
+        ("http.connectTimeout", str(_LIMITS["GIT_HTTP_CONNECT_TIMEOUT_SECONDS"])),
+        ("http.lowSpeedLimit", str(_LIMITS["GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND"])),
+        ("http.lowSpeedTime", str(_LIMITS["GIT_HTTP_LOW_SPEED_TIME_SECONDS"])),
+    )
+    for offset, (key, value) in enumerate(pairs):
+        env[f"GIT_CONFIG_KEY_{base + offset}"] = key
+        env[f"GIT_CONFIG_VALUE_{base + offset}"] = value
+    env["GIT_CONFIG_COUNT"] = str(base + len(pairs))
+
+
 def execute(argv: list[str], timeout: float) -> tuple[int, bytes, bytes]:
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # gh 2.102 opens one extra TLS session to cafe.github.com for telemetry.
         # A release read keeps its retries on the API host only.
         env = os.environ.copy()
         env["GH_TELEMETRY"] = "disabled"
+        if argv[:1] == ["git"]:
+            _inject_git_http_config(env)
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out,
                                    stderr=err, start_new_session=True, env=env)
         deadline = time.monotonic() + timeout

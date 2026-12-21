@@ -443,8 +443,9 @@ def contract_issues(
         ('[ "$remote_state" = exists ]', 2),
         ('git verify-tag "$TAG"', 1),
         ("--depth=1", 1),
-        ('-c "http.lowSpeedLimit=', 1),
-        ('-c "http.lowSpeedTime=', 1),
+        ('-c "http.connectTimeout=', 2),
+        ('-c "http.lowSpeedLimit=', 2),
+        ('-c "http.lowSpeedTime=', 2),
     ):
         if release.count(marker) != expected_count:
             issues.append(

@@ -60,7 +60,12 @@ class ReleaseTagLookupRetryTests(unittest.TestCase):
         for call in calls:
             self.assertEqual(
                 call,
-                ["ls-remote", "--exit-code", "--tags", "origin", "refs/tags/v9.8.7"],
+                [
+                    "-c", "http.connectTimeout=15",
+                    "-c", "http.lowSpeedLimit=1024",
+                    "-c", "http.lowSpeedTime=20",
+                    "ls-remote", "--exit-code", "--tags", "origin", "refs/tags/v9.8.7",
+                ],
             )
         return result, calls, sleeps
 

@@ -154,9 +154,12 @@ def donor_can_run_offline_checker(path: Path) -> bool:
     spec.loader.exec_module(checker)
     try:
         ledger = checker.load_ledger(path / "docs/governance/mihomo-fork-ledger.json")
+        floor = checker.load_floor(ROOT / FLOOR_RELATIVE)
         upstream = ledger["upstream"]
         if any(key not in upstream for key in checker.REQUIRED_UPSTREAM):
             return False
+        donor_pin = ledger["fork"]["pinned_head"]
+        floor_pin = floor.get("pinned_head")
         tag = f"refs/tags/{upstream['stable_tag']}^{{commit}}"
     except (checker.CompatError, KeyError, TypeError):
         return False
@@ -164,7 +167,26 @@ def donor_can_run_offline_checker(path: Path) -> bool:
         ["git", "-C", str(path / "core/mihomo"), "rev-parse", "--verify", "--quiet", tag],
         capture_output=True, text=True, check=False,
     )
-    return probe.returncode == 0
+    if probe.returncode != 0:
+        return False
+    if isinstance(floor_pin, str) and donor_pin != floor_pin:
+        behind_floor = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(path / "core/mihomo"),
+                "merge-base",
+                "--is-ancestor",
+                donor_pin,
+                floor_pin,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if behind_floor.returncode == 0:
+            return False
+    return True
 
 
 def attach_mihomo_history(workspace: Path, donor: Path) -> None:
@@ -388,6 +410,97 @@ class ToolsCheckoutLayoutSimulationTests(unittest.TestCase):
                     "PASS: mihomo ledger is internally consistent and patch-preserving",
                     result.stdout,
                 )
+            finally:
+                remove_yuelink_workspace(workspace, donor)
+
+    def test_reviewed_floor_enforces_thunderclap_patch_on_local_mihomo_history(self) -> None:
+        donor = Path(os.environ.get("YUELINK_SOURCE", "/Users/j/Projects/yueto/yuelink")).resolve()
+        mihomo = donor / "core/mihomo"
+        ledger_file = donor / "docs/governance/mihomo-fork-ledger.json"
+        floor = json.loads((ROOT / FLOOR_RELATIVE).read_text(encoding="utf-8"))
+        floor_pin = floor["pinned_head"]
+        base_sha = floor["base"]
+        stable_tag = floor["stable_tag"]
+        if not (ledger_file.is_file() and mihomo.exists()):
+            self.skipTest("no local YueLink checkout with core/mihomo history")
+        for ref in (f"refs/tags/{stable_tag}^{{commit}}", f"{floor_pin}^{{commit}}", f"{floor_pin}~1^{{commit}}"):
+            probe = subprocess.run(
+                ["git", "-C", str(mihomo), "rev-parse", "--verify", "--quiet", ref],
+                capture_output=True, text=True, check=False,
+            )
+            if probe.returncode != 0:
+                self.skipTest(f"local core/mihomo lacks {ref}")
+        prev_pin = subprocess.check_output(
+            ["git", "-C", str(mihomo), "rev-parse", f"{floor_pin}~1"],
+            text=True,
+        ).strip()
+        paths = assert_minimal_tools_checkout(
+            self, tools_checkout_step(WORKFLOW.read_text(encoding="utf-8"))
+        )
+        with tempfile.TemporaryDirectory() as raw:
+            workspace = Path(raw) / "workspace"
+            add_yuelink_workspace(workspace, donor)
+            try:
+                tools = workspace / ".mihomo-upgrade-compat-tools"
+                materialize_tools_checkout(tools, paths)
+                ws_ledger_path = workspace / "docs/governance/mihomo-fork-ledger.json"
+                ledger = json.loads(ws_ledger_path.read_text(encoding="utf-8"))
+                if ledger["upstream"]["base"] != base_sha:
+                    self.skipTest("local YueLink ledger is on a different upstream rebase base")
+                rev_prev = subprocess.check_output(
+                    ["git", "-C", str(mihomo), "rev-list", "--reverse", f"{base_sha}..{prev_pin}"],
+                    text=True,
+                ).split()
+                if set(rev_prev).issubset(set(ledger["commit_order"])):
+                    # Verify pre-advance pin fails closed (1 missing patch-id).
+                    stale_ledger = json.loads(json.dumps(ledger))
+                    stale_ledger["fork"]["pinned_head"] = prev_pin
+                    stale_ledger["fork"]["ahead_by"] = len(rev_prev)
+                    stale_ledger["commit_order"] = rev_prev
+                    keep = set(rev_prev)
+                    for bucket in ("runtime_commits", "assurance_commits", "backport_commits"):
+                        stale_ledger[bucket] = [c for c in stale_ledger[bucket] if c["sha"] in keep]
+                    ws_ledger_path.write_text(json.dumps(stale_ledger), encoding="utf-8")
+                    subprocess.run(
+                        ["git", "-C", str(workspace), "update-index", "--cacheinfo", f"160000,{prev_pin},core/mihomo"],
+                        check=True,
+                    )
+                    stale_res = subprocess.run(
+                        offline_checker_command(),
+                        cwd=workspace,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(stale_res.returncode, 1, stale_res.stdout + stale_res.stderr)
+                    self.assertIn("1 reviewed floor patch-id(s) missing", stale_res.stderr)
+
+                    # Verify advancing ledger + gitlink to floor_pin passes.
+                    rev_cur = [*rev_prev, floor_pin]
+                    cur_ledger = json.loads(json.dumps(stale_ledger))
+                    cur_ledger["fork"]["pinned_head"] = floor_pin
+                    cur_ledger["fork"]["ahead_by"] = len(rev_cur)
+                    cur_ledger["commit_order"] = rev_cur
+                    cur_ledger["runtime_commits"].append(
+                        {"sha": floor_pin, "intent": "Reviewed floor commit admission check"}
+                    )
+                    ws_ledger_path.write_text(json.dumps(cur_ledger), encoding="utf-8")
+                    subprocess.run(
+                        ["git", "-C", str(workspace), "update-index", "--cacheinfo", f"160000,{floor_pin},core/mihomo"],
+                        check=True,
+                    )
+                    cur_res = subprocess.run(
+                        offline_checker_command(),
+                        cwd=workspace,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(cur_res.returncode, 0, cur_res.stdout + cur_res.stderr)
+                    self.assertIn(
+                        "PASS: mihomo ledger is internally consistent and patch-preserving",
+                        cur_res.stdout,
+                    )
             finally:
                 remove_yuelink_workspace(workspace, donor)
 

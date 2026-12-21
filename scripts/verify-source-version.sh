@@ -82,11 +82,17 @@ fi
 # partial stdout, so only inspect a file after git show succeeds.
 stage=metadata
 metadata="$(mktemp -d)"
+git_connect_timeout="$(python3 "$script_dir/constants.py" GIT_HTTP_CONNECT_TIMEOUT_SECONDS)"
+git_low_speed_limit="$(python3 "$script_dir/constants.py" GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND)"
+git_low_speed_time="$(python3 "$script_dir/constants.py" GIT_HTTP_LOW_SPEED_TIME_SECONDS)"
 read_source_file() {
   local name=$1 attempt
   for attempt in 1 2 3 4; do
     if git -C "$repo" \
         -c http.version=HTTP/1.1 \
+        -c "http.connectTimeout=$git_connect_timeout" \
+        -c "http.lowSpeedLimit=$git_low_speed_limit" \
+        -c "http.lowSpeedTime=$git_low_speed_time" \
         -c credential.helper= \
         -c 'credential.helper=!gh auth git-credential' \
         show "${tagged_commit}:$name" > "$metadata/$name" 2>/dev/null; then

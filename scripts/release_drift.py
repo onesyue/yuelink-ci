@@ -139,9 +139,20 @@ def main():
     stage = "source_history"
     try:
         if not args.no_fetch:
-            subprocess.run(['git', 'fetch', '--quiet', '--tags', 'origin',
-                            'refs/heads/master:refs/remotes/origin/master'],
-                           cwd=args.repo, check=True, capture_output=True)
+            subprocess.run(
+                [
+                    'git',
+                    '-c', f"http.connectTimeout={_LIMITS['GIT_HTTP_CONNECT_TIMEOUT_SECONDS']}",
+                    '-c', f"http.lowSpeedLimit={_LIMITS['GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND']}",
+                    '-c', f"http.lowSpeedTime={_LIMITS['GIT_HTTP_LOW_SPEED_TIME_SECONDS']}",
+                    'fetch', '--quiet', '--tags', 'origin',
+                    'refs/heads/master:refs/remotes/origin/master',
+                ],
+                cwd=args.repo,
+                check=True,
+                capture_output=True,
+                timeout=_LIMITS['GIT_NETWORK_TIMEOUT_SECONDS'],
+            )
         result = subprocess.run(['bash', str(args.repo.resolve() / 'scripts/check-version-bump.sh'),
                                  '--ref', 'refs/remotes/origin/master', '--report-json'],
                                 cwd=args.repo, check=True, text=True, capture_output=True)

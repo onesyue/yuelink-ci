@@ -358,6 +358,41 @@ class DriftTests(unittest.TestCase):
              patch.object(module.urllib.request, 'urlopen', side_effect=OSError('offline')):
             self.assertEqual(module.main(), 1)
 
+    def test_fetch_passes_http_low_speed_guards_and_bounded_timeout(self):
+        import importlib.util
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('release_drift', ROOT / 'scripts/release_drift.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        report = subprocess.CompletedProcess([], 0, json.dumps(dict(
+            sha='a' * 40, tag='v1.2.3', version='1.2.3', first_shipped_at=None)))
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            return report
+
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as manifest:
+            manifest.write(json.dumps({'version': '1.2.3'}))
+            manifest.flush()
+            with patch('sys.argv', ['release_drift', '/unused', '--manifest-file', manifest.name]), \
+                 patch.object(module.subprocess, 'run', side_effect=fake_run):
+                self.assertEqual(module.main(), 0)
+        self.assertEqual(len(calls), 2)
+        fetch_cmd, fetch_kwargs = calls[0]
+        self.assertEqual(
+            fetch_cmd,
+            [
+                'git',
+                '-c', 'http.connectTimeout=15',
+                '-c', 'http.lowSpeedLimit=1024',
+                '-c', 'http.lowSpeedTime=20',
+                'fetch', '--quiet', '--tags', 'origin',
+                'refs/heads/master:refs/remotes/origin/master',
+            ],
+        )
+        self.assertEqual(fetch_kwargs.get('timeout'), 120)
+
 
 class SourceServiceIntegrationTests(unittest.TestCase):
     def test_service_only_change_fails_source_admission_and_old_change_fails_drift(self):

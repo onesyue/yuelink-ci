@@ -30,6 +30,15 @@ from typing import Any
 # CI checks out only this script and its patch floor. The checker owns both fetch URLs.
 UPSTREAM_URL = "https://github.com/MetaCubeX/mihomo.git"
 FORK_URL = "https://github.com/onesyue/mihomo.git"
+FETCH_TIMEOUT_SECONDS = "120"
+GIT_FETCH_HTTP_ARGS = (
+    "-c",
+    "http.connectTimeout=15",
+    "-c",
+    "http.lowSpeedLimit=1024",
+    "-c",
+    "http.lowSpeedTime=20",
+)
 LEDGER_RELATIVE = Path("docs/governance/mihomo-fork-ledger.json")
 MIHOMO_RELATIVE = Path("core/mihomo")
 DEFAULT_FLOOR = (
@@ -234,14 +243,23 @@ def inspect(ledger: dict[str, Any]) -> None:
     # verified separately when history is available; missing history fails closed.
 
 
-def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def git(
+    repo: Path,
+    *args: str,
+    check: bool = True,
+    git_options: tuple[str, ...] = (),
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
-            ["git", "-C", str(repo), *args],
+            ["git", "-C", str(repo), *git_options, *args],
             check=False,
             text=True,
             capture_output=True,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise CompatError(f"git {' '.join(args)} timed out after {timeout}s") from exc
     except (OSError, UnicodeError) as exc:
         raise CompatError(f"git unavailable: {exc}") from exc
     if check and result.returncode != 0:
@@ -508,12 +526,32 @@ def check_source_root(
         # The fork need not publish upstream release tags. A non-forcing,
         # explicit refspec rejects missing upstream or conflicting local tags.
         ref = f"refs/tags/{ledger['upstream']['stable_tag']}"
+        fetch_timeout = int(FETCH_TIMEOUT_SECONDS)
         try:
-            git(repo, "fetch", "--no-tags", "--no-recurse-submodules", UPSTREAM_URL, f"{ref}:{ref}")
+            git(
+                repo,
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                UPSTREAM_URL,
+                f"{ref}:{ref}",
+                git_options=GIT_FETCH_HTTP_ARGS,
+                timeout=fetch_timeout,
+            )
         except CompatError as exc:
             raise CompatError(str(exc), reason="stable_tag_fetch_failed") from exc
         if git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true":
-            git(repo, "fetch", "--no-tags", "--no-recurse-submodules", "--unshallow", FORK_URL, gitlink)
+            git(
+                repo,
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--unshallow",
+                FORK_URL,
+                gitlink,
+                git_options=GIT_FETCH_HTTP_ARGS,
+                timeout=fetch_timeout,
+            )
     verify_declared_base_ancestry(repo, ledger)
     if counts is not None:
         counts["history_verified"] = 1

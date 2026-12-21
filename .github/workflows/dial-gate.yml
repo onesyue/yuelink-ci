@@ -110,7 +110,8 @@ jobs:
               echo "NOT-READY pr_base pull request base is not 40 lowercase hex"
               exit 1
             fi
-            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            git -c http.connectTimeout=15 -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=20 \
+              fetch --no-tags --depth=1 origin "$BASE_SHA"
           fi
           python3 scripts/pr_platform_scope.py \
             --event "$EVENT_NAME" \

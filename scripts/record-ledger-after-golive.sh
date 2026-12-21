@@ -31,6 +31,9 @@ yt_push="$YUETO_ROOT/scripts/yt-push"
 [ -x "$yt_push" ] || fail "$yt_push missing; the ledger and replay floor land only through signed yt-push"
 
 FLOOR_PATHS=('tests/fixtures/update-manifest-v1.json' ':(glob)tests/fixtures/update-manifest-v*.json')
+GIT_HTTP_CONNECT_TIMEOUT_SECONDS="$(python3 "$SCRIPT_DIR/constants.py" GIT_HTTP_CONNECT_TIMEOUT_SECONDS)"
+GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND="$(python3 "$SCRIPT_DIR/constants.py" GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND)"
+GIT_HTTP_LOW_SPEED_TIME_SECONDS="$(python3 "$SCRIPT_DIR/constants.py" GIT_HTTP_LOW_SPEED_TIME_SECONDS)"
 
 # Canonical decimal components compare by digit count, then byte order.
 # Shell integer conversion can truncate large components.
@@ -95,7 +98,25 @@ local_ledger() {
 }
 
 fetch_master() { # fetch_master REPO
-  git -C "$1" fetch -q --no-tags origin master || fail "cannot fetch origin master of $1"
+  local -a http_args=()
+  local constants="${SCRIPT_DIR:-}/constants.py"
+  if [ -n "${GIT_HTTP_CONNECT_TIMEOUT_SECONDS:-}" ]; then
+    http_args=(
+      -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS"
+      -c "http.lowSpeedLimit=$GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND"
+      -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME_SECONDS"
+    )
+  else
+    [ -f "$constants" ] || constants="scripts/constants.py"
+    if [ -f "$constants" ]; then
+      http_args=(
+        -c "http.connectTimeout=$(python3 "$constants" GIT_HTTP_CONNECT_TIMEOUT_SECONDS)"
+        -c "http.lowSpeedLimit=$(python3 "$constants" GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND)"
+        -c "http.lowSpeedTime=$(python3 "$constants" GIT_HTTP_LOW_SPEED_TIME_SECONDS)"
+      )
+    fi
+  fi
+  git -C "$1" ${http_args[@]+"${http_args[@]}"} fetch -q --no-tags origin master || fail "cannot fetch origin master of $1"
 }
 
 # origin_ledger : yueto origin/master ledger version; its recording commit must be signed.
@@ -200,7 +221,11 @@ land() {
     fail "$label: an unlanded commit in $repo is not signed"
   if [ -n "$lane" ] && git -C "$repo" remote get-url origin | grep -qiE '(github\.com[:/])'; then
     local remote_lane
-    remote_lane="$(git -C "$repo" ls-remote origin "refs/heads/$lane" | awk '{print $1}')"
+    remote_lane="$(git -C "$repo" \
+      -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS" \
+      -c "http.lowSpeedLimit=$GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND" \
+      -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME_SECONDS" \
+      ls-remote origin "refs/heads/$lane" | awk '{print $1}')"
     if [ "$remote_lane" != "$head" ]; then
       [ -z "$remote_lane" ] || git -C "$repo" merge-base --is-ancestor "$remote_lane" "$head" ||
         fail "$label: remote $lane points at ${remote_lane:0:12}, not an ancestor of ${head:0:12}; refusing"

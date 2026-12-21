@@ -447,6 +447,18 @@ class LiteralClassRatchetTest(unittest.TestCase):
             checker.UPSTREAM_URL, "https://github.com/MetaCubeX/mihomo.git"
         )
         self.assertEqual(checker.FORK_URL, "https://github.com/onesyue/mihomo.git")
+        self.assertEqual(checker.FETCH_TIMEOUT_SECONDS, "120")
+        self.assertEqual(
+            checker.GIT_FETCH_HTTP_ARGS,
+            (
+                "-c",
+                "http.connectTimeout=15",
+                "-c",
+                "http.lowSpeedLimit=1024",
+                "-c",
+                "http.lowSpeedTime=20",
+            ),
+        )
         mirror = _load(
             ROOT / "scripts" / "select-ubuntu-https-mirror.py",
             "ubuntu_mirror_literals",

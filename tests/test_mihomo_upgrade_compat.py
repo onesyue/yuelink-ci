@@ -705,6 +705,50 @@ class MihomoHistoryAndFloorTests(unittest.TestCase):
         with self.assertRaisesRegex(self.checker.CompatError, "checked-out mihomo HEAD"):
             self.checker.check_source_root(parent, floor_path=self.floor_path(), fetch_ci_history=True)
 
+    def test_ci_fetch_passes_http_low_speed_guards_and_timeout_budget(self) -> None:
+        parent = self.ci_source(shallow=True)
+        recorded: list[tuple[tuple[str, ...], dict[str, object]]] = []
+        real_git = self.checker.git
+
+        def spy_git(repo: Path, *args: str, **kwargs: object):
+            if args[:1] == ("fetch",):
+                recorded.append((args, dict(kwargs)))
+            return real_git(repo, *args, **kwargs)
+
+        with patch.object(self.checker, "git", side_effect=spy_git):
+            self.checker.check_source_root(parent, floor_path=self.floor_path(), fetch_ci_history=True)
+        self.assertEqual(len(recorded), 2)
+        for _args, kwargs in recorded:
+            self.assertEqual(
+                kwargs.get("git_options"),
+                (
+                    "-c",
+                    "http.connectTimeout=15",
+                    "-c",
+                    "http.lowSpeedLimit=1024",
+                    "-c",
+                    "http.lowSpeedTime=20",
+                ),
+            )
+            self.assertEqual(kwargs.get("timeout"), 120)
+
+        with (
+            patch.object(
+                subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(["git", "fetch"], 120),
+            ),
+            self.assertRaisesRegex(self.checker.CompatError, "git fetch.*timed out after 120s") as ctx,
+        ):
+            self.checker.git(
+                parent / "core/mihomo",
+                "fetch",
+                "--no-tags",
+                git_options=self.checker.GIT_FETCH_HTTP_ARGS,
+                timeout=120,
+            )
+        self.assertIsInstance(ctx.exception.__cause__, subprocess.TimeoutExpired)
+
     def test_missing_stable_tag_is_rejected(self) -> None:
         git(self.fork["mihomo"], "tag", "-d", "v1.19.31")
         parent = populated_source(self.root / "notag", self.fork)

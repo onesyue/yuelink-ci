@@ -214,6 +214,7 @@ fetch_private_source_snapshot() {
   if [ -n "${SCRIPT_DIR:-}" ] && [ -f "$SCRIPT_DIR/scripts/constants.py" ]; then
     _ci_constants="$SCRIPT_DIR/scripts/constants.py"
   fi
+  local -r GIT_HTTP_CONNECT_TIMEOUT_SECONDS="$(python3 "$_ci_constants" GIT_HTTP_CONNECT_TIMEOUT_SECONDS)"
   local -r SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND="$(python3 "$_ci_constants" SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND)"
   local -r SOURCE_FETCH_LOW_SPEED_SECONDS="$(python3 "$_ci_constants" SOURCE_FETCH_LOW_SPEED_SECONDS)"
   local -r SOURCE_FETCH_ATTEMPTS="$(python3 "$_ci_constants" SOURCE_FETCH_ATTEMPTS)"
@@ -236,6 +237,7 @@ fetch_private_source_snapshot() {
       -c http.version=HTTP/1.1 \
       -c credential.helper= \
       -c 'credential.helper=!gh auth git-credential' \
+      -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS" \
       -c "http.lowSpeedLimit=$SOURCE_FETCH_LOW_SPEED_BYTES_PER_SECOND" \
       -c "http.lowSpeedTime=$SOURCE_FETCH_LOW_SPEED_SECONDS" \
       fetch --filter=blob:none --depth=1 --quiet --no-tags \
@@ -280,13 +282,20 @@ remote_public_tag_state() {
   if [ -n "${SCRIPT_DIR:-}" ] && [ -f "$SCRIPT_DIR/scripts/constants.py" ]; then
     _ci_constants="$SCRIPT_DIR/scripts/constants.py"
   fi
+  local -r GIT_HTTP_CONNECT_TIMEOUT_SECONDS="$(python3 "$_ci_constants" GIT_HTTP_CONNECT_TIMEOUT_SECONDS)"
+  local -r GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND="$(python3 "$_ci_constants" GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND)"
+  local -r GIT_HTTP_LOW_SPEED_TIME_SECONDS="$(python3 "$_ci_constants" GIT_HTTP_LOW_SPEED_TIME_SECONDS)"
   local -r PUBLIC_TAG_LOOKUP_ATTEMPTS="$(python3 "$_ci_constants" PUBLIC_TAG_LOOKUP_ATTEMPTS)"
   local status attempt
   # Only this read is replayed. A transient transport failure does not prove
   # absence, and an uncertain push must still be resolved by remote readback.
   for ((attempt = 1; attempt <= PUBLIC_TAG_LOOKUP_ATTEMPTS; attempt++)); do
     set +e
-    git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1
+    git \
+      -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS" \
+      -c "http.lowSpeedLimit=$GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND" \
+      -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME_SECONDS" \
+      ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1
     status=$?
     set -e
     case "$status" in
