@@ -57,7 +57,10 @@ def evidence(value, product=None):
     require(isinstance(url, str) and len(url) <= 1024
             and all(33 <= ord(character) <= 126 for character in url)
             and '?' not in url and '#' not in url, 'invalid public evidence URL')
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise ValueError('compatibility: invalid public evidence URL') from exc
     require(parsed.scheme == 'https' and parsed.netloc == 'github.com'
             and not parsed.query and not parsed.fragment and '%' not in url
             and '\\' not in url and all(part not in {'.', '..'} for part in parsed.path.split('/')),
@@ -162,6 +165,29 @@ def observe(policy, product, release_version, platform, *, core=None, now):
     return 'transitional' if now < timestamp(found['releasedAt']) + timedelta(days=90) else 'upgrade_required'
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate JSON key')
+        result[key] = value
+    return result
+
+
+def _read_policy_input(path):
+    """Keep host paths and decoder details out of the offline JSON diagnostic."""
+    try:
+        if not path.is_file():
+            raise OSError
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError('compatibility: cannot read policy input') from exc
+    try:
+        return raw, json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError('compatibility: invalid policy JSON') from exc
+
+
 def main():
     if not sys.argv[1:]:
         return
@@ -176,8 +202,7 @@ def main():
     try:
         if args.floor is not None:
             version(args.floor)
-        raw = args.policy.read_bytes()
-        policy = json.loads(raw)
+        raw, policy = _read_policy_input(args.policy)
         published = args.published_at
         if isinstance(policy, dict) and 'compatibility' in policy:
             published = policy.get('publishedAt')
@@ -188,7 +213,7 @@ def main():
             if isinstance(policy, dict) and 'policySourceSha256' not in policy:
                 policy['policySourceSha256'] = hashlib.sha256(raw).hexdigest()
         validate(policy, published_at=published)
-    except (OSError, ValueError) as error:
+    except ValueError as error:
         print(canonical({'ok': False, 'error': str(error)}))
         raise SystemExit(1) from error
     releases = policy['releases']

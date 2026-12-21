@@ -481,6 +481,14 @@ def _validate_manifest_policy(
     _validate_rollout_extension(manifest)
 
 
+def macos_version(value: object) -> tuple[int, int, int]:
+    """Normalize the reviewed macOS grammar for comparison, preserving signed text."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}", value):
+        raise ManifestError("platform macos-universal has invalid minimumSystemVersion")
+    major, minor, patch = (value.split(".") + ["0", "0"])[:3]
+    return int(major), int(minor), int(patch)
+
+
 def _validate_platforms(manifest: dict[str, Any]) -> None:
     version = manifest["version"]
     platforms = manifest.get("platforms")
@@ -495,9 +503,7 @@ def _validate_platforms(manifest: dict[str, Any]) -> None:
         if not isinstance(asset, dict) or not required <= set(asset) or not set(asset) <= allowed:
             raise ManifestError(f"platform {platform} has invalid asset schema")
         if "minimumSystemVersion" in asset:
-            minimum = asset["minimumSystemVersion"]
-            if not isinstance(minimum, str) or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}", minimum):
-                raise ManifestError(f"platform {platform} has invalid minimumSystemVersion")
+            macos_version(asset["minimumSystemVersion"])
         digest = asset.get("sha256")
         if (
             not isinstance(digest, str)
@@ -570,6 +576,11 @@ def verify_historical_archive(raw: bytes) -> dict[str, Any]:
     return manifest
 
 
+def _failure(reason: str) -> int:
+    print(f"FATAL: untrusted YueLink update manifest: {reason}", file=sys.stderr)
+    return 2
+
+
 def main() -> int:
     args = sys.argv[1:]
     historical_archive = False
@@ -584,14 +595,18 @@ def main() -> int:
         return 2
     try:
         raw = read_manifest_bytes(Path(args[0]))
+    except OSError:
+        return _failure("cannot read manifest input")
+    try:
         manifest = (
             verify_historical_archive(raw)
             if historical_archive
             else verify(raw, valid_at=datetime.now(timezone.utc))
         )
-    except (OSError, ManifestError) as exc:
-        print(f"FATAL: untrusted YueLink update manifest: {exc}", file=sys.stderr)
-        return 2
+    except OSError as exc:
+        return _failure("cannot run openssl" if exc.filename == "openssl" else "verification I/O error")
+    except ManifestError as exc:
+        return _failure(str(exc))
     policy = (
         "historical-archive"
         if historical_archive
