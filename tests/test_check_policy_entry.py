@@ -109,3 +109,42 @@ else:
         self.assertEqual(commands[1][:2], ["sync-build.sh", "--check"])
         self.assertFalse(Path(commands[1][2]).exists())
         self.assertEqual(marker.read_text(), "local")
+
+    def test_pytest_script_tests_fail_closed_when_pytest_unavailable_and_locate_venv(self):
+        script_test = self.root / "scripts/test_sample_diag.py"
+        script_test.write_text("import pytest\n\ndef test_ok():\n    assert True\n")
+        python_stub = self.root / "bin/python3"
+        python_stub.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+command = [Path(sys.argv[0]).name, *sys.argv[1:]]
+if sys.argv[1:3] == ["-c", "import pytest"]:
+    sys.exit(1)
+with open(os.environ["TRACE"], "a") as trace:
+    print(json.dumps(command), file=trace)
+""")
+        python_stub.chmod(0o755)
+        self.env["GITHUB_ACTIONS"] = "true"
+        self.env["PATH"] = f"{self.root / 'bin'}:/usr/bin:/bin"
+        self.env["YUELINK_POLICY_NO_FALLBACK_VENV"] = "1"
+        proc, _ = self.invoke("ci")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("policy requires pytest to run: scripts/test_sample_diag.py", proc.stderr)
+
+        self.env.pop("YUELINK_POLICY_NO_FALLBACK_VENV", None)
+        venv_python = self.root / ".venvs/yueto/bin/python"
+        venv_python.parent.mkdir(parents=True)
+        venv_python.write_text(f"""#!{sys.executable}
+import json, os, sys
+if sys.argv[1:3] == ["-c", "import pytest"]:
+    sys.exit(0)
+with open(os.environ["TRACE"], "a") as trace:
+    print(json.dumps([sys.argv[0], *sys.argv[1:]]), file=trace)
+""")
+        venv_python.chmod(0o755)
+        proc, commands = self.invoke("ci")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            [str(venv_python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/test_sample_diag.py"],
+            commands,
+        )

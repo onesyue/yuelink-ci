@@ -994,30 +994,9 @@ class SourceAttestationContractTests(unittest.TestCase):
                 self.assertIn(detail or "fetch/shape error", summary.read_text())
                 self.assertIn("/owner/repo/actions/runs/123", summary.read_text())
 
-    def test_ephemeral_signer_bridge_is_bound_to_one_private_run(self) -> None:
-        bridge = (ROOT / ".github/workflows/ephemeral-signer-bridge.yml").read_text(
-            encoding="utf-8"
-        )
-        markers = (
-            "private_run_id:",
-            "private_run_attempt:",
-            "PRIVATE_RUN_ID: ${{ inputs.private_run_id }}",
-            "PRIVATE_RUN_ATTEMPT: ${{ inputs.private_run_attempt }}",
-            '[[ "$PRIVATE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]',
-            '[[ "$PRIVATE_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,5}$ ]]',
-            'runner_label="yuelink-signer-${PRIVATE_RUN_ID}-${PRIVATE_RUN_ATTEMPT}"',
-            "--unattended --ephemeral --disableupdate",
-            "--no-default-labels",
-            '--labels "$runner_label"',
-            "trap cleanup EXIT",
-            'find -P "$runner_dir" -mindepth 1 -delete',
-            "timeout --signal=TERM --kill-after=30s 4200 ./run.sh",
-        )
-        for marker in markers:
-            with self.subTest(marker=marker):
-                self.assertIn(marker, bridge)
-        self.assertIn("https://github.com/onesyue/yuelink", bridge)
-        self.assertNotIn("actions/checkout", bridge)
+    def test_retired_ephemeral_signer_bridge_stays_deleted(self) -> None:
+        self.assertFalse((ROOT / ".github/workflows/ephemeral-signer-bridge.yml").exists())
+        self.assertFalse((ROOT / "scripts/build-keyvault-workstation-archive.sh").exists())
 
     def test_go_version_matches_release_builder(self):
         """source-attestation 的 GO_VERSION 必须等于 build.yml 的。

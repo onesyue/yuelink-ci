@@ -19,7 +19,6 @@ from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import nullcontext, redirect_stderr
 from decimal import Decimal
-from fractions import Fraction
 from io import StringIO
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -514,77 +513,6 @@ def _line_counts(counts: Counter) -> dict:
             "line_percent": round(100 * hit / found, 2) if found else None}
 
 
-def package_summaries(rows: set) -> dict[str, dict]:
-    """Group validated DA counters by lib/<area>, lib itself or packages/<name>."""
-    groups = defaultdict(Counter)
-    for source, kind, _, hit in rows:
-        if kind == "DA":
-            parts = source.split("/", 2)
-            package = "/".join(parts[:2]) if len(parts) == 3 else "lib"
-            groups[package][hit] += 1
-    return {name: _line_counts(counts) for name, counts in groups.items()}
-
-
-def package_deltas(baseline: dict[str, dict], current: dict[str, dict], max_drop_pp: Decimal) -> list[dict]:
-    """Compare the exact percentage-point change against each package's allowance."""
-    if not baseline:
-        raise ValueError("no application lines in baseline LCOV")
-    allowance = Fraction(max_drop_pp)
-    results = []
-    for name in sorted(baseline.keys() | current.keys()):
-        before, after = baseline.get(name), current.get(name)
-        delta = None
-        if before is None:
-            status = "new"
-        elif after is None:
-            status = "missing"
-        else:
-            change = 100 * (
-                Fraction(after["lines_hit"], after["lines_found"])
-                - Fraction(before["lines_hit"], before["lines_found"])
-            )
-            status = "regressed" if change < -allowance else "passed"
-            delta = float(change)
-        results.append(
-            {
-                "package": name,
-                "baseline": before,
-                "current": after,
-                "delta_pp": delta,
-                "status": status,
-                "passed": status in ("new", "passed"),
-            }
-        )
-    return results
-
-
-def ratchet_markdown(report: dict) -> str:
-    def percent(summary: dict | None) -> str:
-        return "—" if summary is None or summary["line_percent"] is None else f"{summary['line_percent']:.2f}%"
-
-    verdict = "PASS" if report["ok"] else "FAIL"
-    limits = f"allowed drop {report['max_drop_pp']:.9g} pp"
-    threshold = report.get("thresholds", {}).get("line_percent")
-    if threshold:
-        limits += f", overall {percent(report)}, minimum {threshold['minimum']}%"
-    lines = [
-        f"### Flutter line coverage · {verdict} ({limits})",
-        "",
-        "| Package | Baseline | Current | Δ (pp) | Result |",
-        "| --- | ---: | ---: | ---: | --- |",
-    ]
-    for row in report["packages"]:
-        name = row["package"].replace("`", "&#96;").replace("|", r"\|")
-        delta = row["delta_pp"]
-        change = "—" if delta is None else f"{delta:+.2f}"
-        if delta and abs(delta) < 0.01:
-            change = f"{delta:+.6g}"
-        lines.append(
-            f"| `{name}` | {percent(row['baseline'])} | {percent(row['current'])} | {change} | {row['status']} |"
-        )
-    return "\n".join(lines)
-
-
 def read_text(path: Path) -> str | None:
     try:
         return path.read_text().strip()
@@ -786,25 +714,12 @@ def _json_error(error: Exception, report: dict, *, offline: bool) -> str:
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    output = parser.add_mutually_exclusive_group()
-    output.add_argument("--json", action="store_true", help="print one JSON diagnostic on stdout")
-    output.add_argument("--markdown", action="store_true", help="print a package table (default with --baseline-lcov)")
-    parser.add_argument("--lcov", type=Path, help="inspect an existing trace offline with --json or --baseline-lcov")
-    parser.add_argument(
-        "--baseline-lcov",
-        type=Path,
-        help="compare --lcov against this trace by lib/<area>, lib and packages/<name>. "
-        "New packages pass, missing packages fail",
-    )
-    parser.add_argument(
-        "--max-drop-pp",
-        type=_percent,
-        help="allowed drop per package in percentage points (default 0, requires --baseline-lcov)",
-    )
+    parser.add_argument("--json", action="store_true", help="print one JSON diagnostic on stdout")
+    parser.add_argument("--lcov", type=Path, help="inspect an existing trace offline with --json")
     parser.add_argument(
         "--min-line-percent",
         type=_percent,
-        help="require 0 to 100 overall (up to six decimal places) with --json or --baseline-lcov",
+        help="require 0 to 100 overall (up to six decimal places) with --json",
     )
     try:
         options = [arg.partition("=")[0] for arg in argv if arg.startswith("--")]
@@ -812,13 +727,8 @@ def main(argv: list[str] | None = None) -> None:
             if len(options) != len(set(options)):
                 parser.error("repeated option")
             args = parser.parse_args(argv)
-            if args.baseline_lcov is not None:
-                if args.lcov is None:
-                    parser.error("--baseline-lcov requires --lcov")
-            elif args.markdown or args.max_drop_pp is not None:
-                parser.error("--markdown and --max-drop-pp require --baseline-lcov")
-            elif not args.json and (args.lcov is not None or args.min_line_percent is not None):
-                parser.error("--lcov and --min-line-percent require --json or --baseline-lcov")
+            if not args.json and (args.lcov is not None or args.min_line_percent is not None):
+                parser.error("--lcov and --min-line-percent require --json")
             if args.min_line_percent is not None and args.lcov is None and os.environ.get("COVERAGE_JOB_SHARD"):
                 parser.error("--min-line-percent cannot be applied to an individual shard")
     except SystemExit as exc:
@@ -831,40 +741,20 @@ def main(argv: list[str] | None = None) -> None:
         if args.lcov is None:
             run_coverage(json_output=args.json, report=report, minimum=args.min_line_percent)
             return
-        if args.baseline_lcov is None:
-            sources: set[str] = set()
-            rows = coverage_rows(
-                args.lcov, Path.cwd(), sources=sources, allow_packages=True)
-            _check_lines(report, rows, args.min_line_percent, sources=sources)
-            print(json.dumps({"ok": True, **report}))
-            return
-
-        root = Path.cwd()
-        baseline = package_summaries(coverage_rows(args.baseline_lcov, root, allow_packages=True))
-        current = coverage_rows(args.lcov, root, allow_packages=True)
-        allowance = args.max_drop_pp or Decimal(0)
-        packages = package_deltas(baseline, package_summaries(current), allowance)
-        report.update(max_drop_pp=float(allowance), packages=packages)
-        _check_lines(report, current, args.min_line_percent)
-        if not all(row["passed"] for row in packages):
-            raise ValueError("package coverage ratchet failed")
-        report["ok"] = True
-        print(json.dumps(report, sort_keys=True) if args.json else ratchet_markdown(report))
+        sources: set[str] = set()
+        rows = coverage_rows(
+            args.lcov, Path.cwd(), sources=sources, allow_packages=True)
+        _check_lines(report, rows, args.min_line_percent, sources=sources)
+        print(json.dumps({"ok": True, **report}))
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError,
             KeyError, TypeError, IndexError, AttributeError) as error:
-        if args.json or args.baseline_lcov is not None:
+        if args.json:
             # System errors and failed subprocesses can contain local paths or
             # entire command lines. Only expose reviewed diagnostic text.
             message = _json_error(error, report, offline=args.lcov is not None)
             error_type = "FileNotFoundError" if isinstance(error, _MissingLCOV) else type(error).__name__
             report = {"ok": False, **report, "error": message, "error_type": error_type}
-            if args.json:
-                print(json.dumps(report, sort_keys=args.baseline_lcov is not None))
-            elif "packages" in report:
-                print(ratchet_markdown(report))
-                print(f"\n{message}")
-            else:
-                print(message, file=sys.stderr)
+            print(json.dumps(report))
         else:
             print(f"{type(error).__name__}: {error}", file=sys.stderr)
         raise SystemExit(1) from error

@@ -1,14 +1,13 @@
 # YueLink version and release drift gates
 
-The source repository owns `scripts/check-version-bump.sh`. Land its version-gate
-PR #51, including service-path fix
-`a0c86ccb0310738bd7c26a187dc7dc8d305b55d0`, before relying on these consumers;
+The source repository owns `scripts/check-version-bump.sh` (including
+service-path coverage from `a0c86ccb0310738bd7c26a187dc7dc8d305b55d0`);
 absence is an error, never a skipped gate.
 No workflow is added to the private repository.
 
-## Pre-merge validation
+## Pre-delivery validation
 
-Dispatch the existing public Policy CI workflow with the exact YueLink PR commit:
+Dispatch the existing public Policy CI workflow with the exact signed YueLink commit:
 
 ```bash
 gh workflow run policy-ci.yml -R onesyue/yuelink-ci -f yuelink_sha=<40-character-sha>
@@ -20,11 +19,11 @@ runs the same gate before the expensive build checks. This blocks unchanged or
 lower stable versions, build-only bumps and incomplete release documentation
 when shipped source changed since the latest reachable release.
 
-This is an explicit validation entry point, not an automatic cross-repository
-PR trigger. The Policy CI result belongs to yuelink-ci; it does not automatically
-become a required status on the private PR. Review/branch-protection enforcement
-and administrator bypass policy remain separate controls. No claim is made that
-this change addresses database schema/grants or the yueto-ci packaging seal.
+This is an explicit validation entry point for direct signed delivery (GitHub
+pull requests are retired across the workspace). The Policy CI result belongs to
+yuelink-ci; review, branch-protection enforcement and administrator bypass
+policy remain separate controls. No claim is made that this change addresses
+database schema/grants or the yueto-ci packaging seal.
 
 ## Release admission
 
@@ -78,28 +77,3 @@ The offline suite includes real OpenPGP and SSH signatures and a service-only
 Git history through both source admission and drift reporting. The source checker
 fixture is pinned in `tests/fixtures/source-version-gate/README.md`; set
 `SOURCE_VERSION_GATE_REPO=/path/to/yuelink` to test a source checkout directly.
-
-## Offline release manifest diff
-
-Compare a previous updater root with a proposed stable root or unsigned
-`update.candidate.json`. Pass the older file first.
-
-```bash
-python3 scripts/release_manifest_diff.py tests/fixtures/update-manifest-v1.3.256.json tests/fixtures/update-manifest-v1.json --json
-```
-
-The candidate's canonical `X.Y.Z` must increase numerically. Both files must
-have the nine reviewed platform keys, each with its versioned artifact URL
-and a lowercase SHA-256 digest. The aggregate `sha256SumsSha256` must be
-valid when present and must survive the upgrade if the older root has it.
-
-Omit `--json` for a human-readable diff. JSON includes `ok`, `exit_code` and
-`issues`. When both platform maps are readable, `added` and `removed` list
-reviewed keys. `changed` and `unchanged` compare valid payload digests, so
-versioned URL changes alone do not count as new binaries. Unexpected keys
-fail the check without disclosing their values.
-
-Exit 0 means the comparison passed, 1 indicates a regression or invalid
-input, and 2 indicates incorrect usage. This offline check neither verifies
-signatures nor downloads payloads. Release admission and closure checks
-still apply.

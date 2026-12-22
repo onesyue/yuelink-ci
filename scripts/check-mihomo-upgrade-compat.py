@@ -5,6 +5,9 @@ Default mode never writes, never fetches, and never treats a newer assessed
 stable tag as an adopted runtime pin. Ancestry is judged only against the
 ledger's declared base. When --source-root is used, a reviewed patch-id floor
 shipped in this repository is applied even if --previous-ledger is omitted.
+Forward-only commits on our fork that keep the same upstream.base as the
+reviewed floor and preserve monotonic ancestry and the floor patch-id set pass
+without a lockstep pinned_head bump in reviewed-patch-floor.json.
 Source-ledger retired_backports alone cannot drop a floor patch-id.
 CI uses --fetch-ci-history to acquire the declared tag from canonical upstream.
 
@@ -405,6 +408,20 @@ def load_floor(path: Path) -> dict[str, Any]:
         digest = _sha(item, "floor patch_id")
         _require(digest not in cleaned, f"duplicate floor patch-id {digest}")
         cleaned.append(digest)
+    if "pinned_head" in value:
+        _sha(value.get("pinned_head"), "floor pinned_head")
+    if "ahead_by" in value:
+        _require(
+            type(value["ahead_by"]) is int and value["ahead_by"] > 0,
+            "floor ahead_by must be a positive integer",
+        )
+    if "non_merge_commits" in value:
+        # Duplicate patch-ids are legal: two non-merge commits can share one
+        # stable patch-id, so the commit count is a ceiling, not an equality.
+        _require(
+            type(value["non_merge_commits"]) is int and value["non_merge_commits"] >= len(cleaned),
+            "floor non_merge_commits must be an integer >= patch_ids count",
+        )
     value = dict(value)
     value["patch_ids"] = cleaned
     return value
@@ -565,12 +582,58 @@ def check_source_root(
         counts["patch_ids"] = len(computed)
     if floor is not None:
         enforce_floor(computed, floor)
-        if floor.get("stable_tag") == ledger["upstream"]["stable_tag"]:
+        floor_tag = floor.get("stable_tag")
+        floor_base = floor.get("base")
+        if isinstance(floor_tag, str) and isinstance(floor_base, str):
+            ledger_tag = ledger["upstream"]["stable_tag"]
+            ledger_base = ledger["upstream"]["base"]
             _require(
-                floor.get("base") == ledger["upstream"]["base"],
-                "declared base differs from the reviewed floor for this stable tag",
-                reason="floor_base_mismatch",
+                _version_key(ledger_tag) >= _version_key(floor_tag),
+                "stable_tag cannot move below the reviewed floor",
+                reason="stable_tag_downgrade",
             )
+            if ledger_base == floor_base:
+                _require(
+                    ledger_tag == floor_tag,
+                    "stable_tag changed without changing the rebase base",
+                    reason="stable_tag_advanced_without_rebase",
+                )
+                if "ahead_by" in floor:
+                    _require(
+                        ledger["fork"]["ahead_by"] >= floor["ahead_by"],
+                        "fork ahead_by regressed below the reviewed floor on the same upstream.base",
+                        reason="fork_ahead_regression",
+                    )
+                if "non_merge_commits" in floor:
+                    _require(
+                        len(computed) >= floor["non_merge_commits"],
+                        "non-merge patch count regressed below the reviewed floor on the same upstream.base",
+                        reason="patch_count_regression",
+                    )
+                floor_pin = floor.get("pinned_head")
+                if isinstance(floor_pin, str):
+                    has_floor_pin = git(
+                        repo, "rev-parse", "-q", "--verify", f"{floor_pin}^{{commit}}", check=False
+                    )
+                    if has_floor_pin.returncode == 0:
+                        ff_check = git(
+                            repo,
+                            "merge-base",
+                            "--is-ancestor",
+                            floor_pin,
+                            ledger["fork"]["pinned_head"],
+                            check=False,
+                        )
+                        _require(
+                            ff_check.returncode == 0,
+                            "same-base fork commit must keep or fast-forward past reviewed floor pinned_head",
+                            reason="fork_not_fast_forward",
+                        )
+            elif ledger_tag == floor_tag:
+                raise CompatError(
+                    "declared base differs from the reviewed floor for this stable tag",
+                    reason="floor_base_mismatch",
+                )
         if counts is not None:
             counts["floor_verified"] = 1
     if previous is not None:

@@ -29,12 +29,12 @@ class AdvanceReplayFloor(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
 
-    def test_advance_archives_old_floor_and_writes_new_root(self) -> None:
+    def test_advance_updates_floor_in_place_without_creating_archive(self) -> None:
         writes = tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
         self.assertEqual([(p.name, raw) for p, raw in writes],
-                         [("update-manifest-v1.3.210.json", V210), ("update-manifest-v1.json", V211)])
+                         [("update-manifest-v1.json", V211)])
 
-    def test_existing_identical_archive_is_not_rewritten(self) -> None:
+    def test_existing_identical_archive_keeps_in_place_floor_update(self) -> None:
         (self.tmp / "update-manifest-v1.3.210.json").write_bytes(V210)
         writes = tool.plan(V211, floor_raw=V210, fixtures=self.tmp)
         self.assertEqual([p.name for p, _ in writes], ["update-manifest-v1.json"])
@@ -89,7 +89,7 @@ class AdvanceReplayFloor(unittest.TestCase):
         floor = self.tmp / tool.FLOOR.name
         candidate = self.tmp / "private-marker"
         for old, new, code, planned in (
-            (V210, V211, 0, ["update-manifest-v1.3.210.json", floor.name]),
+            (V210, V211, 0, [floor.name]),
             (V211, V211, 0, []),
             (V211, V210, 2, []),
             (V211, V211 + b" ", 2, []),

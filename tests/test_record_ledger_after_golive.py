@@ -256,8 +256,11 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         ran = self.run_signed("1.3.211")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertEqual(self.origin_floor(), "1.3.211")
-        self.assertEqual(self.g(self.ci, "show", "origin/master:tests/fixtures/update-manifest-v1.3.210.json"),
-                         self.g(self.ci, "show", "HEAD:tests/fixtures/update-manifest-v1.3.210.json"))
+        self.assertFalse((self.ci / "tests/fixtures/update-manifest-v1.3.210.json").exists())
+        self.assertNotIn(
+            "tests/fixtures/update-manifest-v1.3.210.json",
+            self.g(self.ci, "ls-tree", "--name-only", "-r", "origin/master"),
+        )
         self.assertEqual(self.origin_ledger(), "1.3.211")
         self.assertIn("replay floor readback OK", ran.stdout)
 

@@ -2,15 +2,16 @@
 """Advance the signed updater replay floor from an exact live root.
 
 Replaces the hand edit that every stable release needed (e.g. 982d120):
-  * archive the current floor bytes as tests/fixtures/update-manifest-v<old>.json
-  * write the new signed root bytes to tests/fixtures/update-manifest-v1.json
+  * write the new signed root bytes to tests/fixtures/update-manifest-v1.json in place
+    without accumulating a brand-new tests/fixtures/update-manifest-vX.Y.Z.json file
+    on every release.
 
 The new root must verify against the pinned key AND the current floor
 (scripts/verify-update-manifest.py `verify`), and must be strictly newer.
 Nothing is learned from the CDN at verify time: this only edits the working
 tree; the change still lands as a reviewed, gated, signed commit.
-The replay-regression test derives its "previous root" fixture from the
-archive (newest versioned fixture), so no test constant is edited by hand.
+Retained historical fixtures in tests/fixtures/ supply the older signed-root
+regression samples without growing per release.
 
 usage: advance-replay-floor.py MANIFEST [--check | --dry-run] [--json]
   --dry-run, --check   plan changes without writing (exit 0 = would advance or no-op)
@@ -122,7 +123,7 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
         new_v = verifier._stable_version(manifest.get("version"))
     except ValueError as exc:
         raise Refusal("manifest_rejected", str(exc)) from None
-    archived = check_archive(floor, floor_raw, fixtures, advancing=new_v > old_v)
+    check_archive(floor, floor_raw, fixtures, advancing=new_v > old_v)
     if new_raw == floor_raw:
         return []
     if new_v <= old_v:
@@ -130,12 +131,7 @@ def plan(new_raw: bytes, *, floor_raw: bytes, fixtures: Path) -> list[tuple[Path
             "not_newer", f"{manifest['version']} is not newer than the floor {floor['version']}"
             " (same version with different bytes is never silently replaced)"
         )
-    archive = fixtures / f"update-manifest-v{floor['version']}.json"
-    writes: list[tuple[Path, bytes]] = []
-    if not archived:
-        writes.append((archive, floor_raw))
-    writes.append((fixtures / FLOOR.name, new_raw))
-    return writes
+    return [(fixtures / FLOOR.name, new_raw)]
 
 
 def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
@@ -146,29 +142,19 @@ def apply_plan(writes: list[tuple[Path, bytes]], floor_raw: bytes) -> None:
     except FileExistsError:
         raise Refusal("locked", "replay floor is locked") from None
     try:
-        # plan has already verified this exact signed version. An archive can
-        # be omitted from writes when it existed before we acquired the lock.
         floor = json.loads(floor_raw)
         archive = FIXTURES / f"update-manifest-v{floor['version']}.json"
-        # The archive listing can also change between planning and locking.
         versions = archived_versions(FIXTURES)
         if versions and verifier._stable_version(floor["version"]) < versions[-1]:
             raise Refusal("floor_rollback", "replay floor is below the newest archive")
+        if archive.exists() and read_input(archive, "archive") != floor_raw:
+            raise Refusal("inputs_changed", "replay floor or archive changed during verification")
+        if read_input(FLOOR, "floor") != floor_raw:
+            raise Refusal("inputs_changed", "replay floor or archive changed during verification")
         with tempfile.TemporaryDirectory(dir=FIXTURES) as staging:
             for path, raw in writes:
                 (Path(staging) / path.name).write_bytes(raw)
-            staged_archive = Path(staging) / archive.name
-            if staged_archive.exists():
-                # Publish complete bytes without overwriting an existing archive.
-                os.link(staged_archive, archive)
-            try:
-                if read_input(archive, "archive") != floor_raw or read_input(FLOOR, "floor") != floor_raw:
-                    raise Refusal("inputs_changed", "replay floor or archive changed during verification")
-                (Path(staging) / FLOOR.name).replace(FLOOR)
-            except (OSError, SystemExit):
-                if staged_archive.exists() and not archive.is_symlink() and staged_archive.samefile(archive):
-                    archive.unlink()
-                raise
+            (Path(staging) / FLOOR.name).replace(FLOOR)
     finally:
         lock.rmdir()
 

@@ -637,9 +637,9 @@ jobs:
       # ── Publish immutable candidate to Cloudflare R2 ─────────────────────
       # 2026-05-31 硬切:分发全部走 R2,不再用 GitHub Releases / updater tag。
       # 用 R2 的 S3 兼容端点 + aws-cli(runner 自带)。二进制传到 <tag>/ 前缀,
-      # Public CI never receives the updater private key and never writes the
-      # bucket-root update.json. The private sign-release-manifest workflow
-      # promotes this candidate only after signing and archive verification.
+      # Upload versioned binaries and unsigned candidate artifacts to <tag>/ first;
+      # the in-pipeline promoter step below signs and promotes bucket-root update.json
+      # only after R2 upload and source-proof verification succeed.
       - name: Publish to R2 (yuetong.app CDN origin)
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_KEY_ID }}
@@ -785,14 +785,13 @@ jobs:
           "$RELEASE_TAG" "$SOURCE_COMMIT" "$BUILDER_COMMIT" "$ATTESTATION_RUN" --publish
       # In-pipeline promotion (2026-09-03). Build green ⇒ the signed root
       # update.json moves to this version, here, with no operator and no
-      # second machine. The previous "protected plane" promoters (private
-      # sign-release-manifest workflow / bastion sealed signer / workstation
-      # wrapper) stay as fallback but are no longer on the release path: they
-      # were billing-frozen, never had a successful live run, or ran 40x slower
-      # to R2 and burned two version numbers (v1.3.34, v1.3.36) with
-      # half-finished immutable bindings. Owner accepted the trade-off of the
-      # signing seed living in this public repo's secrets; every check the
-      # protected promoter performed is reused inside the script.
+      # second machine. The former private signer bridge and workstation
+      # keyvault wrapper are retired and removed: they were billing-frozen,
+      # never had a successful live run, or ran 40x slower to R2 and burned
+      # two version numbers (v1.3.34, v1.3.36) with half-finished immutable
+      # bindings. Owner accepted the trade-off of the signing seed living in
+      # this public repo's secrets; every check the promoter performed is
+      # reused inside the script.
       - name: Sign root manifest and promote (in-pipeline)
         if: env.SKIP_MANIFEST != '1' && inputs.tag_kind == 'stable'
         env:

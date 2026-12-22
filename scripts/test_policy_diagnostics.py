@@ -197,15 +197,15 @@ def test_replay_floor_check_advance_and_idempotence(tmp_path):
     candidate = tmp_path / "live"
     shutil.copyfile(FIXTURES / NEW, candidate)
     preview = diagnostic(tmp_path, "advance-replay-floor.py", candidate, "--check")
-    assert preview["dry_run"] and [row["file"] for row in preview["writes"]] == [OLD, FLOOR]
+    assert preview["dry_run"] and [row["file"] for row in preview["writes"]] == [FLOOR]
     assert floor.read_bytes() == (FIXTURES / OLD).read_bytes()
     assert not (tmp_path / OLD).exists()
     applied = diagnostic(tmp_path, "advance-replay-floor.py", candidate)
     assert not applied["dry_run"] and applied["writes"] == preview["writes"]
-    assert (tmp_path / OLD).read_bytes() == (FIXTURES / OLD).read_bytes()
+    assert not (tmp_path / OLD).exists()
     assert floor.read_bytes() == candidate.read_bytes()
     assert diagnostic(tmp_path, "advance-replay-floor.py", candidate)["writes"] == []
-    diagnostic(tmp_path, "advance-replay-floor.py", tmp_path / OLD, status=2)
+    diagnostic(tmp_path, "advance-replay-floor.py", FIXTURES / OLD, status=2)
     assert floor.read_bytes() == candidate.read_bytes()
 
 

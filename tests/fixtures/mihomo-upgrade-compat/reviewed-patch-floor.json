@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "notes": "Reviewed non-merge git patch-id (--stable) floor for the current v1.19.34 fork train. This is a yuelink-ci admission floor: updating it is a reviewed change in this repository. A source ledger cannot drop a floor id via retired_backports. latest_stable_tag is assessment evidence only and is not a required runtime pin.",
+  "notes": "Reviewed non-merge git patch-id (--stable) floor for the current v1.19.34 fork train. Forward-only commits on onesyue/mihomo that keep the same upstream.base and preserve monotonic ancestry and this patch-id set pass without a lockstep pinned_head bump in yuelink-ci; update this floor when rebasing onto a new upstream stable_tag or retiring absorbed backports. latest_stable_tag is assessment evidence only and is not a required runtime pin.",
   "stable_tag": "v1.19.34",
   "base": "0455d0d28c4526937380505153e65a843d8612e8",
   "pinned_head": "4b45300f5e1f01ad9b4c8548f5b3f8d7220d8f2d",

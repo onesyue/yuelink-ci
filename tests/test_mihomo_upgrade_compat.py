@@ -854,6 +854,58 @@ class MihomoHistoryAndFloorTests(unittest.TestCase):
         with self.assertRaisesRegex(self.checker.CompatError, "floor patch-id"):
             self.checker.check_source_root(parent, floor_path=self.floor_path())
 
+    def test_same_base_forward_commits_pass_without_bumping_floor_pinned_head(self) -> None:
+        floor = {
+            **self.fork["floor"],
+            "stable_tag": "v1.19.31",
+            "base": self.fork["base"],
+            "pinned_head": self.fork["pin"],
+            "ahead_by": len(self.fork["records"]),
+            "non_merge_commits": len(self.fork["floor"]["patch_ids"]),
+        }
+        floor_file = self.floor_path(floor)
+        extra_sha = commit_file(
+            self.fork["mihomo"],
+            "forward-fix.txt",
+            "hy2 pacing guard\n",
+            "Guard HY2 reactive port hop idle cadence",
+        )
+        order = [*(item["sha"] for item in self.fork["records"]), extra_sha]
+        intents = [*(item["intent"] for item in self.fork["records"]), "Guard HY2 reactive port hop idle cadence"]
+        forward_ledger = ledger_from_fork(
+            base=self.fork["base"],
+            pin=extra_sha,
+            order=order,
+            intents=intents,
+            assessed=self.fork["assessed"],
+        )
+        fork = dict(self.fork, pin=extra_sha, ledger=forward_ledger)
+        parent = populated_source(self.root / "forward-same-base", fork, forward_ledger)
+        # Passes without editing floor_file's pinned_head / ahead_by / patch_ids.
+        self.checker.check_source_root(parent, floor_path=floor_file)
+
+        # Rewriting history away from floor.pinned_head on the same upstream.base
+        # (even if all patch-ids are cherry-picked identically) fails closed when
+        # floor.pinned_head is bound.
+        git(self.fork["mihomo"], "checkout", "-B", "side-rewrite", self.fork["records"][0]["sha"])
+        rewritten = commit_file(
+            self.fork["mihomo"],
+            "keep-vless.txt",
+            "vless reality\n",
+            "Rewritten second commit diverging from floor pinned_head",
+        )
+        side_order = [self.fork["records"][0]["sha"], rewritten]
+        side_ledger = ledger_from_fork(
+            base=self.fork["base"],
+            pin=rewritten,
+            order=side_order,
+            intents=[self.fork["records"][0]["intent"], "Rewritten second commit"],
+            assessed=self.fork["assessed"],
+        )
+        side_parent = populated_source(self.root / "side-rewrite", dict(self.fork, pin=rewritten, ledger=side_ledger), side_ledger)
+        with self.assertRaisesRegex(self.checker.CompatError, "fast-forward past reviewed floor pinned_head"):
+            self.checker.check_source_root(side_parent, floor_path=floor_file)
+
     def test_cli_is_read_only_and_applies_the_explicit_floor(self) -> None:
         parent = populated_source(self.root / "cli", self.fork)
         floor = self.floor_path()

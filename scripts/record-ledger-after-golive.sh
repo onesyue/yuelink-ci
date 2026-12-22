@@ -30,7 +30,7 @@ git -C "$YUETO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "$YUETO_ROOT is
 yt_push="$YUETO_ROOT/scripts/yt-push"
 [ -x "$yt_push" ] || fail "$yt_push missing; the ledger and replay floor land only through signed yt-push"
 
-FLOOR_PATHS=('tests/fixtures/update-manifest-v1.json' ':(glob)tests/fixtures/update-manifest-v*.json')
+FLOOR_PATHS=('tests/fixtures/update-manifest-v1.json')
 GIT_HTTP_CONNECT_TIMEOUT_SECONDS="$(python3 "$SCRIPT_DIR/constants.py" GIT_HTTP_CONNECT_TIMEOUT_SECONDS)"
 GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND="$(python3 "$SCRIPT_DIR/constants.py" GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND)"
 GIT_HTTP_LOW_SPEED_TIME_SECONDS="$(python3 "$SCRIPT_DIR/constants.py" GIT_HTTP_LOW_SPEED_TIME_SECONDS)"
@@ -168,7 +168,7 @@ only_paths_changed() { # only_paths_changed REPO RANGE ledger|floor ; prints str
     [ -n "$f" ] || continue
     case "$kind:$f" in
       ledger:release.yaml|ledger:release.yaml.asc|ledger:release/yuelink.yaml|ledger:release/yuelink.yaml.asc) ;;
-      floor:tests/fixtures/update-manifest-v*.json) ;;
+      floor:tests/fixtures/update-manifest-v1.json) ;;
       *) echo "$f"; return 1 ;;
     esac
   done < <(git -C "$repo" diff --name-only "$range")

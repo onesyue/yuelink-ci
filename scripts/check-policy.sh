@@ -42,8 +42,27 @@ run_script_tests() {
   if (( ${#unittest_files[@]} )); then
     PYTHONPATH="scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -m unittest "${unittest_files[@]}" -v
   fi
-  if (( ${#pytest_files[@]} )) && python3 -c 'import pytest' >/dev/null 2>&1; then
-    PYTHONPATH="scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -m pytest -q -p no:cacheprovider "${pytest_files[@]}"
+  if (( ${#pytest_files[@]} )); then
+    local -a pytest_runner=()
+    if python3 -c 'import pytest' >/dev/null 2>&1; then
+      pytest_runner=(python3 -m pytest)
+    elif command -v pytest >/dev/null 2>&1; then
+      pytest_runner=("$(command -v pytest)")
+    else
+      local candidate
+      for candidate in "${HOME:-}/.venvs/yueto/bin/python" "/Users/j/.venvs/yueto/bin/python"; do
+        [[ -n ${YUELINK_POLICY_NO_FALLBACK_VENV:-} ]] && break
+        if [[ -n $candidate && -x $candidate ]] && "$candidate" -c 'import pytest' >/dev/null 2>&1; then
+          pytest_runner=("$candidate" -m pytest)
+          break
+        fi
+      done
+    fi
+    if (( ${#pytest_runner[@]} == 0 )); then
+      echo "policy requires pytest to run: ${pytest_files[*]}" >&2
+      exit 1
+    fi
+    PYTHONPATH="scripts${PYTHONPATH:+:$PYTHONPATH}" "${pytest_runner[@]}" -q -p no:cacheprovider "${pytest_files[@]}"
   fi
 }
 
