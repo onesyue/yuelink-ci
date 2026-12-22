@@ -87,7 +87,7 @@ jobs:
       - name: Install policy test dependencies
         run: |
           python3 -m venv "$RUNNER_TEMP/policy-tests"
-          "$RUNNER_TEMP/policy-tests/bin/python" -m pip install 'PyYAML==6.0.3'
+          "$RUNNER_TEMP/policy-tests/bin/python" -m pip install 'PyYAML==6.0.3' 'pytest==9.1.1'
           echo "$RUNNER_TEMP/policy-tests/bin" >> "$GITHUB_PATH"
 
       - name: Check reviewed CI and release switches
