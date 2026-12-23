@@ -634,7 +634,10 @@ class LinkPlatformCacheTests(unittest.TestCase):
             and block not in windows_restore and block not in windows_save
         ]
         assert dial and output_caches and dependency_caches
-        assert len(dependency_caches) == 11
+        # Matrix dependency caches, plus the preflight pub/Go restores and the
+        # coverage shard and join pub restores. Each one still has to carry the
+        # SDK identity and pubspec.lock hash checked below.
+        assert len(dependency_caches) == 16
         for block in dial:
             assert "steps.dial_kernel.outputs.key" in block
             assert "${{ env.GO_VERSION }}" in block
@@ -664,6 +667,42 @@ class LinkPlatformCacheTests(unittest.TestCase):
         for source in (workflow, ACTION.read_text()):
             for ref in re.findall(r"uses:\s*(actions/cache[^\s#]*)", source):
                 assert re.fullmatch(r"actions/cache(?:/restore|/save)?@[0-9a-f]{40}", ref)
+
+    def test_preflight_and_coverage_restore_linux_matrix_keys(self) -> None:
+        workflow = _release_pipeline()
+        pairs = (
+            ("Restore Go module cache", "Restore preflight Go module cache"),
+            ("Restore Go compiler cache", "Restore preflight Go compiler cache"),
+            ("Restore pub cache (lockfile-verified)", "Restore preflight pub cache"),
+            ("Restore pub cache (lockfile-verified)", "Restore coverage pub cache"),
+            ("Restore pub cache (lockfile-verified)", "Restore coverage join pub cache"),
+        )
+
+        def keyed(body: str) -> str:
+            return next(
+                line.strip()[len("key: "):]
+                for line in body.splitlines()
+                if line.strip().startswith("key: ")
+            )
+
+        for matrix_name, other_name in pairs:
+            matrix = _step_body(workflow, matrix_name)
+            other = _step_body(workflow, other_name)
+            expected = keyed(matrix).replace("${{ matrix.platform }}", "linux")
+            assert keyed(other) == expected, other_name
+            if "restore-keys:" in matrix:
+                matrix_prefix = next(
+                    line.strip()
+                    for line in matrix.split("restore-keys: |", 1)[1].splitlines()
+                    if line.strip()
+                )
+                other_prefix = next(
+                    line.strip()
+                    for line in other.split("restore-keys: |", 1)[1].splitlines()
+                    if line.strip()
+                )
+                assert other_prefix == matrix_prefix.replace("${{ matrix.platform }}", "linux")
+                assert keyed(other).startswith(other_prefix)
 
     def test_native_media_identity_and_master_dial_save_reject_drift(self) -> None:
         workflow = _release_pipeline()
@@ -750,9 +789,19 @@ class LinkPlatformCacheTests(unittest.TestCase):
         )["live_sdk"]
         current = re.search(r"actions/cache/restore@[0-9a-f]{40}", workflow)
         assert current is not None
+        needle = "${{ hashFiles('pubspec.lock') }}"
+        first = workflow.index(needle)
+        start = workflow.rfind("\n", 0, first) + 1
+        end = workflow.find("\n", first)
+        stripped = workflow[start:end].replace(needle, "unbound")
+        assert stripped != workflow[start:end]
+        single_at = first
+        while workflow.count(needle, workflow.rfind("\n", 0, single_at) + 1, workflow.find("\n", single_at)) != 1:
+            single_at = workflow.index(needle, single_at + len(needle))
         mutations = [
             workflow.replace(current.group(0), "actions/cache/restore@v6", 1),
-            workflow.replace("${{ hashFiles('pubspec.lock') }}", "unbound", 1),
+            workflow[:start] + stripped + workflow[end:],
+            workflow[:single_at] + "unbound" + workflow[single_at + len(needle):],
         ]
         mutations.extend(workflow.replace(value, "unbound", 1) for value in (
             "-" + sdk[field] + "-" for field in (

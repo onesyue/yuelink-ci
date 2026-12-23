@@ -101,6 +101,41 @@ class PublicReleaseWorkflowContractTests(unittest.TestCase):
         android = self.build.split("      # ANDROID", 1)[1].split("      # iOS —", 1)[0]
         self.assertIn("Verify APK signature is the pinned release key", android)
 
+    def test_policy_checks_run_beside_the_release_gates(self) -> None:
+        jobs = yaml.safe_load((BUILD.parent / "validate.yml").read_text())["jobs"]
+        policy = jobs["source_policy"]
+        preflight = jobs["preflight"]
+        shard = jobs["coverage_shard"]
+        self.assertNotIn("needs", policy)
+        self.assertNotIn("needs", preflight)
+        policy_names = [step.get("name") for step in policy["steps"]]
+        preflight_names = [step.get("name") for step in preflight["steps"]]
+        shard_names = [step.get("name") for step in shard["steps"]]
+        self.assertIn("Verify Gradle wrapper supply chain", policy_names)
+        self.assertIn("Verify the public build workflow", policy_names)
+        self.assertNotIn("Verify Gradle wrapper supply chain", preflight_names)
+        self.assertNotIn("Verify the public build workflow", preflight_names)
+        gates = next(
+            step for step in preflight["steps"]
+            if step.get("name") == "Run in-workflow release gates"
+        )
+        self.assertIn('python3 "$YUELINK_CI_TOOLS_DIR/stable_preflight.py"', gates["run"])
+        self.assertIn("bash scripts/ci/release_preflight.sh", gates["run"])
+        self.assertLess(
+            preflight_names.index("Restore preflight Go module cache"),
+            preflight_names.index("Run in-workflow release gates"),
+        )
+        self.assertLess(
+            shard_names.index("Restore coverage pub cache"),
+            shard_names.index("Resolve locked Flutter dependencies"),
+        )
+        self.assertEqual(policy["timeout-minutes"], 15)
+        join_names = [step.get("name") for step in jobs["coverage_join"]["steps"]]
+        self.assertLess(
+            join_names.index("Restore coverage join pub cache"),
+            join_names.index("Stitch shards or accept the in-process suite"),
+        )
+
     def test_coverage_tools_use_the_public_builder_commit(self) -> None:
         caller_jobs = yaml.safe_load(BUILD.read_text())["jobs"]
         plan_doc = yaml.load((BUILD.parent / "plan.yml").read_text(), Loader=yaml.BaseLoader)
