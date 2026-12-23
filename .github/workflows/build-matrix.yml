@@ -766,7 +766,7 @@ jobs:
         # CocoaPods in the same build. That is why this is worth doing now: it
         # shrinks the December problem from "37 dependencies" to the exact four
         # packages that have no `Package.swift` — 2 on iOS, 3 on macOS, with
-        # media_kit_video on both (see CLAUDE.md · Apple build, and
+        # media_kit_video on both (see AGENTS.md · Apple build, and
         # scripts/check_cocoapods_residue.sh, which keeps that list honest).
         #
         # Set it explicitly rather than deleting the step. The default is a
