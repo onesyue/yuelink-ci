@@ -66,6 +66,8 @@ env:
   # 2026-06-16 forced default — silences the recurring Node 20 deprecation
   # warning. Safe to drop once Node 24 is the runner default.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Bounds flutter/go test and build steps. fromJSON keeps the value a number.
+  RELEASE_BUILD_STEP_TIMEOUT_MINUTES: '90'
 
 jobs:
 
@@ -182,9 +184,11 @@ jobs:
       # Flutter SDK cache stays on (reviewed 2026-08-31). setup-go's own
       # cache stays off. Module and compiler caches are separate actions/cache
       # entries. Each key includes OS, architecture, platform, Go version, and
-      # commit, so a compiler cache is not shared across operating systems or
-      # across the two Apple jobs. The restore prefix omits the commit. A miss
-      # does not gate "Build & install Go core".
+      # the reviewed core, mihomo, and service go.sum files, so a compiler
+      # cache is not shared across operating systems or across the two Apple
+      # jobs. The restore prefix omits those sums and still matches a
+      # master-warmed cache. go.sum and -mod=readonly verify restored modules.
+      # A miss does not gate "Build & install Go core".
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -196,7 +200,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ github.sha }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
             yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
@@ -206,7 +210,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~\go\pkg\mod
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ github.sha }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
             yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
@@ -216,7 +220,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.os == 'macOS' && '~/Library/Caches/go-build' || '~/.cache/go-build' }}
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ github.sha }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
             yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
@@ -226,7 +230,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~\AppData\Local\go-build
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ github.sha }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
             yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
@@ -673,7 +677,9 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gradle-v1-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gradle-v1-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('android/settings.gradle') }}-${{ hashFiles('android/build.gradle') }}-${{ hashFiles('android/app/build.gradle') }}
+          restore-keys: |
+            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gradle-v1-${{ runner.os }}-
 
       - name: Decode Android keystore
         if: matrix.platform == 'android'
@@ -685,6 +691,7 @@ jobs:
           echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/yuelink.jks" >> "$GITHUB_ENV"
 
       - name: Build APKs (split-per-abi + universal)
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'android'
         env:
           GRADLE_OPTS: -Dorg.gradle.caching=true
@@ -776,6 +783,7 @@ jobs:
         run: flutter config --enable-swift-package-manager
 
       - name: Build iOS
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'ios'
         run: |
           flutter build ios --release --no-codesign \
@@ -913,6 +921,7 @@ jobs:
         run: flutter config --enable-macos-desktop
 
       - name: Build macOS
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'macos'
         run: |
           YUELINK_REQUIRE_ROOT_PREFS=1 bash scripts/ci/test_native_network_settings.sh
@@ -1144,6 +1153,7 @@ jobs:
           ./scripts/check_windows_wintun_bundle.ps1 -Download
 
       - name: Build Windows
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'windows'
         shell: bash
         run: |
@@ -1170,6 +1180,7 @@ jobs:
       # before release/promotion — a broken pipe would strand every Windows
       # TUN user after the in-app helper update.
       - name: Windows helper named-pipe runtime tests
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'windows'
         shell: bash
         working-directory: service
@@ -1186,6 +1197,7 @@ jobs:
       # shipped an install path that no Windows machine had executed before
       # users did; this step is that execution. Runners are elevated.
       - name: Windows helper install chain (real SCM)
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'windows'
         shell: bash
         working-directory: service
@@ -1359,6 +1371,7 @@ jobs:
         run: dart run tool/round_appicon.dart
 
       - name: Build Linux
+        timeout-minutes: ${{ fromJSON(env.RELEASE_BUILD_STEP_TIMEOUT_MINUTES) }}
         if: matrix.platform == 'linux'
         run: |
           export PATH="/usr/bin:$PATH"

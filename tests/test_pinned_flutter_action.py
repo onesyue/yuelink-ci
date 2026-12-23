@@ -467,6 +467,24 @@ class LinkPlatformCacheTests(unittest.TestCase):
         assert paths == ["~/.gradle/caches", "~/.gradle/wrapper"]
         assert "configuration-cache" not in workflow
         assert "android/gradle/wrapper/gradle-wrapper.properties" in gradle
+        for gradle_file in (
+            "android/settings.gradle",
+            "android/build.gradle",
+            "android/app/build.gradle",
+        ):
+            assert f"hashFiles('{gradle_file}')" in gradle
+        gradle_key = next(
+            line.strip()[len("key: "):]
+            for line in gradle.splitlines()
+            if line.strip().startswith("key: ")
+        )
+        gradle_prefix = next(
+            line.strip()
+            for line in gradle.split("restore-keys: |", 1)[1].splitlines()
+            if line.strip()
+        )
+        assert gradle_key.startswith(gradle_prefix)
+        assert gradle_prefix.endswith("-yue-gradle-v1-${{ runner.os }}-")
 
         assert "COMPILATION_CACHE_ENABLE_CACHING = YES" in workflow
         assert "XCODE_XCCONFIG_FILE=$cache_config" in workflow
@@ -493,23 +511,40 @@ class LinkPlatformCacheTests(unittest.TestCase):
         assert 'tar -cf - -C "$cache" .' in script
         assert "bytes + bytes / 100 + 1048576" in script
 
+        sums = (
+            "${{ hashFiles('core/go.sum') }}-"
+            "${{ hashFiles('core/mihomo/go.sum') }}-"
+            "${{ hashFiles('service/go.sum') }}"
+        )
         gomod = _step_body(workflow, "Restore Go module cache")
         assert "path: ~/go/pkg/mod" in gomod
         assert (
             "yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}"
-            "-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ github.sha }}"
+            "-${{ matrix.platform }}-${{ env.GO_VERSION }}-"
+            + sums
         ) in gomod
         assert (
             "yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}"
             "-${{ matrix.platform }}-${{ env.GO_VERSION }}-"
         ) in gomod
+        assert "github.sha" not in gomod
         windows_mod = _step_body(workflow, "Restore Go module cache (Windows)")
         assert "path: ~\\go\\pkg\\mod" in windows_mod
+        assert sums in windows_mod
+        assert "github.sha" not in windows_mod
         compiler = _step_body(workflow, "Restore Go compiler cache")
         assert "runner.os == 'macOS' && '~/Library/Caches/go-build'" in compiler
         assert "|| '~/.cache/go-build'" in compiler
+        assert (
+            "yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}"
+            "-${{ matrix.platform }}-${{ env.GO_VERSION }}-"
+            + sums
+        ) in compiler
+        assert "github.sha" not in compiler
         windows_compiler = _step_body(workflow, "Restore Go compiler cache (Windows)")
         assert "path: ~\\AppData\\Local\\go-build" in windows_compiler
+        assert sums in windows_compiler
+        assert "github.sha" not in windows_compiler
         assert "runner.os" in compiler
 
         assert _setup_flutter_issues(workflow) == []
