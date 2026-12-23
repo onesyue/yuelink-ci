@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-01-27T11:29:24Z",
+  "expiresAt": "2027-01-27T18:33:42Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "本地存储、诊断导出与内核连接流更稳\n\n- **本地配置与存储更可靠**：加固设置写入与损坏恢复流程，原子持久化配置文件并增强端点与凭证校验。\n- **内核连接流与内存回收加固**：优化连接列表背压控制与内存回收统计，降低长时间运行时的内存抖动。\n- **诊断导出更安全规范**：加固轮转日志大小上限、导出体积限制与节点标识脱敏校验。\n",
-  "notesEn": "Steadier local storage, diagnostic export, and core connection feed.\n\n- **More reliable local settings and storage**: Hardened durable writes, corrupt-settings recovery, keychain checks, and connection endpoint validation.\n- **Core connection feed and memory GC hardening**: Bounded connection-feed backpressure and improved memory reclamation accounting during long sessions.\n- **Safer diagnostic export**: Enforced rotating log bounds, export size limits, and stricter node-label redaction checks.\n",
+  "notes": "连接状态、macOS DNS 与节点测速更准确\n\n- **连接状态更真实**：桌面端 TUN 启动失败时不再显示「已连接」，并保留原来保存的线路；配置应用失败时不再悄悄退回直连。\n- **macOS TUN DNS 更稳**：主网络服务变化时会重试写入 TUN DNS，恢复连接时也能正确读取主网络服务。\n- **节点选择与测速更准**：延迟测试超时会自动重测一次再显示；「悦·自动选择」在探测失败后会跳过已失效的节点；数字形式的 REALITY short-id 会按字符串处理。\n- **内核更新**：更新 mihomo 内核，修复 HY2 分片计数重置问题。\n",
+  "notesEn": "More accurate connection state, macOS DNS, and node latency checks.\n\n- **Truer connection state**: Desktop no longer shows Connected when the TUN fails to start, and keeps the previously saved route; a failed profile apply no longer falls back silently to direct.\n- **Steadier macOS TUN DNS**: TUN DNS writes are retried when the primary network service changes, and the primary service is read correctly when the connection resumes.\n- **Better node selection and latency checks**: A latency test that times out is retried once before it is shown; Smart Select skips a member that failed its probe; numeric REALITY short IDs are kept as strings.\n- **Core update**: Updated the mihomo core with a fix for the HY2 fragment count reset.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "0f7a266cc4fbedf51d72cb255c8a071bd25f6fcbb8985b6673de1a168b37d662",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-android-arm64-v8a.apk"
+      "sha256": "8b217609fbbf2c8e05923ab8efb6967e5722ca70a7acb750059c6e4e8b742755",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "fed8487a844bda8343369a31c1f70f14138ee25372b5725717da092aeda0c051",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-android-armeabi-v7a.apk"
+      "sha256": "b092f1524b9c4cf9aceb888c5155785d798939f2a2f30264c00e044827755088",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "fa0331ba932e13e9666fd5a15460afe378805a1664b4f7c0e1016709c54d8f42",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-android-universal.apk"
+      "sha256": "1df1b4593da928ce2baae2624e528620d3dfcc7ddbdadf108e43a02f59402728",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "cd7a7f12826cb046c93f653175c378882f9c7af7fe77d3b4b96f0af924ec786a",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-android-x86_64.apk"
+      "sha256": "0446fbd12d349f652e881c358d9e247e37acad413e48a95f30a3eb930cc1ab9e",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "c286142697ac212cf6410c833eabdafabe42c989ccceb0471bdcf8913b8a5b18",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-ios.ipa"
+      "sha256": "778ff24cd125f71a219f3d99e49556dc4b8160e25f9cdd467a3bc961841b8bf0",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "91cae9fbfb726c6275aa3023b196e3087a5ba71f9de7ef98809785116c1771dd",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-linux-amd64.AppImage"
+      "sha256": "d8e93fc8fa35445db73e84cd992b4580b8072cb441d07dfa5d0409af79444547",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "8f872feac3dff5ffc8eaa67302ceac5966225d7cca6badcd31182c1cc56fe689",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-macos-universal.dmg"
+      "sha256": "834797a9c20d5533adf74f08b9cabe3ddbd1cc25a04f0139774a311afcbac837",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "832383e5dd9dc98d600c3cf55eaf06c935eb93fb1938fdbe92262ad216ea4249",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-windows-amd64-portable.zip"
+      "sha256": "6003bc4a3c3efcf178faeef7defa2ecd3dbdbc465c4a6c933bee4945c8244ac9",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "caf25589fcd143cc60fb1bae27d187d9c5685a48a43bfbf336dc2f0b39af0bd1",
-      "url": "https://yuetong.app/v1.3.266/YueLink-1.3.266-windows-amd64-setup.exe"
+      "sha256": "6a85e53bdb754eeef448c98daab99d7f47372d0cb6da0783a1abd9b46b72e5ac",
+      "url": "https://yuetong.app/v1.3.267/YueLink-1.3.267-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-23T11:29:24Z",
+  "publishedAt": "2026-12-23T18:33:42Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "3d9ec6c1a46251f232bd0caffd27971b28da6d39b828f6a8fe4002f10c664fa1",
-  "sourceCommit": "be02ba902b4a5bdb6b778959e8ef7aed3f239658",
-  "version": "1.3.266",
+  "sha256SumsSha256": "70352be87dbd3711a97fec99f0dd5fed9be73ad99a2ee71047b139695a7f21ba",
+  "sourceCommit": "5a69304972856054841eca56dc230685a930cfbf",
+  "version": "1.3.267",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "ea09e4f77eed83557e0a5d755077244eab277037faa914228f03cabb8ba5215a",
-    "sha256SumsSha256": "3d9ec6c1a46251f232bd0caffd27971b28da6d39b828f6a8fe4002f10c664fa1",
-    "payloadBundleSha256": "cb3ea0f4a56d001e83a2b4d53b1d77bbf7f6db4030ccf2a49fb785a993b4706c",
+    "candidateSha256": "23b6fa8e6f16ef6b1da0ffd570d7e09094a39e76c329438f550e0f67e18d2bf4",
+    "sha256SumsSha256": "70352be87dbd3711a97fec99f0dd5fed9be73ad99a2ee71047b139695a7f21ba",
+    "payloadBundleSha256": "026eaab9bb334e174f3929d605429f0227f8231e1f7de98dd812207350f24ca8",
     "payloadCount": 19
   },
-  "sig": "ed25519:jWxmp8vt0BFgiLCwJR310HgsGQ4Sy2N8Tj9ty4vCpJKfu7N3RUK4Y00LW8IxfjCDabvFLmb4vjp2am0vsanUBQ=="
+  "sig": "ed25519:CntlHzzwJTPU3LY/O6lXTmnUbQofBmTzcqjWSK/rxi/Ip3sJkD/gwz7W2D8o2o8t4IEIHLux3Ti8ywVyeYrRDg=="
 }
