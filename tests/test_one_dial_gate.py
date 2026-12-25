@@ -53,8 +53,16 @@ def one_dial_issues(build: str, dial: str, sync: str, ios: str) -> list[str]:
         issues.append("dial gate is not the reusable workflow")
     caller = _caller_job(build)
     granted = _permission_lines(caller)
-    if not {"contents: read", "actions: write", "attestations: read"} <= granted:
-        issues.append("dial caller must grant contents: read, actions: write and attestations: read")
+    if granted != {"contents: read", "actions: read", "attestations: read"}:
+        issues.append("dial caller must grant least-privilege contents: read, actions: read and attestations: read")
+    if "actions: write" in caller or "actions: write" in dial:
+        issues.append("dial gate must not grant unused actions: write")
+    fork_guard = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+    if fork_guard not in caller:
+        issues.append("dial caller must reject fork pull_request events without private deploy key")
+    summary_block = build.split("\n  dial_gate_summary:\n", 1)[1].split("\n    steps:\n", 1)[0] if "\n  dial_gate_summary:\n" in build else ""
+    if fork_guard not in summary_block:
+        issues.append("dial summary must skip fork pull_request events alongside dial_gate")
     grants = dict(item.split(": ", 1) for item in granted)
     ranks = {"none": 0, "read": 1, "write": 2}
     for fragment in dial.split("\n    permissions:\n")[1:]:
@@ -121,24 +129,62 @@ class OneDialGateTests(unittest.TestCase):
         )
         self.assertTrue(any("unsigned iOS" in issue for issue in issues))
 
-    def test_caller_must_grant_the_actions_write_the_dial_job_requests(self) -> None:
-        build = BUILD.read_text(encoding="utf-8").replace(
+    def test_caller_must_grant_least_privilege_without_actions_write(self) -> None:
+        build_missing_read = BUILD.read_text(encoding="utf-8").replace(
             "    needs: [plan]\n"
             "    permissions:\n"
             "      contents: read\n"
-            "      actions: write\n",
+            "      actions: read\n",
             "    needs: [plan]\n"
             "    permissions:\n"
             "      contents: read\n",
             1,
         )
         issues = one_dial_issues(
-            build,
+            build_missing_read,
             DIAL.read_text(encoding="utf-8"),
             SYNC.read_text(encoding="utf-8"),
             IOS.read_text(encoding="utf-8"),
         )
-        self.assertTrue(any("actions: write" in issue for issue in issues))
+        self.assertTrue(any("actions: read" in issue for issue in issues))
+
+        dial_overprivileged = DIAL.read_text(encoding="utf-8").replace(
+            "  platform_scope:\n    name: PR platform scope\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n",
+            "  platform_scope:\n    name: PR platform scope\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n      actions: write\n",
+            1,
+        )
+        over_issues = one_dial_issues(
+            BUILD.read_text(encoding="utf-8"),
+            dial_overprivileged,
+            SYNC.read_text(encoding="utf-8"),
+            IOS.read_text(encoding="utf-8"),
+        )
+        self.assertTrue(any("actions: write" in issue for issue in over_issues))
+
+    def test_fork_pull_request_guard_is_required_on_dial_gate_and_summary(self) -> None:
+        fork_guard = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
+        raw_build = BUILD.read_text(encoding="utf-8")
+        caller = _caller_job(raw_build)
+        mutated_caller = caller.replace(fork_guard, "github.event_name == 'pull_request'", 1)
+        self.assertNotEqual(mutated_caller, caller)
+        caller_issues = one_dial_issues(
+            raw_build.replace(caller, mutated_caller, 1),
+            DIAL.read_text(encoding="utf-8"),
+            SYNC.read_text(encoding="utf-8"),
+            IOS.read_text(encoding="utf-8"),
+        )
+        self.assertTrue(any("fork pull_request" in issue for issue in caller_issues))
+
+        summary_head = raw_build.split("\n  dial_gate_summary:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        mutated_summary = summary_head.replace(fork_guard, "github.event_name == 'pull_request'", 1)
+        self.assertNotEqual(mutated_summary, summary_head)
+        summary_issues = one_dial_issues(
+            raw_build.replace(summary_head, mutated_summary, 1),
+            DIAL.read_text(encoding="utf-8"),
+            SYNC.read_text(encoding="utf-8"),
+            IOS.read_text(encoding="utf-8"),
+        )
+        self.assertTrue(any("fork pull_request" in issue for issue in summary_issues))
 
     def test_missing_attestation_permission_fails(self) -> None:
         build = BUILD.read_text()

@@ -626,18 +626,54 @@ class LinkPlatformCacheTests(unittest.TestCase):
         assert "restore-keys: |\n            " + prefix + "\n" in windows_restore[0]
         assert "if: github.ref == 'refs/heads/master' && " in windows_save[0]
         assert "key: ${{ steps.windows_dial_cache.outputs.cache-primary-key }}\n" in windows_save[0]
+        go_caches = [
+            block
+            for block in caches
+            if "yue-gomod-v1-" in block or "yue-gocache-v1-" in block
+        ]
         dependency_caches = [
             block
             for block in caches
             if "yue-dialkernel-v1-" not in block and "yue-gocore-v1-" not in block
             and block not in media and block not in dial_saves
             and block not in windows_restore and block not in windows_save
+            and block not in go_caches
         ]
-        assert dial and output_caches and dependency_caches
-        # Matrix dependency caches, plus the preflight pub/Go restores and the
-        # coverage shard and join pub restores. Each one still has to carry the
-        # SDK identity and pubspec.lock hash checked below.
-        assert len(dependency_caches) == 16
+        assert dial and output_caches and go_caches and dependency_caches
+        assert len(go_caches) == 6
+        # Matrix Flutter/Xcode/Gradle dependency caches (restore + Xcode save),
+        # plus the preflight pub restore and the coverage shard/join pub restores.
+        # CocoaPods caches are removed (SwiftPM replaced CocoaPods), and Go
+        # caches are decoupled from pubspec.lock so Dart updates do not bust Go.
+        assert len(dependency_caches) == 8
+        assert "Restore CocoaPods cache" not in workflow
+        assert "yue-cocoapods-v1" not in workflow
+        go_sums = (
+            "${{ hashFiles('core/go.sum') }}-"
+            "${{ hashFiles('core/mihomo/go.sum') }}-"
+            "${{ hashFiles('service/go.sum') }}"
+        )
+        for block in go_caches:
+            key = re.search(r"(?m)^          key: (.+)$", block)
+            assert key is not None
+            assert "pubspec.lock" not in block
+            assert identity not in block
+            assert "${{ runner.os }}" in key[1]
+            assert "${{ runner.arch }}" in key[1]
+            assert "${{ env.GO_VERSION }}" in key[1]
+            assert go_sums in key[1]
+            assert "restore-keys:" in block
+            prefixes = re.findall(r"(?m)^            (\S.*)$", block.split("restore-keys: |\n", 1)[1])
+            assert prefixes
+            for prefix in prefixes:
+                assert "pubspec.lock" not in prefix
+                assert identity not in prefix
+                assert prefix.startswith((
+                    "yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-",
+                    "yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-",
+                ))
+                assert "-${{ env.GO_VERSION }}-" in prefix
+                assert key[1].startswith(prefix)
         for block in dial:
             assert "steps.dial_kernel.outputs.key" in block
             assert "${{ env.GO_VERSION }}" in block
@@ -731,7 +767,6 @@ class LinkPlatformCacheTests(unittest.TestCase):
             "${{ runner.os == 'macOS' && '~/Library/Caches/go-build' || '~/.cache/go-build' }}",
             r"~\AppData\Local\go-build", "~/.pub-cache", r"~\AppData\Local\Pub\Cache",
             "~/.gradle/caches", "~/.gradle/wrapper",
-            "ios/Pods", "macos/Pods", "~/Library/Caches/CocoaPods",
             "core/build", "service/build",
             "${{ runner.temp }}/linux-media/prefix",
         }

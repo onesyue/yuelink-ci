@@ -84,7 +84,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: write
     outputs:
       names: ${{ steps.scope.outputs.names }}
       ios: ${{ steps.scope.outputs.ios }}
@@ -140,7 +139,6 @@ jobs:
     timeout-minutes: ${{ matrix.timeout_minutes }}
     permissions:
       contents: read
-      actions: write
     env:
       CANDIDATE_DIR: ${{ github.workspace }}/candidate
       BASELINE_DIR: ${{ github.workspace }}/baseline
@@ -344,7 +342,6 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      actions: write
     steps:
       - name: Checkout verifier
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -397,7 +394,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     defaults:

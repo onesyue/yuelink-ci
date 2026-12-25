@@ -56,8 +56,11 @@ class PolicyLintFailurePathTests(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             python = bin_dir / "python3"
-            python.write_text('#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = unittest ]; then exit 0; fi\n'
-                              'exec "$TEST_PYTHON" "$@"\n')
+            python.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = -m ] && { [ "$2" = unittest ] || [ "$2" = pytest ]; }; then exit 0; fi\n'
+                'exec "$TEST_PYTHON" "$@"\n'
+            )
             python.chmod(0o755)
             shellcheck = bin_dir / "shellcheck"
             shellcheck.write_text('#!/bin/sh\necho shellcheck >> "$CALLS"\n'

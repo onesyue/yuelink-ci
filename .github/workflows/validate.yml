@@ -223,18 +223,18 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
+          key: yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
-            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-
+            yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-
 
       - name: Restore preflight Go compiler cache
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.os == 'macOS' && '~/Library/Caches/go-build' || '~/.cache/go-build' }}
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
+          key: yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
-            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-
+            yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-linux-${{ env.GO_VERSION }}-
 
       - name: Set up Java for native ownership tests
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0

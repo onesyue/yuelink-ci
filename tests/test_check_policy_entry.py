@@ -148,3 +148,35 @@ with open(os.environ["TRACE"], "a") as trace:
             [str(venv_python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/test_sample_diag.py"],
             commands,
         )
+
+    def test_git_worktree_discovers_nested_script_tests_and_rejects_escaped_tests(self):
+        nested = self.root / "scripts/flutter_coverage/test_diagnostics.py"
+        nested.parent.mkdir(parents=True)
+        nested.write_text("import pytest\n\ndef test_nested():\n    assert True\n")
+        top_test = self.root / "tests/test_top.py"
+        top_test.parent.mkdir(parents=True)
+        top_test.write_text(
+            "import unittest\nclass TopTest(unittest.TestCase):\n    def test_ok(self):\n        pass\n"
+        )
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], env=self.env, check=True,
+                           capture_output=True, timeout=10)
+
+        git("init")
+        git("add", "scripts/check-policy.sh", "scripts/flutter_coverage/test_diagnostics.py", "tests/test_top.py")
+        self.env["GITHUB_ACTIONS"] = "true"
+        proc, commands = self.invoke("ci")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn(
+            ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/flutter_coverage/test_diagnostics.py"],
+            commands,
+        )
+
+        escaped = self.root / "tests/nested/test_escaped.py"
+        escaped.parent.mkdir(parents=True)
+        escaped.write_text("def test_hidden():\n    assert True\n")
+        git("add", "tests/nested/test_escaped.py")
+        proc, _ = self.invoke("ci")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("escaped execution: tests/nested/test_escaped.py", proc.stderr)

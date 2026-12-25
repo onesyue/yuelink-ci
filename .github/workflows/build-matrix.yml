@@ -158,35 +158,14 @@ jobs:
           restore-keys: |
             yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-xcode-cc-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-
 
-      - name: Restore CocoaPods cache (iOS)
-        id: cocoapods_ios
-        if: matrix.platform == 'ios'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ios/Pods
-            ~/Library/Caches/CocoaPods
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-cocoapods-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ hashFiles('ios/Podfile.lock') }}
-
-      - name: Restore CocoaPods cache (macOS)
-        id: cocoapods_macos
-        if: matrix.platform == 'macos'
-        continue-on-error: true
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            macos/Pods
-            ~/Library/Caches/CocoaPods
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-cocoapods-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ hashFiles('macos/Podfile.lock') }}
-
       # ── Toolchains (Go for core, Flutter for app, Java for android) ───────
       # Flutter SDK cache stays on (reviewed 2026-08-31). setup-go's own
       # cache stays off. Module and compiler caches are separate actions/cache
-      # entries. Each key includes OS, architecture, platform, Go version, and
-      # the reviewed core, mihomo, and service go.sum files, so a compiler
-      # cache is not shared across operating systems or across the two Apple
-      # jobs. The restore prefix omits those sums and still matches a
+      # entries decoupled from pubspec.lock so Dart-only updates do not bust
+      # 5-platform Go caches. Each key includes OS, architecture, platform, Go
+      # version, and the reviewed core, mihomo, and service go.sum files, so a
+      # compiler cache is not shared across operating systems or across the two
+      # Apple jobs. The restore prefix omits those sums and still matches a
       # master-warmed cache. go.sum and -mod=readonly verify restored modules.
       # A miss does not gate "Build & install Go core".
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -200,9 +179,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/go/pkg/mod
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
+          key: yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
-            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
+            yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
       - name: Restore Go module cache (Windows)
         if: runner.os == 'Windows'
@@ -210,9 +189,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~\go\pkg\mod
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
+          key: yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
-            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
+            yue-gomod-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
       - name: Restore Go compiler cache
         if: runner.os != 'Windows'
@@ -220,9 +199,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.os == 'macOS' && '~/Library/Caches/go-build' || '~/.cache/go-build' }}
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
+          key: yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
-            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
+            yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
       - name: Restore Go compiler cache (Windows)
         if: runner.os == 'Windows'
@@ -230,9 +209,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~\AppData\Local\go-build
-          key: yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
+          key: yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-${{ hashFiles('core/go.sum') }}-${{ hashFiles('core/mihomo/go.sum') }}-${{ hashFiles('service/go.sum') }}
           restore-keys: |
-            yue-sdk-3.47.8-737ba8f885dc774b53b442759999a312c9461e4e-cf636b1dfb818dd6a3ff16e390e93b1a036969c8-3.13.7-${{ hashFiles('pubspec.lock') }}-yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
+            yue-gocache-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform }}-${{ env.GO_VERSION }}-
 
       - uses: onesyue/yuelink-ci/.github/actions/setup-flutter@d6c9eb965b79818ed944b3e2df168905b535ff49 # pinned installer v1
         with:
