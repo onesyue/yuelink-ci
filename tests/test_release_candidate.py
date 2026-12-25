@@ -188,7 +188,7 @@ class CandidateTests(unittest.TestCase):
 
 class AbandonedTagTests(unittest.TestCase):
     def test_registry_records_only_unpublishable_releases(self):
-        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212", "v1.3.241", "v1.3.246", "v1.3.254", "v1.3.255", "v1.3.257"}))
+        self.assertEqual(candidate.abandoned_tags(), frozenset({"v1.3.212", "v1.3.241", "v1.3.246", "v1.3.254", "v1.3.255", "v1.3.257", "v1.3.269"}))
         self.assertEqual(candidate.allocate_tag("1.3.240"), "v1.3.242")
         self.assertEqual(candidate.allocate_tag("1.3.244"), "v1.3.245")
 
