@@ -234,6 +234,18 @@ class ReleasePageHealthTests(unittest.TestCase):
         payload["checkedAtUnix"] += 1
         self._assert_rejected(self._signed_envelope(payload), "disagree")
 
+    def test_checked_at_requires_ascii_digits_even_when_epoch_matches(self) -> None:
+        payload = dict(self.payload, checkedAt="２０２６-08-20T00:00:00Z")
+        self._assert_rejected(self._signed_envelope(payload), "canonical UTC")
+
+    def test_envelope_read_is_bounded_before_parsing(self) -> None:
+        limit = verifier.MAX_ENVELOPE_BYTES
+        reader = mock.mock_open(read_data=b"x" * (limit + 2))
+        with mock.patch.object(Path, "open", reader):
+            with self.assertRaisesRegex(verifier.ReleaseHealthError, "size"):
+                verifier.verify(self.temp / "oversized.json")
+        reader().read.assert_called_once_with(limit + 1)
+
     def test_numeric_and_body_identity_bounds_are_fail_closed(self) -> None:
         mutations = (
             ("schemaVersion", 1.0, "schemaVersion must be an integer"),

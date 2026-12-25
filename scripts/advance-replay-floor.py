@@ -74,6 +74,8 @@ def newest_archive(fixtures: Path = FIXTURES) -> Path:
 def read_input(path: Path, label: str) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise Refusal(f"invalid_{label}", f"expected a regular file for {label}")
+    if label == "floor" and path.stat().st_nlink != 1:
+        raise Refusal("linked_floor", "replay floor must be an independent file")
     with path.open("rb") as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:

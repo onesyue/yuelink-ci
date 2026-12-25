@@ -84,6 +84,10 @@ class ReleasePlanTests(unittest.TestCase):
     def test_refuse_mutations_and_restore_stable_release(self):
         mutations = [
             ("tag_not_annotated", dict(ref_json=json.dumps({"object": {"type": "commit", "sha": bindings.BUILDER}}))),
+            ("tag_not_annotated", dict(ref_json=json.dumps(
+                {"object": {"type": "tag", "sha": bindings.TAG_OBJECT + "\n"}}))),
+            ("tag_not_annotated", dict(ref_json=json.dumps(
+                {"object": {"type": "tag", "sha": "junk\n" + bindings.TAG_OBJECT}}))),
             ("stable_tag", dict(ref_name=self.TAG + "-rc.1")),
             ("tag_binding", dict(tag=bindings.tag_json(builder="e" * 40))),
             ("source_attestation", dict(run=bindings.source_run(conclusion="failure"))),
@@ -123,12 +127,29 @@ class ReleasePlanTests(unittest.TestCase):
             self.assertEqual(self.release_cli(self.TAG, "invalid")[0], 1)
             run.assert_not_called()
 
+    def test_malformed_duplicate_signed_fields_are_not_ignored(self):
+        message = f"ATTESTED_SOURCE_COMMIT={bindings.SOURCE}\nSOURCE_ATTESTATION_RUN_ID=12345"
+        for extra in ("ATTESTED_SOURCE_COMMIT=short", "SOURCE_ATTESTATION_RUN_ID="):
+            with self.subTest(extra=extra):
+                tag = bindings.tag_json(message=message + "\n" + extra).replace("v9.8.7", self.TAG)
+                result, output = self.binding(tag=tag)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("NOT-READY tag_binding", result.stdout)
+                self.assertEqual(output, "")
+                self.assertNotIn("attestation verify", result.gh_log)
+
     def test_invalid_resolver_output_never_reaches_proof_or_output(self):
-        binding = dict(tag=self.TAG, builder=bindings.BUILDER, source=bindings.SOURCE, attestation_run="12")
+        binding = dict(
+            tag=self.TAG,
+            builder=bindings.BUILDER,
+            source=bindings.SOURCE,
+            attestation_run="12",
+            tag_object=bindings.TAG_OBJECT,
+        )
         invalid = ["{", "null", "{}", json.dumps(binding)[:-1] + ', "attestation_run":"14"}']
         for key, value in (("tag", "v1.2.3"), ("builder", bindings.SOURCE),
                            ("source", "private-marker\n"), ("attestation_run", "01"),
-                           ("attestation_run", True)):
+                           ("attestation_run", True), ("tag_object", "short"), ("tag_object", None)):
             invalid.append(json.dumps({**binding, key: value}))
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory, "output")

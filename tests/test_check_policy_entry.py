@@ -12,7 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 # Policy commands from git show 67a58bc:.github/workflows/policy-ci.yml.
 # Globs below are expanded against the small fixture repository.
-DISCOVER = ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"]
+DISCOVER = ["python3", "scripts/run-policy-tests.py"]
 HANDLE = ["python3", "scripts/check_bot_handle.py"]
 LINT = ["actionlint", ".github/workflows/policy-ci.yml"]
 SHELL = ["shellcheck", "--severity=warning", "./sync-build.sh", "scripts/check-policy.sh"]
@@ -26,6 +26,7 @@ class CheckPolicyEntryTests(unittest.TestCase):
         self.entry = self.root / "scripts/check-policy.sh"
         self.entry.parent.mkdir()
         shutil.copy2(ROOT / "scripts/check-policy.sh", self.entry)
+        shutil.copy2(ROOT / "scripts/run-policy-tests.py", self.root / "scripts/run-policy-tests.py")
         workflow = self.root / LINT[1]
         workflow.parent.mkdir(parents=True)
         workflow.touch()
@@ -164,7 +165,13 @@ with open(os.environ["TRACE"], "a") as trace:
                            capture_output=True, timeout=10)
 
         git("init")
-        git("add", "scripts/check-policy.sh", "scripts/flutter_coverage/test_diagnostics.py", "tests/test_top.py")
+        git(
+            "add",
+            "scripts/check-policy.sh",
+            "scripts/run-policy-tests.py",
+            "scripts/flutter_coverage/test_diagnostics.py",
+            "tests/test_top.py",
+        )
         self.env["GITHUB_ACTIONS"] = "true"
         proc, commands = self.invoke("ci")
         self.assertEqual(proc.returncode, 0, proc.stderr)

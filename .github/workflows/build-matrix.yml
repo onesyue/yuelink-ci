@@ -1355,7 +1355,8 @@ jobs:
         run: |
           export PATH="/usr/bin:$PATH"
           bash scripts/ci/test_native_network_settings.sh
-          curl-config --features | grep -q AsynchDNS
+          curl_features="$(curl-config --features)"
+          grep -q AsynchDNS <<<"$curl_features"
           flutter config --enable-linux-desktop
           flutter build linux --release \
             --obfuscate --split-debug-info="$RUNNER_TEMP/flutter-symbols/linux" \

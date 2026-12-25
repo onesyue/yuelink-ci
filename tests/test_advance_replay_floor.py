@@ -85,6 +85,23 @@ class AdvanceReplayFloor(unittest.TestCase):
             tool.plan(V210, floor_raw=V210, fixtures=self.tmp)
         self.assertEqual(caught.exception.issue, "invalid_archive")
 
+    def test_hardlinked_floor_is_refused_without_mutating_archive(self) -> None:
+        floor = self.tmp / tool.FLOOR.name
+        archive = self.tmp / "update-manifest-v1.3.210.json"
+        floor.write_bytes(V210)
+        archive.hardlink_to(floor)
+        candidate = self.tmp / "candidate.json"
+        candidate.write_bytes(V211)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts/advance-replay-floor.py"), str(candidate)],
+            env={**os.environ, "REPLAY_FLOOR_FIXTURES_DIR": str(self.tmp)},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("REFUSED", result.stderr)
+        self.assertEqual(floor.read_bytes(), V210)
+        self.assertEqual(archive.read_bytes(), V210)
+
     def test_dry_run_json_is_read_only_for_advance_equal_rollback_and_corruption(self) -> None:
         floor = self.tmp / tool.FLOOR.name
         candidate = self.tmp / "private-marker"

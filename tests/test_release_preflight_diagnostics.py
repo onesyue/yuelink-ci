@@ -226,7 +226,13 @@ class ReleaseSummaryTests(unittest.TestCase):
     def test_binding_reports_only_verified_steps_and_never_publishes_diagnostics(self):
         args = ("release", "--json", "--tag", "v1.2.3", "--builder", "a" * 40,
                 "--resolver", "private-marker", "--verifier", "private-marker")
-        binding = {"tag": "v1.2.3", "source": "b" * 40, "builder": "a" * 40, "attestation_run": "123456789"}
+        binding = {
+            "tag": "v1.2.3",
+            "tag_object": "c" * 40,
+            "source": "b" * 40,
+            "builder": "a" * 40,
+            "attestation_run": "123456789",
+        }
         resolved = subprocess.CompletedProcess([], 0, json.dumps(binding))
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory, "output")

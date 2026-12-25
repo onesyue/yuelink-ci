@@ -118,12 +118,9 @@ def discover_yuelink() -> Path | None:
     override = os.environ.get("YUELINK_SOURCE")
     if override:
         candidates.append(Path(override))
-    candidates.extend(
-        (
-            Path("/Users/j/Projects/yueto/yuelink"),
-            Path.home() / "Projects/yueto/yuelink",
-        )
-    )
+    if os.environ.get("YUETO_ROOT"):
+        candidates.append(Path(os.environ["YUETO_ROOT"]) / "yuelink")
+    candidates.append(Path.home() / "Projects/yueto/yuelink")
     seen: set[Path] = set()
     for path in candidates:
         path = path.resolve()
@@ -414,7 +411,12 @@ class ToolsCheckoutLayoutSimulationTests(unittest.TestCase):
                 remove_yuelink_workspace(workspace, donor)
 
     def test_reviewed_floor_enforces_thunderclap_patch_on_local_mihomo_history(self) -> None:
-        donor = Path(os.environ.get("YUELINK_SOURCE", "/Users/j/Projects/yueto/yuelink")).resolve()
+        default_donor = (
+            Path(os.environ["YUETO_ROOT"]) / "yuelink"
+            if os.environ.get("YUETO_ROOT")
+            else Path.home() / "Projects/yueto/yuelink"
+        )
+        donor = Path(os.environ.get("YUELINK_SOURCE") or default_donor).resolve()
         mihomo = donor / "core/mihomo"
         ledger_file = donor / "docs/governance/mihomo-fork-ledger.json"
         floor = json.loads((ROOT / FLOOR_RELATIVE).read_text(encoding="utf-8"))

@@ -294,7 +294,8 @@ _FORCE_DEADLINE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
 
 def _validate_ios_store_url(raw: Any) -> None:
-    if not isinstance(raw, str):
+    # urlparse silently strips leading spaces and some ASCII controls.
+    if not isinstance(raw, str) or re.search(r"[\x00-\x20\x7f]", raw):
         raise ManifestError(
             "iosStoreUrl must be an App Store or TestFlight HTTPS link"
         )
@@ -302,10 +303,7 @@ def _validate_ios_store_url(raw: Any) -> None:
         parsed = urllib.parse.urlparse(raw)
         invalid = (
             parsed.scheme != "https"
-            or parsed.username
-            or parsed.password
-            or parsed.port is not None
-            or parsed.hostname not in {"apps.apple.com", "testflight.apple.com"}
+            or parsed.netloc.lower() not in {"apps.apple.com", "testflight.apple.com"}
             or len(parsed.path) < 2
         )
     except ValueError as exc:

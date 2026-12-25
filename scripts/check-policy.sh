@@ -60,7 +60,7 @@ run_script_tests() {
       pytest_runner=("$(command -v pytest)")
     else
       local candidate
-      for candidate in "${HOME:-}/.venvs/yueto/bin/python" "/Users/j/.venvs/yueto/bin/python"; do
+      for candidate in "${YUETO_VENV_PYTHON:-}" "${HOME:-}/.venvs/yueto/bin/python"; do
         [[ -n ${YUELINK_POLICY_NO_FALLBACK_VENV:-} ]] && break
         if [[ -n $candidate && -x $candidate ]] && "$candidate" -c 'import pytest' >/dev/null 2>&1; then
           pytest_runner=("$candidate" -m pytest)
@@ -202,7 +202,11 @@ if [[ $profile == quick ]] && git rev-parse --is-inside-work-tree >/dev/null 2>&
   exit 0
 fi
 
-python3 -m unittest discover -s tests -p 'test_*.py' -v
+if [[ -f scripts/run-policy-tests.py ]]; then
+  python3 scripts/run-policy-tests.py
+else
+  python3 -m unittest discover -s tests -p 'test_*.py' -v
+fi
 if [[ $profile == ci ]]; then
   ci_script_tests=()
   escaped_script_tests=()
@@ -211,6 +215,9 @@ if [[ $profile == ci ]]; then
       [[ $tracked_py == *.py && -f $tracked_py ]] || continue
       if is_script_test_path "$tracked_py"; then
         ci_script_tests+=("$tracked_py")
+        continue
+      fi
+      if [[ $tracked_py == scripts/run-policy-tests.py ]]; then
         continue
       fi
       if [[ $tracked_py == tests/test_*.py && ${tracked_py#tests/} == "${tracked_py##*/}" ]]; then

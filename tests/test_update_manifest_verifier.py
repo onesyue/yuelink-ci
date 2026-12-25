@@ -313,6 +313,11 @@ class UpdateManifestVerifierTests(unittest.TestCase):
         for url in (
             "https://apps.apple.com:invalid/app/example",
             "https://apps.apple.com:99999/app/example",
+            "https://@apps.apple.com/app/example",
+            "https://testflight.apple.com:/join/example",
+            "https://apps.app\nle.com/app/example",
+            "https://apps.apple.com/app/\texample",
+            " https://apps.apple.com/app/example",
             "https://[apps.apple.com/app/example",
         ):
             with self.subTest(url=url):

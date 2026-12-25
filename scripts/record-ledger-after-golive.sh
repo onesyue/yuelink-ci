@@ -219,7 +219,11 @@ land() {
     fail "$label: $repo has unlanded changes outside the $label paths ($stray); refusing to land them from a release"
   all_signed "$repo" "$origin_head..$head" ||
     fail "$label: an unlanded commit in $repo is not signed"
-  if [ -n "$lane" ] && git -C "$repo" remote get-url origin | grep -qiE '(github\.com[:/])'; then
+  local origin_url=""
+  if [ -n "$lane" ]; then
+    origin_url="$(git -C "$repo" remote get-url origin)"
+  fi
+  if [ -n "$lane" ] && grep -qiE '(github\.com[:/])' <<<"$origin_url"; then
     local remote_lane
     remote_lane="$(git -C "$repo" \
       -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS" \

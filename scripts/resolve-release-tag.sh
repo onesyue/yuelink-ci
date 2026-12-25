@@ -10,9 +10,11 @@ if [ -n "$TRIGGER_COMMIT" ] && [[ ! "$TRIGGER_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   exit 2
 fi
 ref_json="$(gh api "repos/$REPOSITORY/git/ref/tags/$REF_NAME")"
-tag_object_sha="$(jq -er '.object.sha' <<<"$ref_json")"
-if ! { [ "$(jq -er '.object.type' <<<"$ref_json")" = tag ] &&
-       [[ "$tag_object_sha" =~ ^[0-9a-f]{40}$ ]]; }; then
+# Validate the JSON string before command substitution can strip newlines.
+if ! tag_object_sha="$(jq -ers '
+    select(length == 1) | .[0].object | select(.type == "tag") |
+    .sha | strings | select(test("\\A[0-9a-f]{40}\\z"))
+  ' <<<"$ref_json")"; then
   echo "::error::public release ref must be an annotated tag"
   exit 1
 fi
@@ -56,17 +58,18 @@ jq -e --arg tag "$REF_NAME" --arg builder "$TRIGGER_COMMIT" '
   echo "::error::public tag is not exact builder + verified/valid"
   exit 1
 }
-tag_message="$(jq -er '.message | strings' <<<"$tag_json")"
-if ! { [ "$(grep -c '^ATTESTED_SOURCE_COMMIT=' <<<"$tag_message")" -eq 1 ] &&
-       [ "$(grep -c '^SOURCE_ATTESTATION_RUN_ID=' <<<"$tag_message")" -eq 1 ] &&
-       grep -Eq '^ATTESTED_SOURCE_COMMIT=[0-9a-f]{40}$' <<<"$tag_message" &&
-       grep -Eq '^SOURCE_ATTESTATION_RUN_ID=[1-9][0-9]*$' <<<"$tag_message"; }; then
+# Count every occurrence of each key, including malformed or empty values.
+tag_message="$(jq -ces 'select(length == 1) | .[0].message | strings | split("\n")' <<<"$tag_json")"
+jq -e --arg tag "$REF_NAME" --arg tag_object "$tag_object_sha" --arg builder "$TRIGGER_COMMIT" '
+  def field($key; $pattern):
+    map(select(startswith($key)) | ltrimstr($key)) |
+    select(length == 1) | .[0] | select(test($pattern));
+  {
+    tag: $tag, tag_object: $tag_object, builder: $builder,
+    source: field("ATTESTED_SOURCE_COMMIT="; "\\A[0-9a-f]{40}\\z"),
+    attestation_run: field("SOURCE_ATTESTATION_RUN_ID="; "\\A[1-9][0-9]*\\z")
+  }
+' <<<"$tag_message" || {
   echo "::error::public signed tag lacks one closed source binding"
   exit 1
-fi
-source_commit="$(sed -nE 's/^ATTESTED_SOURCE_COMMIT=([0-9a-f]{40})$/\1/p' <<<"$tag_message")"
-attestation_run_id="$(sed -nE 's/^SOURCE_ATTESTATION_RUN_ID=([1-9][0-9]*)$/\1/p' <<<"$tag_message")"
-jq -n --arg tag "$REF_NAME" --arg tag_object "$tag_object_sha" \
-  --arg builder "$TRIGGER_COMMIT" --arg source "$source_commit" \
-  --arg attestation_run "$attestation_run_id" \
-  '{tag:$tag, tag_object:$tag_object, builder:$builder, source:$source, attestation_run:$attestation_run}'
+}

@@ -87,19 +87,17 @@ jobs:
       - name: Install policy test dependencies
         run: |
           python3 -m venv "$RUNNER_TEMP/policy-tests"
-          "$RUNNER_TEMP/policy-tests/bin/python" -m pip install 'PyYAML==6.0.3' 'pytest==9.1.1'
+          "$RUNNER_TEMP/policy-tests/bin/python" -m pip install --require-hashes --only-binary=:all: -r policy/requirements-policy.txt
           echo "$RUNNER_TEMP/policy-tests/bin" >> "$GITHUB_PATH"
-
-      - name: Check reviewed CI and release switches
-        timeout-minutes: 5
-        run: |
-          python3 -m unittest discover -s scripts -p 'test_check_flag_manifest.py' -v
-          python3 scripts/check_flag_manifest.py
 
       - name: Run offline policy checks
         run: scripts/check-policy.sh ci
 
       - name: Verify current live signed manifest
+        if: >-
+          (github.event_name == 'push' && github.ref == 'refs/heads/master') ||
+          github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch'
         run: |
           set -euo pipefail
           manifest_url="$(python3 scripts/brand_literals.py URL_UPDATE_MANIFEST)"

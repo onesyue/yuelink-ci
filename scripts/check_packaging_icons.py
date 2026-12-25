@@ -48,6 +48,7 @@ COMPARE_WIRING_FLOOR = 8
 BUILDER_FILE_FLOOR = 40
 COMPARE_SAMPLE_PX = 32
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 
 ALLOWED_COMPARE_PLATFORMS = frozenset(
     {
@@ -668,10 +669,12 @@ def _png_dimensions(raw: bytes, label: str, *, require_crc: bool = False) -> tup
     width, height = struct.unpack_from(">II", raw, 16)
     if not 0 < width < 2**31 or not 0 < height < 2**31:
         raise PackagingIconError(f"{error} invalid PNG dimensions")
-    if (require_crc or len(raw) > 24) and (
-        len(raw) < 33 or zlib.crc32(raw[12:29]) != int.from_bytes(raw[29:33], "big")
-    ):
-        raise PackagingIconError(f"{error} invalid PNG IHDR checksum")
+    if require_crc or len(raw) > 24:
+        if len(raw) < 33 or zlib.crc32(raw[12:29]) != int.from_bytes(raw[29:33], "big"):
+            raise PackagingIconError(f"{error} invalid PNG IHDR checksum")
+        depth, color, compression, filtering, interlace = struct.unpack_from(">BBBBB", raw, 24)
+        if depth not in PNG_DEPTHS.get(color, ()) or compression or filtering or interlace > 1:
+            raise PackagingIconError(f"{error} invalid PNG IHDR fields")
     return width, height
 
 
@@ -688,12 +691,13 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
         or not manifest["targets"]
     ):
         raise PackagingIconError(
-            f"BRAND-MANIFEST-INVALID: {BRAND_MANIFEST_REL} must declare schema=1, repo='yuelink', and targets"
+            f"BRAND-MANIFEST-INVALID: {BRAND_MANIFEST_REL} must declare schema=1, repo='yuelink', and non-empty targets"
         )
     by_path: dict[str, dict] = {}
-    for entry in manifest["targets"]:
-        if not isinstance(entry, dict):
-            raise PackagingIconError(f"BRAND-MANIFEST-INVALID: non-object target in {BRAND_MANIFEST_REL}")
+    targets = manifest["targets"]
+    if any(not isinstance(entry, dict) for entry in targets):
+        raise PackagingIconError(f"BRAND-MANIFEST-INVALID: non-object target in {BRAND_MANIFEST_REL}")
+    for entry in sorted(targets, key=lambda target: str(target.get("path"))):
         raw_path = entry.get("path")
         digest = entry.get("sha256")
         variant = entry.get("variant")
@@ -714,6 +718,14 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
             raise PackagingIconError("BRAND-MANIFEST-INVALID: non-canonical target")
         if norm.lower().endswith(".png"):
             _png_size(entry, norm)
+        elif norm.lower().endswith(".ico"):
+            sizes = entry.get("sizes", entry.get("size"))
+            if not isinstance(sizes, list) or not sizes or any(
+                type(size) is not int or not 1 <= size <= 256 for size in sizes
+            ):
+                raise PackagingIconError(
+                    f"BRAND-MANIFEST-INVALID: {norm} needs a non-empty list of ICO sizes (1-256)"
+                )
         if norm in by_path:
             raise PackagingIconError(
                 f"BRAND-MANIFEST-INVALID: duplicate target {norm} in {BRAND_MANIFEST_REL}"
@@ -789,7 +801,7 @@ def _parse_linux_script_icons(script_path: Path) -> set[str]:
 
 
 def _parse_appiconset_catalog(contents_path: Path, prefix: str) -> set[str]:
-    data = _read_json_object(contents_path, "PACKAGING-CATALOG-INVALID")
+    data = _read_json_object(contents_path, f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json")
     images = data.get("images")
     if not isinstance(images, list) or not images:
         raise PackagingIconError(f"PACKAGING-CATALOG-INVALID: {prefix}/Contents.json has no images")
@@ -985,7 +997,7 @@ def stage_compare_artifacts(
         names.add(name.casefold())
         staged.append(name)
 
-    for entry in manifest["targets"]:
+    for entry in sorted(manifest["targets"], key=lambda target: str(target.get("path"))):
         rel_path = _normalize_rel(entry["path"])
         if selected is not None and rel_path not in selected:
             continue
@@ -1001,7 +1013,14 @@ def stage_compare_artifacts(
 
         if suffix == ".png":
             raw_bytes = candidate.read_bytes()
-            width, height = _png_dimensions(raw_bytes, rel_path)
+            width, height = _png_dimensions(raw_bytes, rel_path, require_crc=True)
+            if "size" in entry:
+                expected_size = _png_size(entry, rel_path)
+                if (width, height) != expected_size:
+                    raise PackagingIconError(
+                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} PNG dimensions {width}x{height}, "
+                        f"expected {expected_size[0]}x{expected_size[1]}"
+                    )
             if width < COMPARE_SAMPLE_PX or height < COMPARE_SAMPLE_PX:
                 continue
             platform = _platform_for_target(rel_path)
@@ -1026,8 +1045,13 @@ def stage_compare_artifacts(
                 dim_h = h or 256
                 frame = blob[offset : offset + length]
                 if not frame.startswith(PNG_SIGNATURE):
-                    continue  # ICO also permits bitmap frames.
-                if _png_dimensions(frame, rel_path, require_crc=True) != (dim_w, dim_h):
+                    header_size = int.from_bytes(frame[:4], "little")
+                    if len(frame) >= 4 and 12 <= header_size <= len(frame):
+                        continue  # ICO also permits bitmap DIB frames.
+                    raise PackagingIconError(
+                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} has an invalid header"
+                    )
+                if _png_dimensions(frame, f"{rel_path} ICO frame {idx}", require_crc=True) != (dim_w, dim_h):
                     raise PackagingIconError(
                         f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} dimensions disagree"
                     )

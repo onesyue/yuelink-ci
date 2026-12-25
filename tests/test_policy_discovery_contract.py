@@ -47,7 +47,10 @@ class PolicyDiscoveryContractTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/policy-ci.yml").read_text()
         self.assertIn("run: scripts/check-policy.sh ci", workflow)
         entry = (ROOT / "scripts/check-policy.sh").read_text()
-        self.assertIn("python3 -m unittest discover -s tests -p 'test_*.py'", entry)
+        self.assertIn("python3 scripts/run-policy-tests.py", entry)
+        runner = (ROOT / "scripts/run-policy-tests.py").read_text()
+        self.assertIn('"unittest"', runner)
+        self.assertIn('"discover"', runner)
 
     def test_missing_suite_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

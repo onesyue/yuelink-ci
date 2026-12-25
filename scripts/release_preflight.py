@@ -75,8 +75,10 @@ def release_binding(args: argparse.Namespace, report=check) -> bool:
     try:
         binding = parse_object(resolved.stdout)
         source, run_id = binding.get("source"), binding.get("attestation_run")
+        tag_object = binding.get("tag_object")
         if (binding.get("tag") != args.tag or binding.get("builder") != args.builder
                 or not isinstance(source, str) or not re.fullmatch("[0-9a-f]{40}", source)
+                or not isinstance(tag_object, str) or not re.fullmatch("[0-9a-f]{40}", tag_object)
                 or not isinstance(run_id, str) or not re.fullmatch("[1-9][0-9]*", run_id)):
             raise ValueError
     except (ValueError, RecursionError):

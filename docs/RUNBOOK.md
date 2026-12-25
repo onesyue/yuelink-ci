@@ -99,10 +99,10 @@ The protected final `release` step runs `scripts/ci/promote_in_pipeline.sh`:
 authenticate the current signed root, sign the complete candidate, enforce a
 monotonic version transition, publish the immutable archive/root and verify live
 artifacts. The updater seed stays in protected Secrets, never source or artifacts.
-Private/local promotion is recovery-only. The manual credential-recovery workflow
-verifies both public signing identities and emits only two-recipient age
-ciphertext to its recovery bucket and one-day encrypted artifact; no PR trigger
-or plaintext upload is permitted.
+Private/local promotion is recovery-only. The former manual credential-recovery
+workflow is retired (it previously emitted only two-recipient age ciphertext for
+verified public signing identities and never permitted PR triggers or plaintext
+uploads); active recovery uses only the maintained workspace procedure below.
 
 In the full Yue.to workspace, use the maintained
 client recovery procedure (`yuelink/docs/RUNBOOK.md` in the workspace)
