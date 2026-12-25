@@ -67,13 +67,14 @@ env:
   # warning. Safe to drop once Node 24 is the runner default.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Bounds flutter/go test and build steps. fromJSON keeps the value a number.
-  RELEASE_BUILD_STEP_TIMEOUT_MINUTES: '90'
+  RELEASE_BUILD_STEP_TIMEOUT_MINUTES: '75'
 
 jobs:
 
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     # Same credential boundary as preflight (see the note there).
     environment: yuelink-build
     env:
@@ -100,7 +101,7 @@ jobs:
           echo "after:"; df -h / | tail -1
 
       # CI 镜像仓：checkout public signed tag 绑定的 exact source commit。
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_commit }}
@@ -168,7 +169,7 @@ jobs:
       # Apple jobs. The restore prefix omits those sums and still matches a
       # master-warmed cache. go.sum and -mod=readonly verify restored modules.
       # A miss does not gate "Build & install Go core".
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -257,7 +258,7 @@ jobs:
 
       - name: Checkout exact Ubuntu mirror selector
         if: matrix.platform == 'linux'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ github.sha }}
@@ -1705,7 +1706,7 @@ jobs:
 
       - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/')
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: 'dist/*'
 

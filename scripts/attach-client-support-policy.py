@@ -80,6 +80,14 @@ def attach(candidate, source, previous, verifier):
     old = verifier._verify_signed_manifest(previous)
     floor = verifier._verify_signed_manifest(verifier.MINIMUM_MANIFEST.read_bytes())
     verifier._enforce_minimum(old, floor)
+    if 'generation' in candidate:
+        verifier._generation(candidate['generation'], 'generation')
+    if 'generation' in old:
+        old_gen = verifier._generation(old['generation'], 'previous generation')
+        if 'generation' not in candidate:
+            raise ValueError('candidate cannot omit generation once established by previous manifest')
+        if candidate['generation'] < old_gen:
+            raise ValueError('candidate generation is below previous manifest generation')
     if 'compatibility' in old:
         policy.validate(old['compatibility'], published_at=old['publishedAt'])
     source_value = decode(source)

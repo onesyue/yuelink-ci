@@ -60,7 +60,7 @@ WORKFLOW_MARKERS = (
     '--artifact "$RUNNER_TEMP/yuelink-native-core.zip" --require-leases',
     "needs: [source_contract, gitleaks, govulncheck, macos_integration, windows_durability]",
     "- name: Upload source proof\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
-    "actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32",
+    "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
     "'.sourceSha == $sha and (.gates | length) == 16'",
     "python3 scripts/select-source-reuse-artifact.py",
     "actions: read",
@@ -695,7 +695,7 @@ class SourceAttestationContractTests(unittest.TestCase):
 
     def test_mutable_action_ref_is_rejected(self) -> None:
         mutated = self.workflow.replace(
-            "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
             "actions/checkout@v6",
             1,
         )

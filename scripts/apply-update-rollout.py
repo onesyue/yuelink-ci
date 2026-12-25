@@ -40,6 +40,7 @@ import shutil
 import sys
 import tempfile
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Final
 
@@ -171,6 +172,28 @@ def validate_candidate(manifest: dict) -> None:
         percent = rollout["percent"]
         if type(percent) is not int or not 0 <= percent <= 100:
             raise ValueError("candidate rollout percent must be an integer from 0 to 100")
+    if "generation" in manifest:
+        generation = manifest["generation"]
+        if type(generation) is not int or generation < 1:
+            raise ValueError("candidate generation must be a positive integer")
+    if "expires_at" in manifest:
+        expires_raw = manifest["expires_at"]
+        if not isinstance(expires_raw, str) or not expires_raw.endswith("Z"):
+            raise ValueError("candidate expires_at must be an ISO-8601 UTC timestamp")
+        try:
+            expires_dt = datetime.fromisoformat(expires_raw[:-1] + "+00:00")
+        except ValueError as exc:
+            raise ValueError("candidate expires_at is not a valid timestamp") from exc
+        if expires_dt.tzinfo != timezone.utc:
+            raise ValueError("candidate expires_at must use UTC")
+        published_raw = manifest.get("publishedAt")
+        if isinstance(published_raw, str) and published_raw.endswith("Z"):
+            try:
+                published_dt = datetime.fromisoformat(published_raw[:-1] + "+00:00")
+            except ValueError as exc:
+                raise ValueError("candidate publishedAt is not a valid timestamp") from exc
+            if expires_dt <= published_dt:
+                raise ValueError("candidate expires_at must be later than publishedAt")
     version = manifest.get("version")
     if not isinstance(version, str) or not release_drift.STABLE_VERSION.fullmatch(version):
         raise ValueError("candidate version must be canonical X.Y.Z")

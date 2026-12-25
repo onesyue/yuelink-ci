@@ -724,6 +724,185 @@ class UpdateManifestVerifierTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_r2_archive_audit_is_immutable(destructive)
 
+    def _sign_ephemeral_manifest(self, payload: dict) -> tuple[bytes, str]:
+        """Sign an arbitrary manifest payload with a disposable Ed25519 key via openssl."""
+        import subprocess
+        import tempfile
+
+        unsigned = dict(payload)
+        unsigned.pop("sig", None)
+        signed_bytes = verifier.SIGNATURE_DOMAIN + verifier._canonical_json(unsigned).encode("utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            priv = tmp_dir / "priv.pem"
+            pub_der = tmp_dir / "pub.der"
+            msg = tmp_dir / "msg.bin"
+            sig = tmp_dir / "sig.bin"
+            msg.write_bytes(signed_bytes)
+            subprocess.run(
+                ["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(priv)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            subprocess.run(
+                ["openssl", "pkey", "-in", str(priv), "-pubout", "-outform", "DER", "-out", str(pub_der)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            der_bytes = pub_der.read_bytes()
+            self.assertTrue(der_bytes.startswith(verifier.ED25519_SPKI_PREFIX))
+            raw_pub = der_bytes[len(verifier.ED25519_SPKI_PREFIX) :]
+            self.assertEqual(len(raw_pub), 32)
+            subprocess.run(
+                ["openssl", "pkeyutl", "-sign", "-inkey", str(priv), "-rawin", "-in", str(msg), "-out", str(sig)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            sig_b64 = base64.b64encode(sig.read_bytes()).decode("ascii")
+            pub_b64 = base64.b64encode(raw_pub).decode("ascii")
+        signed_obj = {**unsigned, "sig": f"ed25519:{sig_b64}"}
+        return json.dumps(signed_obj, ensure_ascii=False, sort_keys=True).encode("utf-8"), pub_b64
+
+    def test_tuf_lite_optional_keys_are_allowlisted_at_schema_gate(self) -> None:
+        tampered = dict(self.manifest)
+        tampered["generation"] = 42
+        tampered["expires_at"] = tampered["expiresAt"]
+        raw = json.dumps(tampered, ensure_ascii=False).encode("utf-8")
+        with self.assertRaises(verifier.ManifestError) as caught:
+            verifier.verify(raw)
+        self.assertNotIn("unknown top-level", str(caught.exception))
+        self.assertIn("signature", str(caught.exception))
+
+    def test_tuf_lite_generation_accepts_positive_integers_and_rejects_bad_types(self) -> None:
+        for valid_gen in (1, 2, 802):
+            candidate = json.loads(self.raw)
+            candidate["generation"] = valid_gen
+            verifier._validate_manifest_policy(candidate)
+
+        for bad_gen in (0, -1, -99, True, False, "1", "01", 1.5, None, [], {}):
+            with self.subTest(bad_gen=bad_gen):
+                self.assert_policy_rejects(
+                    "generation must be a positive integer",
+                    lambda candidate, val=bad_gen: candidate.update({"generation": val}),
+                )
+
+    def test_tuf_lite_monotonic_generation_floor_and_anti_strip(self) -> None:
+        floor_without_gen = json.loads(self.raw)
+        candidate_without_gen = json.loads(self.raw)
+        verifier._enforce_minimum(candidate_without_gen, floor_without_gen)
+
+        candidate_with_gen = dict(candidate_without_gen, generation=10)
+        verifier._enforce_minimum(candidate_with_gen, floor_without_gen)
+        verifier._enforce_minimum(candidate_with_gen, floor_without_gen, floor_generation=10)
+        verifier._enforce_minimum(candidate_with_gen, floor_without_gen, floor_generation=9)
+        with self.assertRaisesRegex(verifier.ManifestError, "below floor_generation"):
+            verifier._enforce_minimum(candidate_with_gen, floor_without_gen, floor_generation=11)
+        with self.assertRaisesRegex(verifier.ManifestError, "missing for explicit floor_generation"):
+            verifier._enforce_minimum(candidate_without_gen, floor_without_gen, floor_generation=1)
+
+        floor_with_gen = dict(floor_without_gen, generation=10)
+        verifier._enforce_minimum(dict(candidate_without_gen, generation=10), floor_with_gen)
+        verifier._enforce_minimum(dict(candidate_without_gen, generation=11), floor_with_gen)
+        with self.assertRaisesRegex(verifier.ManifestError, "generation is below the reviewed minimum"):
+            verifier._enforce_minimum(dict(candidate_without_gen, generation=9), floor_with_gen)
+        with self.assertRaisesRegex(verifier.ManifestError, "cannot omit generation"):
+            verifier._enforce_minimum(candidate_without_gen, floor_with_gen)
+
+    def test_tuf_lite_expires_at_ordering_lifetime_and_live_enforcement(self) -> None:
+        published_iso = self.manifest["publishedAt"]
+        published_dt = datetime.fromisoformat(published_iso.replace("Z", "+00:00"))
+        valid_expires_iso = _days_after(published_iso, 14)
+        candidate = json.loads(self.raw)
+        candidate["expires_at"] = valid_expires_iso
+        verifier._validate_manifest_policy(candidate, now=published_dt + timedelta(hours=1))
+
+        # Strictly after publishedAt: equal and earlier both fail closed.
+        for bad_expires in (
+            published_iso,
+            (published_dt - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        ):
+            with self.subTest(bad_expires=bad_expires):
+                self.assert_policy_rejects(
+                    "expires_at must be later than publishedAt",
+                    lambda c, val=bad_expires: c.update({"expires_at": val}),
+                )
+
+        # Lifetime cap applies to expires_at as well.
+        self.assert_policy_rejects(
+            "expires_at lifetime exceeds 45 days",
+            lambda c: c.update({"expires_at": _days_after(published_iso, 46)}),
+        )
+
+        # Non-UTC / malformed timestamps fail closed.
+        for malformed in ("2027-01-10T00:00:00+08:00", "2027-01-10", "not-a-timestamp", 123, None, True):
+            with self.subTest(malformed=malformed):
+                self.assert_policy_rejects(
+                    "expires_at",
+                    lambda c, val=malformed: c.update({"expires_at": val}),
+                )
+
+    def test_tuf_lite_signed_end_to_end_cli_enforce_expiry_and_floor_generation(self) -> None:
+        import tempfile
+
+        published_dt = datetime.fromisoformat(self.manifest["publishedAt"].replace("Z", "+00:00"))
+        short_tuf_expiry = (published_dt + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        floor_payload = {
+            **self.manifest,
+            "generation": 7,
+            "expires_at": short_tuf_expiry,
+        }
+        signed_floor, pub_b64 = self._sign_ephemeral_manifest(floor_payload)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(verifier, "CURRENT_PUBLIC_KEY_B64", pub_b64),
+            mock.patch.object(verifier, "MINIMUM_MANIFEST", Path(tmp) / "floor.json"),
+        ):
+            floor_file = Path(tmp) / "floor.json"
+            floor_file.write_bytes(signed_floor)
+
+            # Offline verify without valid_at or enforce_expiry succeeds even past expires_at.
+            verified = verifier.verify(signed_floor, floor_generation=7)
+            self.assertEqual(verified["generation"], 7)
+
+            # enforce_expiry=True rejects once clock reaches expires_at (even though expiresAt is 35d later).
+            expired_clock = published_dt + timedelta(days=3)
+            fresh_clock = published_dt + timedelta(days=2)
+            with mock.patch.object(verifier, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = fresh_clock
+                self.assertEqual(
+                    verifier.verify(signed_floor, enforce_expiry=True, floor_generation=7)["generation"],
+                    7,
+                )
+                clock.now.return_value = expired_clock
+                with self.assertRaisesRegex(verifier.ManifestError, "expires_at has expired"):
+                    verifier.verify(signed_floor, enforce_expiry=True)
+
+                # CLI --enforce-expiry and --floor-generation
+                for argv_flags, now_val, expected_rc in (
+                    (["--enforce-expiry", "--floor-generation", "7"], fresh_clock, 0),
+                    (["--enforce-expiry", "--floor-generation=8"], fresh_clock, 2),
+                    (["--enforce-expiry"], expired_clock, 2),
+                    (["--historical-archive"], expired_clock, 0),
+                    (["--historical-archive", "--enforce-expiry"], expired_clock, 2),
+                    (["--historical-archive", "--floor-generation", "7"], fresh_clock, 2),
+                ):
+                    with self.subTest(argv_flags=argv_flags, now_val=now_val):
+                        clock.now.return_value = now_val
+                        with (
+                            mock.patch.object(
+                                verifier.sys,
+                                "argv",
+                                ["verify-update-manifest.py", *argv_flags, str(floor_file)],
+                            ),
+                            redirect_stdout(io.StringIO()),
+                            redirect_stderr(io.StringIO()),
+                        ):
+                            self.assertEqual(verifier.main(), expected_rc)
+
 
 if __name__ == "__main__":
     unittest.main()

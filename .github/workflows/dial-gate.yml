@@ -59,7 +59,7 @@ jobs:
       baseline_receipt_sha256: ${{ steps.baseline.outputs.baseline_receipt_sha256 }}
     steps:
       - name: Checkout exact baseline verifier
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -91,7 +91,7 @@ jobs:
       rows: ${{ steps.scope.outputs.rows }}
     steps:
       - name: Checkout this builder revision
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -160,14 +160,14 @@ jobs:
 
     steps:
       - name: Checkout the exact dial judgement
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: .dial-tools
           persist-credentials: false
 
       - name: Checkout dial-gate candidate
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.candidate_ref || inputs.source_sha }}
@@ -178,7 +178,7 @@ jobs:
           persist-credentials: false
 
       - name: Checkout frozen promoted dial baseline
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ needs.baseline_binding.outputs.baseline_source }}
@@ -197,7 +197,7 @@ jobs:
           [[ "$BASELINE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           test "$(git -C baseline rev-parse HEAD)" = "$BASELINE_SOURCE"
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -344,13 +344,13 @@ jobs:
       contents: read
     steps:
       - name: Checkout verifier
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Checkout candidate
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.candidate_ref || inputs.source_sha }}
@@ -401,14 +401,14 @@ jobs:
         working-directory: candidate
     steps:
       - name: Checkout verifier
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: verifier
           persist-credentials: false
 
       - name: Checkout candidate
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.candidate_ref || inputs.source_sha }}
@@ -426,7 +426,7 @@ jobs:
           version="$(xcodebuild -version | sed -n '1p')"
           test "$version" = "Xcode 26.6"
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false

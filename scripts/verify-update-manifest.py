@@ -80,10 +80,12 @@ REQUIRED_TOP_LEVEL_KEYS = {
 # 但 policy 会要求三键全有或全无并严格交叉绑定，不能把“前向兼容”误写成任意扩展。
 OPTIONAL_TOP_LEVEL_KEYS = {
     "compatibility",
+    "expires_at",
     "force",
     "forceDeadline",
     "forcePlatforms",
     "forceReason",
+    "generation",
     "iosStoreUrl",
     "notesEn",
     "promotionEvidence",
@@ -289,6 +291,12 @@ def _utc_timestamp(raw: Any, field: str) -> datetime:
 def _published_at(raw: Any) -> datetime:
     return _utc_timestamp(raw, "publishedAt")
 
+
+def _generation(raw: Any, field: str = "generation") -> int:
+    if type(raw) is not int or isinstance(raw, bool) or raw < 1:
+        raise ManifestError(f"{field} must be a positive integer")
+    return raw
+
 _ROLLOUT_SALT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _FORCE_DEADLINE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
@@ -471,6 +479,14 @@ def _validate_manifest_policy(
         raise ManifestError("expiresAt must be later than publishedAt")
     if expires - published > MAX_MANIFEST_LIFETIME:
         raise ManifestError("manifest lifetime exceeds 45 days")
+    if "generation" in manifest:
+        _generation(manifest["generation"], "generation")
+    if "expires_at" in manifest:
+        tuf_expires = _utc_timestamp(manifest.get("expires_at"), "expires_at")
+        if tuf_expires <= published:
+            raise ManifestError("expires_at must be later than publishedAt")
+        if tuf_expires - published > MAX_MANIFEST_LIFETIME:
+            raise ManifestError("expires_at lifetime exceeds 45 days")
     effective_now = now or datetime.now(timezone.utc)
     if published > effective_now + MAX_PUBLISH_CLOCK_SKEW:
         raise ManifestError("publishedAt is implausibly far in the future")
@@ -517,7 +533,12 @@ def _validate_platforms(manifest: dict[str, Any]) -> None:
             raise ManifestError(f"platform {platform} URL is outside the reviewed CDN path")
 
 
-def _enforce_minimum(manifest: dict[str, Any], floor: dict[str, Any]) -> None:
+def _enforce_minimum(
+    manifest: dict[str, Any],
+    floor: dict[str, Any],
+    *,
+    floor_generation: int | None = None,
+) -> None:
     _validate_compatibility(floor)
     try:
         _COMPATIBILITY.validate_transition(manifest.get("compatibility"), floor.get("compatibility"))
@@ -531,10 +552,46 @@ def _enforce_minimum(manifest: dict[str, Any], floor: dict[str, Any]) -> None:
         raise ManifestError("manifest version is below the reviewed minimum")
     if candidate_published < floor_published:
         raise ManifestError("manifest publishedAt is below the reviewed minimum")
+    candidate_gen = (
+        _generation(manifest["generation"], "generation")
+        if "generation" in manifest
+        else None
+    )
+    if "generation" in floor:
+        reviewed_floor_gen = _generation(floor["generation"], "floor generation")
+        if candidate_gen is None:
+            raise ManifestError(
+                "manifest cannot omit generation once established by the reviewed floor"
+            )
+        if candidate_gen < reviewed_floor_gen:
+            raise ManifestError("manifest generation is below the reviewed minimum")
+    if floor_generation is not None:
+        required_gen = _generation(floor_generation, "floor_generation")
+        if candidate_gen is None:
+            raise ManifestError(
+                "manifest generation is missing for explicit floor_generation"
+            )
+        if candidate_gen < required_gen:
+            raise ManifestError("manifest generation is below floor_generation")
+
+
+def _enforce_live_expiry(manifest: dict[str, Any], valid_at: datetime) -> None:
+    if _utc_timestamp(manifest["expiresAt"], "expiresAt") <= valid_at:
+        raise ManifestError("live update manifest has expired")
+    if (
+        "expires_at" in manifest
+        and _utc_timestamp(manifest["expires_at"], "expires_at") <= valid_at
+    ):
+        raise ManifestError("live update manifest expires_at has expired")
 
 
 def verify(
-    raw: bytes, *, minimum_raw: bytes | None = None, valid_at: datetime | None = None
+    raw: bytes,
+    *,
+    minimum_raw: bytes | None = None,
+    valid_at: datetime | None = None,
+    floor_generation: int | None = None,
+    enforce_expiry: bool = False,
 ) -> dict[str, Any]:
     """Verify signature/schema and reject roots older than the reviewed floor.
 
@@ -548,15 +605,20 @@ def verify(
     """
 
     manifest = _verify_signed_manifest(raw)
-    _validate_manifest_policy(manifest, now=valid_at)
-    if valid_at is not None and _utc_timestamp(manifest["expiresAt"], "expiresAt") <= valid_at:
-        raise ManifestError("live update manifest has expired")
+    expiry_instant = (
+        valid_at
+        if valid_at is not None
+        else (datetime.now(timezone.utc) if enforce_expiry else None)
+    )
+    _validate_manifest_policy(manifest, now=expiry_instant)
+    if expiry_instant is not None:
+        _enforce_live_expiry(manifest, expiry_instant)
     try:
         floor_raw = minimum_raw if minimum_raw is not None else read_manifest_bytes(MINIMUM_MANIFEST)
     except OSError as exc:
         raise ManifestError("reviewed minimum manifest is unavailable") from exc
     floor = _verify_signed_manifest(floor_raw)
-    _enforce_minimum(manifest, floor)
+    _enforce_minimum(manifest, floor, floor_generation=floor_generation)
     return manifest
 
 
@@ -579,27 +641,65 @@ def _failure(reason: str) -> int:
     return 2
 
 
+def _usage() -> int:
+    print(
+        f"usage: {Path(sys.argv[0]).name} "
+        "[--historical-archive] [--enforce-expiry] [--floor-generation N] MANIFEST",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def main() -> int:
     args = sys.argv[1:]
     historical_archive = False
-    if args[:1] == ["--historical-archive"]:
-        historical_archive = True
-        args = args[1:]
-    if len(args) != 1:
-        print(
-            f"usage: {Path(sys.argv[0]).name} [--historical-archive] MANIFEST",
-            file=sys.stderr,
-        )
-        return 2
+    enforce_expiry = False
+    floor_generation: int | None = None
+    positional: list[str] = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        if token == "--historical-archive":
+            historical_archive = True
+            idx += 1
+        elif token == "--enforce-expiry":
+            enforce_expiry = True
+            idx += 1
+        elif token == "--floor-generation" or token.startswith("--floor-generation="):
+            if token == "--floor-generation":
+                if idx + 1 >= len(args):
+                    return _usage()
+                raw_gen = args[idx + 1]
+                idx += 2
+            else:
+                raw_gen = token.partition("=")[2]
+                idx += 1
+            if re.fullmatch(r"[1-9][0-9]*", raw_gen) is None:
+                return _failure("floor_generation must be a positive integer")
+            floor_generation = int(raw_gen)
+        elif token.startswith("-"):
+            return _usage()
+        else:
+            positional.append(token)
+            idx += 1
+    if len(positional) != 1 or (
+        historical_archive and (enforce_expiry or floor_generation is not None)
+    ):
+        return _usage()
     try:
-        raw = read_manifest_bytes(Path(args[0]))
+        raw = read_manifest_bytes(Path(positional[0]))
     except OSError:
         return _failure("cannot read manifest input")
     try:
         manifest = (
             verify_historical_archive(raw)
             if historical_archive
-            else verify(raw, valid_at=datetime.now(timezone.utc))
+            else verify(
+                raw,
+                valid_at=datetime.now(timezone.utc),
+                floor_generation=floor_generation,
+                enforce_expiry=enforce_expiry,
+            )
         )
     except OSError as exc:
         return _failure("cannot run openssl" if exc.filename == "openssl" else "verification I/O error")

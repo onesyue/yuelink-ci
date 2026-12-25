@@ -45,6 +45,22 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
         self.assertNotIn("rollout", original)
         self.assertNotIn("forcePlatforms", original)
 
+    def test_validate_candidate_accepts_optional_tuf_lite_fields_and_rejects_bad_values(self) -> None:
+        valid = self.manifest()
+        APPLY.validate_candidate(valid)
+        valid_tuf = {
+            **valid,
+            "generation": 12,
+            "expires_at": valid["expiresAt"],
+        }
+        APPLY.validate_candidate(valid_tuf)
+        for bad_gen in (0, -1, True, "1", None):
+            with self.subTest(bad_gen=bad_gen), self.assertRaisesRegex(ValueError, "generation"):
+                APPLY.validate_candidate({**valid, "generation": bad_gen})
+        for bad_exp in (valid["publishedAt"], "2026-01-01T00:00:00Z", "2027-01-01", 123):
+            with self.subTest(bad_exp=bad_exp), self.assertRaisesRegex(ValueError, "expires_at"):
+                APPLY.validate_candidate({**valid, "expires_at": bad_exp})
+
     def test_percent_and_platforms_are_attached_and_checked(self) -> None:
         manifest = self.manifest()
         self.assertTrue(

@@ -79,8 +79,8 @@ env:
   # warning. Safe to drop once Node 24 is the runner default.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Bounds the release-preflight script and each coverage shard.
-  RELEASE_PREFLIGHT_STEP_TIMEOUT_MINUTES: '90'
-  COVERAGE_SHARD_STEP_TIMEOUT_MINUTES: '90'
+  RELEASE_PREFLIGHT_STEP_TIMEOUT_MINUTES: '15'
+  COVERAGE_SHARD_STEP_TIMEOUT_MINUTES: '35'
 
 # These job-level local calls resolve at the caller commit before any runner
 # checkout. The pinned actionlint rejects the alternative $/ syntax.
@@ -101,7 +101,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout attested source for policy checks
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_commit }}
@@ -130,7 +130,7 @@ jobs:
       # sync-build.sh ignores the source path and checks this builder.
       - name: Checkout exact public builder revision
         if: github.repository == 'onesyue/yuelink-ci'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ github.sha }}
@@ -144,6 +144,7 @@ jobs:
   preflight:
     name: Release preflight
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     # 2026-09-23 (L9): signing / R2 credentials live in the `yuelink-build`
     # environment, whose deployment policy admits only `v*` tags and the
     # `master` dispatch branch. Any other ref — a pushed side branch, a
@@ -158,7 +159,7 @@ jobs:
     outputs:
       tag_kind: ${{ steps.classify.outputs.kind }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_commit }}
@@ -207,7 +208,7 @@ jobs:
           # buildx gha cache in yueto-ci.
           cache: true
 
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -257,7 +258,7 @@ jobs:
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
 
       - name: Checkout exact public preflight tools
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ inputs.coverage_tools_sha }}
@@ -365,6 +366,7 @@ jobs:
     name: Coverage shard ${{ matrix.shard }}
     if: github.event_name != 'pull_request' && !(github.repository == 'onesyue/yuelink-ci' && (startsWith(github.ref, 'refs/tags/v') || github.workflow == 'Release dry run'))
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     environment: yuelink-build
     permissions:
       contents: read
@@ -374,7 +376,7 @@ jobs:
         shard: ['0', '1', '2', '3']
     steps:
       - name: Checkout attested source for one coverage shard
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_commit }}
@@ -401,7 +403,7 @@ jobs:
           cache: true
 
       - name: Checkout coverage tools
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ inputs.coverage_tools_sha }}
@@ -460,13 +462,14 @@ jobs:
     # so there is nothing to join and no runner or SDK should be allocated.
     if: github.event_name != 'pull_request' && !cancelled() && needs.preflight.result == 'success' && needs.coverage_shard.result == 'success'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     needs: [preflight, coverage_shard]
     environment: yuelink-build
     permissions:
       contents: read
     steps:
       - name: Checkout attested source for the coverage join
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_commit }}
@@ -493,7 +496,7 @@ jobs:
           cache: true
 
       - name: Checkout coverage tools
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ inputs.coverage_tools_sha }}
@@ -503,7 +506,7 @@ jobs:
       - name: Download coverage shards
         if: needs.coverage_shard.result == 'success'
         continue-on-error: true
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-shard-*
           path: coverage-shards

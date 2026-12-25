@@ -55,7 +55,7 @@ jobs:
           fi
 
       - name: Checkout exact private source with full history
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_sha }}
@@ -100,7 +100,7 @@ jobs:
         run: python3 core/mihomo/third_party/verify_quic_source.py
 
       - name: Checkout mihomo upgrade-compat tools
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           # workflow_dispatch: github.sha is the selected yuelink-ci commit,
@@ -242,7 +242,7 @@ jobs:
         run: dart run tool/automation/manifest_guard.dart --self-check
 
       - name: Checkout exact attestation parser
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ github.sha }}
@@ -258,7 +258,7 @@ jobs:
           printf 'sha=%s\n' "$baseline" >> "$GITHUB_OUTPUT"
 
       - name: Fetch exact private contract baseline
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ steps.contract_baseline.outputs.sha }}
@@ -322,7 +322,7 @@ jobs:
             exit 1
           fi
       - name: Checkout exact private source with full history
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_sha }}
@@ -379,7 +379,7 @@ jobs:
             exit 1
           fi
       - name: Checkout exact private source with recursive modules
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_sha }}
@@ -388,7 +388,7 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           # go.sum-verified module cache — reviewed 2026-08-31 decision, see
@@ -426,7 +426,7 @@ jobs:
 
       - name: Checkout exact Ubuntu mirror selector
         if: matrix.module == 'service'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ github.sha }}
@@ -464,7 +464,7 @@ jobs:
             exit 1
           fi
       - name: Checkout exact private source with full history
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_sha }}
@@ -505,7 +505,7 @@ jobs:
           restore-keys: |
             yue-attest-macos-build-v1-${{ hashFiles('pubspec.lock') }}-
       - name: Checkout exact attestation tools
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink-ci
           ref: ${{ github.sha }}
@@ -543,7 +543,7 @@ jobs:
             exit 1
           fi
       - name: Checkout exact private source with full history
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: onesyue/yuelink
           ref: ${{ inputs.source_sha }}
@@ -572,7 +572,7 @@ jobs:
         run: python3 scripts/ci/test_core_package_runtime.py -v
 
       - name: Set up Go for native Windows runtime
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: |
@@ -608,7 +608,7 @@ jobs:
       attestations: write
     steps:
       - name: Checkout public builder tools
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -726,7 +726,7 @@ jobs:
 
       - name: Sign source proof provenance
         id: provenance
-        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32 # v4.1.0
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: source-attestation.json
 
@@ -786,7 +786,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout public builder deduplicator
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1

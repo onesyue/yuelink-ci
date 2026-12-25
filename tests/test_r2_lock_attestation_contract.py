@@ -39,7 +39,7 @@ class R2LockAttestationContractTest(unittest.TestCase):
         self.assertNotIn("self-hosted", text)
         self.assertIn("inputs.version != ''", prove)
         self.assertIn(
-            "actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32",
+            "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
             prove,
         )
         self.assertIn(
