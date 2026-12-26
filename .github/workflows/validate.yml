@@ -79,7 +79,7 @@ env:
   # warning. Safe to drop once Node 24 is the runner default.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Bounds the release-preflight script and each coverage shard.
-  RELEASE_PREFLIGHT_STEP_TIMEOUT_MINUTES: '15'
+  RELEASE_PREFLIGHT_STEP_TIMEOUT_MINUTES: '25'
   COVERAGE_SHARD_STEP_TIMEOUT_MINUTES: '35'
 
 # These job-level local calls resolve at the caller commit before any runner
@@ -144,7 +144,7 @@ jobs:
   preflight:
     name: Release preflight
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     # 2026-09-23 (L9): signing / R2 credentials live in the `yuelink-build`
     # environment, whose deployment policy admits only `v*` tags and the
     # `master` dispatch branch. Any other ref — a pushed side branch, a
