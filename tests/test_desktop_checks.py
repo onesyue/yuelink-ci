@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parent
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
 class DesktopChecks(unittest.TestCase):
@@ -175,3 +175,7 @@ class DesktopChecks(unittest.TestCase):
                 self.assert_summary(summary, "linux-desktop", stage, code)
                 if key == "URL_RC":
                     self.assertNotIn("fetching", summary.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

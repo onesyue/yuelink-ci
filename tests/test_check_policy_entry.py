@@ -18,6 +18,7 @@ LINT = ["actionlint", ".github/workflows/policy-ci.yml"]
 SHELL = ["shellcheck", "--severity=warning", "./sync-build.sh", "scripts/check-policy.sh"]
 BASE_POLICY = [DISCOVER, HANDLE, LINT, SHELL]
 
+
 class CheckPolicyEntryTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -111,49 +112,7 @@ else:
         self.assertFalse(Path(commands[1][2]).exists())
         self.assertEqual(marker.read_text(), "local")
 
-    def test_pytest_script_tests_fail_closed_when_pytest_unavailable_and_locate_venv(self):
-        script_test = self.root / "scripts/test_sample_diag.py"
-        script_test.write_text("import pytest\n\ndef test_ok():\n    assert True\n")
-        python_stub = self.root / "bin/python3"
-        python_stub.write_text(f"""#!{sys.executable}
-import json, os, sys
-from pathlib import Path
-command = [Path(sys.argv[0]).name, *sys.argv[1:]]
-if sys.argv[1:3] == ["-c", "import pytest"]:
-    sys.exit(1)
-with open(os.environ["TRACE"], "a") as trace:
-    print(json.dumps(command), file=trace)
-""")
-        python_stub.chmod(0o755)
-        self.env["GITHUB_ACTIONS"] = "true"
-        self.env["PATH"] = f"{self.root / 'bin'}:/usr/bin:/bin"
-        self.env["YUELINK_POLICY_NO_FALLBACK_VENV"] = "1"
-        proc, _ = self.invoke("ci")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("policy requires pytest to run: scripts/test_sample_diag.py", proc.stderr)
-
-        self.env.pop("YUELINK_POLICY_NO_FALLBACK_VENV", None)
-        venv_python = self.root / ".venvs/yueto/bin/python"
-        venv_python.parent.mkdir(parents=True)
-        venv_python.write_text(f"""#!{sys.executable}
-import json, os, sys
-if sys.argv[1:3] == ["-c", "import pytest"]:
-    sys.exit(0)
-with open(os.environ["TRACE"], "a") as trace:
-    print(json.dumps([sys.argv[0], *sys.argv[1:]]), file=trace)
-""")
-        venv_python.chmod(0o755)
-        proc, commands = self.invoke("ci")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(
-            [str(venv_python), "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/test_sample_diag.py"],
-            commands,
-        )
-
-    def test_git_worktree_discovers_nested_script_tests_and_rejects_escaped_tests(self):
-        nested = self.root / "scripts/flutter_coverage/test_diagnostics.py"
-        nested.parent.mkdir(parents=True)
-        nested.write_text("import pytest\n\ndef test_nested():\n    assert True\n")
+    def test_git_worktree_rejects_escaped_tests_outside_top_level_tests_dir(self):
         top_test = self.root / "tests/test_top.py"
         top_test.parent.mkdir(parents=True)
         top_test.write_text(
@@ -169,21 +128,22 @@ with open(os.environ["TRACE"], "a") as trace:
             "add",
             "scripts/check-policy.sh",
             "scripts/run-policy-tests.py",
-            "scripts/flutter_coverage/test_diagnostics.py",
             "tests/test_top.py",
         )
         self.env["GITHUB_ACTIONS"] = "true"
-        proc, commands = self.invoke("ci")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn(
-            ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "scripts/flutter_coverage/test_diagnostics.py"],
-            commands,
-        )
-
-        escaped = self.root / "tests/nested/test_escaped.py"
-        escaped.parent.mkdir(parents=True)
-        escaped.write_text("def test_hidden():\n    assert True\n")
-        git("add", "tests/nested/test_escaped.py")
         proc, _ = self.invoke("ci")
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("escaped execution: tests/nested/test_escaped.py", proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        for escaped_rel in ("scripts/test_escaped.py", "tests/nested/test_escaped.py"):
+            escaped = self.root / escaped_rel
+            escaped.parent.mkdir(parents=True, exist_ok=True)
+            escaped.write_text("def test_hidden():\n    assert True\n")
+            git("add", escaped_rel)
+            proc, _ = self.invoke("ci")
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn(f"escaped execution: {escaped_rel}", proc.stderr)
+            git("rm", "-f", "-q", escaped_rel)
+
+
+if __name__ == "__main__":
+    unittest.main()

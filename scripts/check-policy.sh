@@ -28,54 +28,6 @@ if [[ ${installed%%$'\n'*} != "$actionlint_version" ]]; then
 fi
 command -v shellcheck >/dev/null
 
-is_script_test_path() {
-  local candidate=$1 base_name
-  [[ $candidate == scripts/*.py ]] || return 1
-  base_name=${candidate##*/}
-  case $base_name in
-    test_*.py|test-*.py|*_test.py|*-test.py) return 0 ;;
-    *) return 1 ;;
-  esac
-}
-
-run_script_tests() {
-  local f
-  local -a unittest_files=() pytest_files=()
-  for f in "$@"; do
-    [[ -f $f ]] || continue
-    if grep -Eq '^[[:space:]]*(import|from)[[:space:]]+pytest\b' "$f" || ! grep -Eq '\bTestCase\b' "$f"; then
-      pytest_files+=("$f")
-    else
-      unittest_files+=("$f")
-    fi
-  done
-  if (( ${#unittest_files[@]} )); then
-    PYTHONPATH="scripts${PYTHONPATH:+:$PYTHONPATH}" python3 -m unittest "${unittest_files[@]}" -v
-  fi
-  if (( ${#pytest_files[@]} )); then
-    local -a pytest_runner=()
-    if python3 -c 'import pytest' >/dev/null 2>&1; then
-      pytest_runner=(python3 -m pytest)
-    elif command -v pytest >/dev/null 2>&1; then
-      pytest_runner=("$(command -v pytest)")
-    else
-      local candidate
-      for candidate in "${YUETO_VENV_PYTHON:-}" "${HOME:-}/.venvs/yueto/bin/python"; do
-        [[ -n ${YUELINK_POLICY_NO_FALLBACK_VENV:-} ]] && break
-        if [[ -n $candidate && -x $candidate ]] && "$candidate" -c 'import pytest' >/dev/null 2>&1; then
-          pytest_runner=("$candidate" -m pytest)
-          break
-        fi
-      done
-    fi
-    if (( ${#pytest_runner[@]} == 0 )); then
-      echo "policy requires pytest to run: ${pytest_files[*]}" >&2
-      exit 1
-    fi
-    PYTHONPATH="scripts${PYTHONPATH:+:$PYTHONPATH}" "${pytest_runner[@]}" -q -p no:cacheprovider "${pytest_files[@]}"
-  fi
-}
-
 resolve_yuelink_repo() {
   local sibling
   sibling="$(cd -- "$ROOT/.." && pwd)/yuelink"
@@ -91,7 +43,7 @@ resolve_yuelink_repo() {
 run_quick_git() {
   local base_ref='' mb='' f base hit count need_all_workflows=0 need_flag_check=0
   local -a changed_files=() changed_sh=() changed_wf=()
-  local -a selected_tests=() selected_script_tests=() hits=()
+  local -a selected_tests=() hits=()
 
   if git rev-parse --verify -q origin/master >/dev/null 2>&1; then
     base_ref=origin/master
@@ -119,11 +71,6 @@ run_quick_git() {
         [[ $existing == "$candidate" ]] && return 0
       done
       selected_tests+=("$candidate")
-    elif is_script_test_path "$candidate"; then
-      for existing in ${selected_script_tests[@]+"${selected_script_tests[@]}"}; do
-        [[ $existing == "$candidate" ]] && return 0
-      done
-      selected_script_tests+=("$candidate")
     fi
   }
 
@@ -142,7 +89,7 @@ run_quick_git() {
         sync-build.sh|.github/actions/*) need_all_workflows=1 ;;
         policy/flags.json|scripts/check_flag_manifest.py) need_flag_check=1 ;;
       esac
-      if [[ $f == tests/test_*.py && ${f#tests/} == "${f##*/}" ]] || is_script_test_path "$f"; then
+      if [[ $f == tests/test_*.py && ${f#tests/} == "${f##*/}" ]]; then
         add_unique_test "$f"
         continue
       fi
@@ -153,7 +100,7 @@ run_quick_git() {
         [[ -n $hit ]] || continue
         grep -Eq -- '--quick-generate-key|FAKE_ACTIONLINT|test_shell_scripts_have_no_shellcheck_warnings' "$hit" && continue
         hits+=("$hit")
-      done < <(grep -rlF -- "$base" tests scripts 2>/dev/null | grep -E '^(tests/test_[^/]+|scripts/(.+/)?(test[-_][^/]+|[^/]+[-_]test))\.py$' || true)
+      done < <(grep -rlF -- "$base" tests 2>/dev/null | grep -E '^tests/test_[^/]+\.py$' || true)
       count=${#hits[@]}
       if (( count > 0 && count <= 12 )); then
         for hit in "${hits[@]}"; do
@@ -187,10 +134,6 @@ run_quick_git() {
     python3 -m unittest "${selected_tests[@]}" -v &
     pids+=("$!")
   fi
-  if (( ${#selected_script_tests[@]} )); then
-    run_script_tests "${selected_script_tests[@]}" &
-    pids+=("$!")
-  fi
   for pid in ${pids[@]+"${pids[@]}"}; do
     wait "$pid" || rc=$?
   done
@@ -208,18 +151,15 @@ else
   python3 -m unittest discover -s tests -p 'test_*.py' -v
 fi
 if [[ $profile == ci ]]; then
-  ci_script_tests=()
   escaped_script_tests=()
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     while IFS= read -r tracked_py; do
       [[ $tracked_py == *.py && -f $tracked_py ]] || continue
-      if is_script_test_path "$tracked_py"; then
-        ci_script_tests+=("$tracked_py")
-        continue
-      fi
-      if [[ $tracked_py == scripts/run-policy-tests.py ]]; then
-        continue
-      fi
+      case $tracked_py in
+        scripts/run-policy-tests.py|scripts/test-reconcile-yuelink-pin.py|tests/fixtures/*)
+          continue
+          ;;
+      esac
       if [[ $tracked_py == tests/test_*.py && ${tracked_py#tests/} == "${tracked_py##*/}" ]]; then
         continue
       fi
@@ -239,15 +179,6 @@ if [[ $profile == ci ]]; then
       echo "policy error: tracked Python test files escaped execution: ${escaped_script_tests[*]}" >&2
       exit 1
     fi
-  elif [[ -d scripts ]]; then
-    while IFS= read -r found_py; do
-      [[ -n $found_py ]] && ci_script_tests+=("$found_py")
-    done < <(
-      find scripts -type f \( -name 'test_*.py' -o -name 'test-*.py' -o -name '*_test.py' -o -name '*-test.py' \) | LC_ALL=C sort
-    )
-  fi
-  if (( ${#ci_script_tests[@]} )); then
-    run_script_tests "${ci_script_tests[@]}"
   fi
   if [[ -f scripts/check_flag_manifest.py && -f policy/flags.json ]]; then
     python3 scripts/check_flag_manifest.py

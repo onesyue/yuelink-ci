@@ -270,6 +270,7 @@ def compare(
     ancestor: set[str] | None,
     *,
     counts: dict[str, int] | None = None,
+    notes: list[str] | None = None,
 ) -> list[str]:
     found: list[str] = []
     added = sorted(current - baseline)
@@ -279,16 +280,22 @@ def compare(
         counts.update(current=len(current), new=len(added), stale=len(stale), grown=len(grown))
     if added:
         found.append("new anti-freeze offender: " + "; ".join(added))
-    if stale:
-        found.append(
-            "anti-freeze baseline still lists a removed offender: " + "; ".join(stale)
+    if stale and notes is not None:
+        notes.append(
+            "note: anti-freeze baseline still lists a removed offender (eligible to prune): "
+            + "; ".join(stale)
         )
     if grown:
         found.append("anti-freeze baseline grew: " + "; ".join(grown))
     return found
 
 
-def issues(root: Path, *, counts: dict[str, int] | None = None) -> list[str]:
+def issues(
+    root: Path,
+    *,
+    counts: dict[str, int] | None = None,
+    notes: list[str] | None = None,
+) -> list[str]:
     try:
         current = scan(root)
         baseline = read_baseline(root)
@@ -297,7 +304,7 @@ def issues(root: Path, *, counts: dict[str, int] | None = None) -> list[str]:
         if counts is not None:
             counts["invalid_input"] = 1
         return [str(exc) if isinstance(exc, RuntimeError) else "防冻结检查输入不可读或编码无效"]
-    return compare(current, baseline, ancestor, counts=counts)
+    return compare(current, baseline, ancestor, counts=counts, notes=notes)
 
 
 def source_snapshot(root: Path, destination: Path, env: dict[str, str]) -> Path:
@@ -404,6 +411,7 @@ def main() -> int:
     else:
         args = parser.parse_args()
     counts: dict[str, int] = {}
+    notes: list[str] = []
     if args.git_owned:
         # Git hook selectors must not redirect either repository. This only
         # changes the isolated CLI process, never the caller's environment.
@@ -417,9 +425,9 @@ def main() -> int:
         if args.git_owned:
             with tempfile.TemporaryDirectory(prefix="antifreeze-source-") as directory:
                 snapshot = source_snapshot(root, Path(directory) / "source", dict(os.environ))
-                found = issues(snapshot, counts=counts)
+                found = issues(snapshot, counts=counts, notes=notes)
         else:
-            found = issues(root, counts=counts)
+            found = issues(root, counts=counts, notes=notes)
         code = int(bool(found))
     except (OSError, RuntimeError, UnicodeError, subprocess.SubprocessError) as error:
         if args.git_owned:
@@ -436,6 +444,8 @@ def main() -> int:
         for item in found:
             print(item, file=sys.stderr)
     else:
+        for note in notes:
+            print(note, file=sys.stderr)
         print("anti-freeze lint passed")
     return code
 

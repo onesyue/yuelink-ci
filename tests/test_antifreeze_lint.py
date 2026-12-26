@@ -227,9 +227,15 @@ class AntifreezeLintTests(unittest.TestCase):
         )
         self.assertEqual(partial, set())
 
-    def test_compare_rejects_a_new_or_grown_baseline(self) -> None:
+    def test_compare_rejects_a_new_or_grown_baseline_and_allows_shrink(self) -> None:
         self.assertTrue(lint.compare({"new"}, set(), None))
-        self.assertTrue(lint.compare(set(), {"stale"}, None))
+        notes: list[str] = []
+        counts: dict[str, int] = {}
+        self.assertEqual(lint.compare(set(), {"stale"}, {"stale"}, counts=counts, notes=notes), [])
+        self.assertEqual(counts["stale"], 1)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("note:", notes[0])
+        self.assertIn("stale", notes[0])
         self.assertTrue(lint.compare(set(), {"added"}, set()))
         self.assertEqual(lint.compare(set(), set(), None), [])
         self.assertEqual(lint.compare({"kept"}, {"kept"}, {"kept", "older"}), [])
@@ -280,6 +286,31 @@ class AntifreezeCliTests(unittest.TestCase):
             result = self.invoke(cwd, "--root", str(target))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("anti-freeze baseline grew", result.stderr)
+
+            # Once committed on origin/master, deleting the offender without
+            # editing antifreeze_baseline.txt must exit 0 (one-way <= ceiling)
+            # and emit an informational note rather than blocking deletion.
+            subprocess.run(["git", "-C", str(target), "add", "."], check=True, timeout=15)
+            subprocess.run(
+                ["git", "-C", str(target), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "record baseline"],
+                check=True, timeout=15,
+            )
+            subprocess.run(
+                ["git", "-C", str(target), "update-ref", "refs/remotes/origin/master", "HEAD"],
+                check=True, timeout=15,
+            )
+            (target / "tests/test_case_0.py").write_text("# offender deleted\n")
+            shrunk = self.invoke(cwd, "--root", str(target))
+            self.assertEqual(shrunk.returncode, 0, shrunk.stderr)
+            self.assertIn("anti-freeze lint passed", shrunk.stdout)
+            self.assertIn("note:", shrunk.stderr)
+            shrunk_json = self.invoke(cwd, "--root", str(target), "--summary-json")
+            self.assertEqual(shrunk_json.returncode, 0, shrunk_json.stderr)
+            self.assertEqual(
+                json.loads(shrunk_json.stdout),
+                {"check": "antifreeze", "counts": {"current": 0, "grown": 0, "new": 0, "stale": 1}, "exit_code": 0},
+            )
 
     def test_summary_counts_offenders_and_rejects_relocated_growth(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
