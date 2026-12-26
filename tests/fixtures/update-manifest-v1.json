@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-01-29T23:58:18Z",
+  "expiresAt": "2027-01-30T08:19:25Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "四阶段连接诊断、升级更安全\n\n- **四阶段连接耗时诊断**：连接修复页新增 DNS、建连、TLS 握手与首字节四阶段耗时拆解，一眼看清卡顿或阻断发生在哪一跳，且不增加额外探测请求。\n- **应用内升级防降级与防冻结**：自动升级校验新增本地最高版本水位与清单有效期保护，防止旧版本重放或过期更新清单滞留，同时保持平滑兼容。\n- **切网恢复与内核稳定性提升**：优化连接建立后的接口重试、自动选路组快速自愈与切网后台异步清流，升级内置 mihomo 内核至 `v1.19.35-142` 加固 Fake-IP 防绕过与 DoH 并发控制。\n",
-  "notesEn": "Four-stage connection diagnostics and stronger update security.\n\n- **Four-stage connection timing breakdown**: Connection Repair now displays DNS, TCP/QUIC connect, TLS handshake, and first-byte stage timings from a single probe so bottlenecks are immediately clear without extra network traffic.\n- **Anti-rollback and anti-freeze update verification**: In-app updates now persist monotonic version watermarks and validate manifest freshness windows to prevent downgrade replay or stale manifest freeze attacks.\n- **Faster network recovery and embedded core hardening**: Cleared negative bootstrap caches immediately on tunnel start, accelerated degraded auto-group recovery and off-thread network-switch connection cleanup, and updated the embedded mihomo core to `v1.19.35-142` with Fake-IP `HTTPS`/`SVCB` bypass protection and bounded DoH concurrency.\n",
+  "notes": "连接自愈更快、同步无感不断流\n\n- **被动流量优先探活与秒级恢复**：已有真实代理下行流量时自动跳过后台合成探测，连接异常后一旦恢复真实流量即在 8 秒内自动恢复正常状态，切线校验更快更省流量。\n- **一键无感同步与比例耗时色条**：节点页点击同步即可直接热更新订阅而无需确认弹窗；连接修复页新增四阶段比例分段耗时条与图例，瓶颈阶段一目了然。\n- **协议前向兼容与内核传输加固**：能力协商支持未来高版本服务端平滑兼容，精简冗余插件与诊断开销，并升级内置 mihomo 内核至 `v1.19.35-143` 提升 QUIC 高吞吐稳定性与弱网恢复能力。\n",
+  "notesEn": "Faster passive recovery and frictionless subscription sync.\n\n- **Passive-traffic-first liveness and sub-8s recovery**: Active inbound proxy traffic now certifies egress health without redundant synthetic `generate_204` probes, restores degraded sessions within a single 8-second heartbeat tick once real traffic resumes, and coalesces concurrent post-switch egress checks.\n- **One-tap zero-drop sync and proportional stage bar**: Tapping sync on the Nodes page now hot-reloads subscriptions immediately without a confirmation dialog, and Connection Repair renders a 6px proportional 4-stage timing bar with a compact semantic legend.\n- **Forward-compatible capability contract and QUIC core hardening**: Capability negotiation now accepts monotonic `contract_version >= 8`, unused plugins and duplicate diagnostic layers have been removed, and the embedded mihomo core is updated to `v1.19.35-143` (`quic-go v0.65.1-yue.7` `O(1)` packet-history removal, send-queue pacing wakeups, and transient socket backoff).\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "beec2359edc97dad0fd973278e1bc5e1e5f19c700c92a754b219e6238bb563ca",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-android-arm64-v8a.apk"
+      "sha256": "1b355d35dc391efafd461e9c5cc7b0fc78bf93febc042ff98bb67c7d5bc7aeed",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "33d9cccb3e04d0cfa74ecaed1fc50b1ea59f7a1bb5ed4ef13ec4a41f68db36d1",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-android-armeabi-v7a.apk"
+      "sha256": "b43f1ddbe41d2372a3ab07efe47f4d1236648089342658667907016419171095",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "0a7459e39b8e37637fcf989e191f440cc1982cf9a1b08e1578365aa81eeca18b",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-android-universal.apk"
+      "sha256": "7470424c86989798e177064590666c0339910e455980de34edc05761e8ee3167",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "bf6f5434493e55b0b101fb5a6e64d69556742d95eef1e30a1af46ecc240a9aa8",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-android-x86_64.apk"
+      "sha256": "36ccb0aad7b7e5ce7310f77616d8df4c031af0dfb84eeeba52ab6413eef9642a",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "6ef7dd4cda9283ade983c71c130dace0055a2f3a9e25f98c96b28b27e94bd118",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-ios.ipa"
+      "sha256": "bbf94a513263aed1aba1e7656f35083f5d51f3078473ba336fc25c56471a16f8",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "91cbdc3c1884006fa904edb1b7769b9b303abbc518f4bb6b000ca46267eacda1",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-linux-amd64.AppImage"
+      "sha256": "60180cf2c3f534e707e28f79ff2276db7dee61b516e24aa860512430e0984ff2",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "2598e298b4794624877bb5cdb5151352f65eba925c793808175527868030aaa0",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-macos-universal.dmg"
+      "sha256": "a28e71beb4ccf919aaae0384a0945f60dfe5749d214a838dde7ca0cfd4f6e71d",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "58aa3196c7ced9d7cd06940fc7e762be148a794dd8ae6780e0a315c0e309d2a3",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-windows-amd64-portable.zip"
+      "sha256": "dbd0685beac2c3e9f6388ee7e3aa6eaac6761e1933e7146e496eb19f39e3f65e",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "a07e6cb4dfe7f7b4cdf96ad0d3a5511f54f99437a14a5e6e54648c52f4763eeb",
-      "url": "https://yuetong.app/v1.3.274/YueLink-1.3.274-windows-amd64-setup.exe"
+      "sha256": "32950a8e83779a76236d4555ad355da6d3a36f4633a6028f959eaf544f019506",
+      "url": "https://yuetong.app/v1.3.275/YueLink-1.3.275-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-25T23:58:18Z",
+  "publishedAt": "2026-12-26T08:19:25Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "b2d65504b15aba0876c9541d3fc1867755711a06b0c3b6a058214078b190108f",
-  "sourceCommit": "633f03bdd8ae8c15630fab3298d2c32a35d56135",
-  "version": "1.3.274",
+  "sha256SumsSha256": "aa8434028c61fccffafef112d9915430272d9dfd97d285881759143cdd07b396",
+  "sourceCommit": "cd012ec4b3db4b950d91b6577c4ec03cfc87323e",
+  "version": "1.3.275",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "4412c6c1d713424513750640dbf0c3576313ec032aaeb7bf2761ed269fb2e933",
-    "sha256SumsSha256": "b2d65504b15aba0876c9541d3fc1867755711a06b0c3b6a058214078b190108f",
-    "payloadBundleSha256": "4cac8724b8be0df34388cc8daaa245a8d92e9e97648be22ee254a67f2ce61b82",
+    "candidateSha256": "2ab6b309cbe3adf7696b8deb4ca2762dc5f2c38af6b96df2c371cfe3e8b83cdf",
+    "sha256SumsSha256": "aa8434028c61fccffafef112d9915430272d9dfd97d285881759143cdd07b396",
+    "payloadBundleSha256": "122fc0ef54c23ade0216235ead36aa55296ec6ab66173554c3139917e113bf11",
     "payloadCount": 19
   },
-  "sig": "ed25519:XZ07Fpp3Jc9g9cOgXcowluAR6pQrpMZLjzyUpfke3dGaDCHgAH4imZgDjxyu4NBENmfXUSprg3OWmTFPyXAUDg=="
+  "sig": "ed25519:r/BhbApnjC7guN8RnugHfEhvVO9QQAcintF2hTSfjx6LmmKGo+d3s96MgPpp9VrVfn+8+4MggZ/Er47oi/deCw=="
 }
