@@ -124,3 +124,15 @@ class DesktopPackagingTests(unittest.TestCase):
                     check(False)
                     path.unlink()
                     path.write_bytes(b"current")
+
+    def test_appimagetool_uses_immutable_versioned_release_and_checksum(self):
+        script = self.steps["Bundle service binaries + create AppImage"]
+        self.assertNotIn("/releases/download/continuous/", script)
+        self.assertIn(
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+            script,
+        )
+        self.assertIn(
+            "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /usr/local/bin/appimagetool",
+            script,
+        )

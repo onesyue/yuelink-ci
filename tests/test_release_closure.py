@@ -185,6 +185,159 @@ class ReleaseClosureTests(unittest.TestCase):
             (dist / last).write_bytes(b"changed")
             self.assertNotEqual(run_guard(), 0)
 
+    def test_verify_provenance_enforces_gh_attestation_before_promotion(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/publish.yml").read_text())
+        steps = workflow["jobs"]["release"]["steps"]
+        preserve = next(
+            s for s in steps if s.get("name") == "Preserve verified source proof before promotion"
+        )
+        provenance = next(
+            s for s in steps
+            if s.get("name") == "Verify SLSA build provenance of release artifacts before promotion"
+        )
+        promote = next(
+            s for s in steps if s.get("name") == "Sign root manifest and promote (in-pipeline)"
+        )
+        self.assertLess(steps.index(preserve), steps.index(provenance))
+        self.assertLess(steps.index(provenance), steps.index(promote))
+        self.assertEqual(
+            provenance["if"], "env.SKIP_MANIFEST != '1' && inputs.tag_kind == 'stable'"
+        )
+        self.assertIn("--verify-provenance", provenance["run"])
+
+        candidate = copy.deepcopy(self.manifest)
+        del candidate["sig"], candidate["promotionEvidence"]
+        version = candidate["version"]
+        tag = f"v{version}"
+        builder = "c" * 40
+        payload_bytes: dict[str, bytes] = {}
+        for platform_key, spec in candidate["platforms"].items():
+            raw = f"installer-{platform_key}".encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            spec["sha256"] = digest
+            filename = spec["url"].rsplit("/", 1)[1]
+            payload_bytes[filename] = raw
+            self.entries[filename] = digest
+
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            dist = work / "dist"
+            dist.mkdir()
+            for name, digest in self.entries.items():
+                (dist / (name + ".sha256")).write_text(digest + "\n")
+                if name.endswith((".json", ".txt")):
+                    content = name.split("-")[2].encode()
+                    (dist / name).write_bytes(content)
+                    new_digest = hashlib.sha256(content).hexdigest()
+                    self.entries[name] = new_digest
+                    (dist / (name + ".sha256")).write_text(new_digest + "\n")
+            sums = dist / f"YueLink-{version}-SHA256SUMS"
+            sums_body = self.body()
+            sums.write_bytes(sums_body)
+            candidate["sha256SumsSha256"] = hashlib.sha256(sums_body).hexdigest()
+            candidate_path = work / "update.candidate.json"
+            candidate_path.write_text(json.dumps(candidate))
+
+            verified_commands: list[list[str]] = []
+
+            def fake_run(cmd, **kwargs):
+                self.assertTrue(kwargs.get("check"))
+                artifact_file = Path(cmd[5])
+                self.assertTrue(artifact_file.is_file())
+                self.assertEqual(artifact_file.read_bytes(), payload_bytes[artifact_file.name])
+                verified_commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with (
+                mock.patch.object(
+                    closure,
+                    "_open",
+                    side_effect=lambda url: io.BytesIO(payload_bytes[url.rsplit("/", 1)[1]]),
+                ),
+                mock.patch.object(closure.subprocess, "run", side_effect=fake_run),
+                redirect_stdout(io.StringIO()),
+            ):
+                with mock.patch.object(
+                    closure.sys,
+                    "argv",
+                    [
+                        "verify-release-closure.py",
+                        "--verify-provenance",
+                        str(candidate_path),
+                        str(sums),
+                        tag,
+                        builder,
+                    ],
+                ):
+                    self.assertEqual(closure.main(), 0)
+
+            self.assertEqual(len(verified_commands), 9)
+            for cmd in verified_commands:
+                self.assertIn("--repo", cmd)
+                self.assertEqual(cmd[cmd.index("--repo") + 1], "onesyue/yuelink-ci")
+                self.assertIn("--signer-workflow", cmd)
+                self.assertEqual(
+                    cmd[cmd.index("--signer-workflow") + 1],
+                    "onesyue/yuelink-ci/.github/workflows/build-matrix.yml",
+                )
+                self.assertEqual(cmd[cmd.index("--source-ref") + 1], f"refs/tags/{tag}")
+                self.assertEqual(cmd[cmd.index("--source-digest") + 1], builder)
+                self.assertEqual(cmd[cmd.index("--signer-digest") + 1], builder)
+                self.assertIn("--deny-self-hosted-runners", cmd)
+
+            # Tampered remote binary fails closed BEFORE gh attestation verify runs.
+            with (
+                mock.patch.object(
+                    closure,
+                    "_open",
+                    side_effect=lambda _url: io.BytesIO(b"corrupted-binary"),
+                ),
+                mock.patch.object(closure.subprocess, "run") as gh_mock,
+                mock.patch.object(
+                    closure.sys,
+                    "argv",
+                    [
+                        "verify-release-closure.py",
+                        "--verify-provenance",
+                        str(candidate_path),
+                        str(sums),
+                        tag,
+                        builder,
+                    ],
+                ),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(closure.main(), 1)
+                gh_mock.assert_not_called()
+
+            # Failed gh attestation verify fails closed.
+            with (
+                mock.patch.object(
+                    closure,
+                    "_open",
+                    side_effect=lambda url: io.BytesIO(payload_bytes[url.rsplit("/", 1)[1]]),
+                ),
+                mock.patch.object(
+                    closure.subprocess,
+                    "run",
+                    side_effect=subprocess.CalledProcessError(1, ["gh", "attestation", "verify"]),
+                ),
+                mock.patch.object(
+                    closure.sys,
+                    "argv",
+                    [
+                        "verify-release-closure.py",
+                        "--verify-provenance",
+                        str(candidate_path),
+                        str(sums),
+                        tag,
+                        builder,
+                    ],
+                ),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(closure.main(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

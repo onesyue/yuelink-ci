@@ -158,4 +158,28 @@ class GitHubReadTests(unittest.TestCase):
         ):
             with self.subTest(message=message):
                 self.assertIsNone(reads.release_transport_class(message, download=True))
+
+    def test_release_matrix_provenance_verification_is_approved_and_strict(self):
+        builder = "b" * 40
+        valid = [
+            "gh", "attestation", "verify", "/tmp/YueLink-1.3.275-linux-amd64.AppImage",
+            "--repo", reads.REPOSITORY,
+            "--cert-oidc-issuer", reads._LIMITS["ACTIONS_OIDC_ISSUER"],
+            "--predicate-type", reads._LIMITS["SLSA_PROVENANCE_PREDICATE"],
+            "--signer-workflow", f"{reads.REPOSITORY}/.github/workflows/build-matrix.yml",
+            "--source-ref", "refs/tags/v1.3.275",
+            "--source-digest", builder,
+            "--signer-digest", builder,
+            "--deny-self-hosted-runners",
+        ]
+        self.assertIsNone(reads.validate(valid))
+        for mutated in (
+            valid[:13] + ["refs/heads/master"] + valid[14:],
+            valid[:13] + ["refs/tags/v1.3.275-pre"] + valid[14:],
+            valid[:11] + ["other/repo/.github/workflows/build-matrix.yml"] + valid[12:],
+            valid[:15] + ["c" * 40] + valid[16:],
+            valid[:-1],
+        ):
+            with self.subTest(mutated=mutated), self.assertRaises(ValueError):
+                reads.validate(mutated)
         self.assertEqual(reads.release_transport_class(b"HTTP 503: Busy", download=True), "HTTP 503")

@@ -17,8 +17,10 @@ v1.3.45 / v1.3.46 都做过这一轮核验，但**是手工做的**：命令散�
 用法：
     python3 scripts/verify-release-closure.py <manifest.json>
     python3 scripts/verify-release-closure.py --candidate-sums <unsigned.json> <SHA256SUMS>
+    python3 scripts/verify-release-closure.py --verify-provenance <unsigned.json> <SHA256SUMS> <tag> <builder_commit>
 
 第二种用法只检查签名前的本地文件，不下载产物，也不提供签名证明。
+第三种用法在签名前流式拉取全部 9 件平台安装包，核对 SHA-256 并以 `gh attestation verify` 校验 SLSA 构建溯源。
 """
 
 from __future__ import annotations
@@ -27,7 +29,9 @@ import hashlib
 import importlib.util
 import re
 import runpy
+import subprocess
 import sys
+import tempfile
 import urllib.request
 from datetime import datetime, timezone
 from http.client import HTTPException
@@ -38,6 +42,8 @@ _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py"))
 CHUNK = 1 << 20
 MAX_SUMS_BYTES = _LIMITS["MAX_SUMS_BYTES"]
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+BUILDER_REPOSITORY = "onesyue/yuelink-ci"
+BUILD_MATRIX_SIGNER_WORKFLOW = f"{BUILDER_REPOSITORY}/.github/workflows/build-matrix.yml"
 
 _spec = importlib.util.spec_from_file_location(
     "verify_update_manifest", Path(__file__).with_name("verify-update-manifest.py")
@@ -155,6 +161,86 @@ def check_candidate_sums(candidate: Path, sums: Path) -> None:
                     raise ValueError("candidate metadata checksum mismatch")
 
 
+def _stream_url_to_path(url: str, destination: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    total = 0
+    with _open(url) as resp, destination.open("wb") as out:
+        while block := resp.read(CHUNK):
+            out.write(block)
+            digest.update(block)
+            total += len(block)
+    return digest.hexdigest(), total
+
+
+def _verify_artifact_attestation(artifact: Path, *, tag: str, builder_commit: str) -> None:
+    retry_helper = Path(__file__).resolve().with_name("gh-read-retry.py")
+    subprocess.run(
+        [
+            sys.executable,
+            str(retry_helper),
+            "gh",
+            "attestation",
+            "verify",
+            str(artifact),
+            "--repo",
+            BUILDER_REPOSITORY,
+            "--cert-oidc-issuer",
+            _LIMITS["ACTIONS_OIDC_ISSUER"],
+            "--predicate-type",
+            _LIMITS["SLSA_PROVENANCE_PREDICATE"],
+            "--signer-workflow",
+            BUILD_MATRIX_SIGNER_WORKFLOW,
+            "--source-ref",
+            f"refs/tags/{tag}",
+            "--source-digest",
+            builder_commit,
+            "--signer-digest",
+            builder_commit,
+            "--deny-self-hosted-runners",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+
+
+def verify_candidate_provenance(
+    candidate: Path, sums: Path, tag: str, builder_commit: str
+) -> None:
+    """Verify SHA-256 and SLSA build provenance for all 9 platform release artifacts."""
+    if not re.fullmatch(_LIMITS["STABLE_TAG_PATTERN"], tag) or not re.fullmatch(
+        r"[0-9a-f]{40}", builder_commit
+    ):
+        raise ValueError("invalid release tag or builder commit")
+    check_candidate_sums(candidate, sums)
+    manifest = manifest_verifier.decode_manifest(
+        manifest_verifier.read_manifest_bytes(candidate)
+    )
+    if tag != f"v{manifest.get('version')}":
+        raise ValueError("release tag does not match candidate version")
+    platforms = manifest["platforms"]
+    expected_count = len(manifest_verifier.EXPECTED_PLATFORM_ARTIFACTS)
+    verified = 0
+    with tempfile.TemporaryDirectory(prefix="yuelink-provenance-") as tmpdir:
+        scratch = Path(tmpdir)
+        for platform_key, spec in sorted(platforms.items()):
+            url = spec["url"]
+            want = spec["sha256"]
+            filename = url.rsplit("/", 1)[1]
+            artifact = scratch / filename
+            try:
+                got, size = _stream_url_to_path(url, artifact)
+                if not _payload_matches(want, got, size):
+                    raise ValueError(f"{platform_key}: artifact checksum mismatch")
+                _verify_artifact_attestation(
+                    artifact, tag=tag, builder_commit=builder_commit
+                )
+                verified += 1
+            finally:
+                artifact.unlink(missing_ok=True)
+    if verified != expected_count:
+        raise ValueError("incomplete platform provenance verification")
+
+
 def offline_closure(manifest: dict) -> str:
     """Compare synthetic observations only. No signature or transport operations."""
     try:
@@ -228,6 +314,19 @@ def verify_release(manifest: dict) -> int:
 
 
 def main() -> int:
+    if len(sys.argv) == 6 and sys.argv[1] == "--verify-provenance":
+        try:
+            verify_candidate_provenance(
+                Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], sys.argv[5]
+            )
+        except (OSError, HTTPException, ValueError, subprocess.SubprocessError):
+            print(
+                "FAIL: release artifact SLSA provenance verification failed",
+                file=sys.stderr,
+            )
+            return 1
+        print("OK   verified SLSA build provenance for all 9 platform artifacts")
+        return 0
     if len(sys.argv) == 4 and sys.argv[1] == "--candidate-sums":
         try:
             check_candidate_sums(Path(sys.argv[2]), Path(sys.argv[3]))

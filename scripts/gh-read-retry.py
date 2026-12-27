@@ -72,9 +72,23 @@ def validate(argv: list[str]) -> Path | None:
         return validate(argv[:6] + argv[10:])
     if (len(argv) == 17 and argv[:3] == ["gh", "attestation", "verify"]
             and not argv[3].startswith("-")
-            and argv[4:10] == ["--repo", REPOSITORY, "--signer-workflow",
-                REPOSITORY + "/.github/workflows/source-attestation.yml",
-                "--source-ref", "refs/heads/master"]
+            and argv[4:6] == ["--repo", REPOSITORY]
+            and (
+                argv[6:10] == [
+                    "--signer-workflow",
+                    REPOSITORY + "/.github/workflows/source-attestation.yml",
+                    "--source-ref",
+                    "refs/heads/master",
+                ]
+                or (
+                    argv[6:9] == [
+                        "--signer-workflow",
+                        REPOSITORY + "/.github/workflows/build-matrix.yml",
+                        "--source-ref",
+                    ]
+                    and re.fullmatch("refs/tags/" + _LIMITS["STABLE_TAG_PATTERN"], argv[9])
+                )
+            )
             and argv[10] == "--source-digest" and argv[12] == "--signer-digest"
             and argv[11] == argv[13] and re.fullmatch(r"[0-9a-f]{40}", argv[11])
             and argv[14:] == ["--deny-self-hosted-runners", "--format", "json"]):

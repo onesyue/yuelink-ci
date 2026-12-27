@@ -784,6 +784,16 @@ jobs:
         run: >-
           python3 .release-builder/scripts/preserve-source-proof.py
           "$RELEASE_TAG" "$SOURCE_COMMIT" "$BUILDER_COMMIT" "$ATTESTATION_RUN" --publish
+      - name: Verify SLSA build provenance of release artifacts before promotion
+        if: env.SKIP_MANIFEST != '1' && inputs.tag_kind == 'stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          BUILDER_COMMIT: ${{ github.workflow_sha }}
+        run: >-
+          python3 .release-builder/scripts/verify-release-closure.py
+          --verify-provenance "$MANIFEST_NAME" "dist/YueLink-${APP_VERSION}-SHA256SUMS"
+          "$RELEASE_TAG" "$BUILDER_COMMIT"
       # In-pipeline promotion (2026-09-03). Build green ⇒ the signed root
       # update.json moves to this version, here, with no operator and no
       # second machine. The former private signer bridge and workstation

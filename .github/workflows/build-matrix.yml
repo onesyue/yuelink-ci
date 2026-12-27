@@ -1384,10 +1384,10 @@ jobs:
             fi
           done
 
-          # Fetch appimagetool and assemble the AppDir
+          # Fetch pinned appimagetool release and assemble the AppDir
           curl -fSL -o /usr/local/bin/appimagetool \
-            "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
-          echo "b90f4a8b18967545fda78a445b27680a1642f1ef9488ced28b65398f2be7add2  /usr/local/bin/appimagetool" \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /usr/local/bin/appimagetool" \
             | sha256sum -c -
           chmod +x /usr/local/bin/appimagetool
 
@@ -1666,7 +1666,21 @@ jobs:
       # this point dist/ holds exactly this platform's freshly-built binaries
       # (the .sha256 sidecars are generated inside the publish step below), so
       # each platform attests its own artifact.
+      - name: Checkout verified age installer
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: onesyue/yuelink-ci
+          ref: ${{ github.workflow_sha }}
+          path: .age-installer
+          sparse-checkout: |
+            scripts/constants.py
+            scripts/install-verified-age.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Encrypt and retain Flutter split symbols
+        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           YUEOPS_KEYVAULT_BREAKGLASS_RECIPIENT: ${{ vars.YUEOPS_KEYVAULT_BREAKGLASS_RECIPIENT }}
@@ -1684,7 +1698,8 @@ jobs:
           umask 077
           # Same two public recipients and backup bucket as the existing key
           # recovery workflow. No private identity enters this public builder.
-          GOFLAGS='' GOBIN="$RUNNER_TEMP/age-bin" go install filippo.io/age/cmd/age@v1.3.2 filippo.io/age/cmd/age-keygen@v1.3.2
+          bash .age-installer/scripts/install-verified-age.sh "$RUNNER_TEMP/age-bin"
+          rm -rf .age-installer
           age_tool="$RUNNER_TEMP/age-bin/age"
           if [ "$RUNNER_OS" = Windows ]; then age_tool="$age_tool.exe"; fi
           export PATH="$RUNNER_TEMP/age-bin:$PATH"

@@ -68,6 +68,8 @@ class PublicReleaseWorkflowContractTests(unittest.TestCase):
             'APP_VERSION="${GITHUB_REF_NAME#v}"',
             "RELEASE-STATUS-${status_key}",
             "A partial checksum aggregate would also become stale",
+            "name: Verify SLSA build provenance of release artifacts before promotion",
+            "--verify-provenance",
             "name: Sign root manifest and promote (in-pipeline)",
             "if: env.SKIP_MANIFEST != '1' && inputs.tag_kind == 'stable'",
             'bash scripts/ci/promote_in_pipeline.sh "$APP_VERSION"',
@@ -227,8 +229,11 @@ class PublicReleaseWorkflowContractTests(unittest.TestCase):
         self.assertEqual(len(set(directories)), 6)
         retention = self.build.split("- name: Encrypt and retain Flutter split symbols", 1)[1]
         retention = retention.split("- name: Attest build provenance", 1)[0]
+        self.assertIn("if: startsWith(github.ref, 'refs/tags/')", retention)
         self.assertIn("set -euo pipefail", retention)
         self.assertNotIn("continue-on-error", retention)
+        self.assertNotIn("go install", retention)
+        self.assertIn("install-verified-age.sh", retention)
         self.assertIn('cmp "$file" "$file.readback"', retention)
         self.assertIn("scripts/ci/archive_flutter_symbols.py archive", retention)
 
