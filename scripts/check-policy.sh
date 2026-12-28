@@ -41,7 +41,7 @@ resolve_yuelink_repo() {
 }
 
 run_quick_git() {
-  local base_ref='' mb='' f base hit count need_all_workflows=0 need_flag_check=0
+  local base_ref='' mb='' f base hit count need_all_workflows=0 need_flag_check=0 need_wf_security=0
   local -a changed_files=() changed_sh=() changed_wf=()
   local -a selected_tests=() hits=()
 
@@ -85,9 +85,10 @@ run_quick_git() {
           ;;
       esac
       case $f in
-        .github/workflows/*.yml) changed_wf+=("$f"); need_flag_check=1 ;;
-        sync-build.sh|.github/actions/*) need_all_workflows=1 ;;
+        .github/workflows/*.yml) changed_wf+=("$f"); need_flag_check=1; need_wf_security=1 ;;
+        sync-build.sh|.github/actions/*) need_all_workflows=1; need_wf_security=1 ;;
         policy/flags.json|scripts/check_flag_manifest.py) need_flag_check=1 ;;
+        scripts/check_workflow_security.py) need_wf_security=1 ;;
       esac
       if [[ $f == tests/test_*.py && ${f#tests/} == "${f##*/}" ]]; then
         add_unique_test "$f"
@@ -128,6 +129,10 @@ run_quick_git() {
   fi
   if (( need_flag_check )) && [[ -f scripts/check_flag_manifest.py && -f policy/flags.json ]]; then
     python3 scripts/check_flag_manifest.py &
+    pids+=("$!")
+  fi
+  if (( need_wf_security )) && [[ -f scripts/check_workflow_security.py ]]; then
+    python3 scripts/check_workflow_security.py &
     pids+=("$!")
   fi
   if (( ${#selected_tests[@]} )); then
@@ -182,6 +187,9 @@ if [[ $profile == ci ]]; then
   fi
   if [[ -f scripts/check_flag_manifest.py && -f policy/flags.json ]]; then
     python3 scripts/check_flag_manifest.py
+  fi
+  if [[ -f scripts/check_workflow_security.py ]]; then
+    python3 scripts/check_workflow_security.py
   fi
   if [[ -z $yuelink && ${GITHUB_ACTIONS:-} != true ]]; then
     yuelink_repo=$(resolve_yuelink_repo)

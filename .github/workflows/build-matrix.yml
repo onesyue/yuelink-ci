@@ -1045,12 +1045,21 @@ jobs:
         run: |
           CREATE_DMG_VERSION=1.3.0
           CREATE_DMG_SHA256=c50d2bc97c3d6292642bac55f530d247eaf4bf65ee605f26b4caf339383e381c
-          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
-            "https://github.com/create-dmg/create-dmg/archive/refs/tags/v${CREATE_DMG_VERSION}.tar.gz" \
-            -o /tmp/create-dmg.tar.gz
-          echo "${CREATE_DMG_SHA256}  /tmp/create-dmg.tar.gz" | shasum -a 256 -c -
-          tar -xzf /tmp/create-dmg.tar.gz -C /tmp
-          CREATE_DMG="/tmp/create-dmg-${CREATE_DMG_VERSION}/create-dmg"
+          CREATE_DMG_STAGE="$(umask 077 && mktemp -d "${RUNNER_TEMP:?}/create-dmg.XXXXXXXX")"
+          trap 'rm -rf -- "$CREATE_DMG_STAGE"' EXIT
+          (
+            umask 077
+            curl --fail --show-error --silent --location \
+              --retry 4 --retry-all-errors \
+              --proto '=https' --proto-redir '=https' --tlsv1.2 \
+              "https://github.com/create-dmg/create-dmg/archive/refs/tags/v${CREATE_DMG_VERSION}.tar.gz" \
+              -o "$CREATE_DMG_STAGE/create-dmg.tar.gz"
+            printf '%s  %s\n' "$CREATE_DMG_SHA256" "$CREATE_DMG_STAGE/create-dmg.tar.gz" \
+              | shasum -a 256 --check --strict
+            tar -xzf "$CREATE_DMG_STAGE/create-dmg.tar.gz" -C "$CREATE_DMG_STAGE"
+          )
+          CREATE_DMG="$CREATE_DMG_STAGE/create-dmg-${CREATE_DMG_VERSION}/create-dmg"
+          chmod +x "$CREATE_DMG"
           test -x "$CREATE_DMG"
           DMG_SRC=dmg_source
           mkdir -p "$DMG_SRC" dist
@@ -1399,12 +1408,22 @@ jobs:
             fi
           done
 
-          # Fetch pinned appimagetool release and assemble the AppDir
-          curl -fSL -o /usr/local/bin/appimagetool \
-            "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
-          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /usr/local/bin/appimagetool" \
-            | sha256sum -c -
-          chmod +x /usr/local/bin/appimagetool
+          # Stage and verify pinned appimagetool release before installing to /usr/local/bin
+          APPIMAGE_TOOLS_STAGE="$(umask 077 && mktemp -d "${RUNNER_TEMP:?}/appimage-tools.XXXXXXXX")"
+          trap 'rm -rf -- "$APPIMAGE_TOOLS_STAGE"' EXIT
+          (
+            umask 077
+            curl --fail --show-error --silent --location \
+              --retry 4 --retry-all-errors \
+              --proto '=https' --proto-redir '=https' --tlsv1.2 \
+              -o "$APPIMAGE_TOOLS_STAGE/appimagetool" \
+              "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+            printf '%s  %s\n' \
+              "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" \
+              "$APPIMAGE_TOOLS_STAGE/appimagetool" \
+              | sha256sum --check --strict
+          )
+          sudo install -m 0755 "$APPIMAGE_TOOLS_STAGE/appimagetool" /usr/local/bin/appimagetool
 
           VERSION="$APP_VERSION"
           APPDIR="build/AppDir"
@@ -1453,11 +1472,20 @@ jobs:
           # up before the system loader. Adds ~50 MB to the AppImage
           # and retains the runner's glibc baseline; bundling media does not
           # make an Ubuntu 24.04 binary compatible with older glibc hosts.
-          curl -fSL -o /tmp/linuxdeploy.AppImage \
-            "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage"
-          echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  /tmp/linuxdeploy.AppImage" \
-            | sha256sum -c -
-          chmod +x /tmp/linuxdeploy.AppImage
+          LINUXDEPLOY_BIN="$APPIMAGE_TOOLS_STAGE/linuxdeploy-x86_64.AppImage"
+          (
+            umask 077
+            curl --fail --show-error --silent --location \
+              --retry 4 --retry-all-errors \
+              --proto '=https' --proto-redir '=https' --tlsv1.2 \
+              -o "$APPIMAGE_TOOLS_STAGE/linuxdeploy.download" \
+              "https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage"
+            printf '%s  %s\n' \
+              "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d" \
+              "$APPIMAGE_TOOLS_STAGE/linuxdeploy.download" \
+              | sha256sum --check --strict
+          )
+          install -m 0755 "$APPIMAGE_TOOLS_STAGE/linuxdeploy.download" "$LINUXDEPLOY_BIN"
           # GitHub runners disable FUSE; --appimage-extract-and-run is
           # the documented workaround for AppImage tools in CI.
           LIBMPV_PATH="$YUELINK_MEDIA_PREFIX/lib/libmpv.so.2"
@@ -1467,7 +1495,7 @@ jobs:
           # remaining system dependencies; the exact rebuilt media libraries
           # are restored below after its rpath processing.
           NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 \
-            /tmp/linuxdeploy.AppImage \
+            "$LINUXDEPLOY_BIN" \
               --appdir "$APPDIR" \
               --executable "$APPDIR/usr/bin/yuelink" \
               --library "$LIBMPV_PATH"

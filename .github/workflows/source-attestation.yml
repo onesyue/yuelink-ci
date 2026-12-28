@@ -629,16 +629,20 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
       - name: Read executed Flutter gate receipt
+        continue-on-error: false
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ steps.receipts.outputs.flutter_name }}
           path: .reuse-receipts/flutter
+          digest-mismatch: error
 
       - name: Read executed service race receipt
+        continue-on-error: false
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ steps.receipts.outputs.service_name }}
           path: .reuse-receipts/service
+          digest-mismatch: error
 
       - name: Write canonical source proof
         shell: bash

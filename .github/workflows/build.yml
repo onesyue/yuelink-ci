@@ -236,14 +236,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - continue-on-error: false
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dial-gate-*
           path: dial-reports
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          digest-mismatch: error
+      - continue-on-error: false
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dial-platform-scope
           path: dial-scope
+          digest-mismatch: error
       - name: Write the platform table
         env:
           EXPECTED_SOURCE_COMMIT: ${{ needs.plan.outputs.source_commit }}

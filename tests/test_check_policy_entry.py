@@ -68,6 +68,20 @@ else:
         self.assertEqual(commands, [DISCOVER, ["sync-build.sh", "--check", str(self.source)],
                                     *BASE_POLICY[1:]])
 
+    def test_ci_runs_workflow_security_gate_when_present(self):
+        (self.root / "scripts/check_workflow_security.py").write_text("# stub\n")
+        proc, commands = self.invoke("ci", "--yuelink", str(self.source))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            commands,
+            [
+                DISCOVER,
+                ["python3", "scripts/check_workflow_security.py"],
+                ["sync-build.sh", "--check", str(self.source)],
+                *BASE_POLICY[1:],
+            ],
+        )
+
     def test_quick_runs_discovery_and_workflow_lint(self):
         proc, commands = self.invoke("quick")
         self.assertEqual(proc.returncode, 0, proc.stderr)

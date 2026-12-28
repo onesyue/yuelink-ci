@@ -128,11 +128,42 @@ class DesktopPackagingTests(unittest.TestCase):
     def test_appimagetool_uses_immutable_versioned_release_and_checksum(self):
         script = self.steps["Bundle service binaries + create AppImage"]
         self.assertNotIn("/releases/download/continuous/", script)
+        self.assertNotIn("-o /usr/local/bin/appimagetool", script)
+        self.assertNotIn("-o /tmp/linuxdeploy", script)
+        self.assertIn('mktemp -d "${RUNNER_TEMP:?}/appimage-tools.XXXXXXXX"', script)
+        self.assertIn("umask 077", script)
+        self.assertIn("--retry 4 --retry-all-errors", script)
+        self.assertIn("--proto '=https' --proto-redir '=https' --tlsv1.2", script)
         self.assertIn(
             "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
             script,
         )
         self.assertIn(
-            "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  /usr/local/bin/appimagetool",
+            '"ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"',
             script,
+        )
+        self.assertIn("sha256sum --check --strict", script)
+        self.assertLess(
+            script.index("ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"),
+            script.index('sudo install -m 0755 "$APPIMAGE_TOOLS_STAGE/appimagetool" /usr/local/bin/appimagetool'),
+        )
+        self.assertLess(
+            script.index("c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"),
+            script.index('install -m 0755 "$APPIMAGE_TOOLS_STAGE/linuxdeploy.download" "$LINUXDEPLOY_BIN"'),
+        )
+
+        dmg_script = self.steps["Package macOS .dmg"]
+        self.assertNotIn("-o /tmp/create-dmg.tar.gz", dmg_script)
+        self.assertIn('mktemp -d "${RUNNER_TEMP:?}/create-dmg.XXXXXXXX"', dmg_script)
+        self.assertIn("umask 077", dmg_script)
+        self.assertIn("--retry 4 --retry-all-errors", dmg_script)
+        self.assertIn("--proto '=https' --proto-redir '=https' --tlsv1.2", dmg_script)
+        self.assertIn("shasum -a 256 --check --strict", dmg_script)
+        self.assertLess(
+            dmg_script.index("shasum -a 256 --check --strict"),
+            dmg_script.index('tar -xzf "$CREATE_DMG_STAGE/create-dmg.tar.gz"'),
+        )
+        self.assertLess(
+            dmg_script.index('tar -xzf "$CREATE_DMG_STAGE/create-dmg.tar.gz"'),
+            dmg_script.index('chmod +x "$CREATE_DMG"'),
         )
