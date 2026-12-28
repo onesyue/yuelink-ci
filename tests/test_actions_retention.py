@@ -39,6 +39,10 @@ def run_(run_id, days, status="completed", sha=None, updated=None):
             "run_started_at": ago(days), "updated_at": ago(days if updated is None else updated)}
 
 
+def verified(run_id, days, workflow_id, **kwargs):
+    return {**run_(run_id, days, **kwargs), "workflow_id": workflow_id, "conclusion": "success"}
+
+
 def artifact(art_id, days, run_id=None, sha=None):
     return {"id": art_id, "created_at": ago(days), "updated_at": ago(days), "expired": False,
             "workflow_run": {"id": run_id, "head_sha": sha or (f"{run_id:040x}" if run_id else None)}}
@@ -255,6 +259,73 @@ class ActionsRetention(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(out)["would_delete" if args else "deleted"]["runs"], expected)
             self.assertEqual(len(fake.deleted("runs")), 0 if args else expected)
+
+    def test_post_delete_stale_total_count_finishes_run_pruning_and_prunes_caches(self):
+        class LaggingSearchIndexGitHub(FakeGitHub):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.saw_run_delete = False
+
+            def __call__(self, method, url, headers):
+                if method == "DELETE" and "/runs/" in url:
+                    self.saw_run_delete = True
+                status, resp_headers, body = super().__call__(method, url, headers)
+                if self.saw_run_delete and method == "GET" and (
+                    url.endswith("/actions/runs") or "/actions/runs?" in url
+                ):
+                    payload = json.loads(body)
+                    # Simulate GitHub search-index lag after round_no=0 deletes runs:
+                    # total_count still reflects pre-delete count while fewer live items return.
+                    payload["total_count"] = len(payload["workflow_runs"]) + 14
+                    body = json.dumps(payload).encode()
+                return status, resp_headers, body
+
+        kept_green = verified(10, 60, 501)
+        fake = LaggingSearchIndexGitHub(
+            runs=[run_(1, 90), run_(2, 45), kept_green],
+            caches=[cache(301, 14), cache(302, 2, "refs/heads/master")],
+        )
+        code, out = Env(fake).main("--json")
+        self.assertEqual(code, 0, out)
+        report = json.loads(out)
+        self.assertEqual(report["errors"], 0)
+        self.assertEqual(report["deleted"], {"artifacts": 0, "runs": 2, "caches": 1})
+        self.assertEqual(set(fake.runs), {10})
+        self.assertEqual(set(fake.caches), {302})
+
+    def test_verified_floor_protects_latest_success_and_latest_available_artifact_per_workflow(self):
+        runs = [
+            verified(1, 100, 42, updated=35),
+            verified(2, 60, 42),
+            verified(3, 80, 42),
+            {**verified(4, 31, 42), "conclusion": "failure"},
+            verified(5, 75, 43),
+            verified(6, 75, 43),
+            verified(7, 70, 44),
+            verified(8, 2, 44),
+            {**run_(9, 90), "conclusion": "success"},
+        ]
+        artifacts = [
+            {**artifact(11, 60, 2), "expired": True},
+            artifact(12, 80, 3),
+            artifact(13, 31, 4),
+            artifact(14, 75, 5),
+            artifact(15, 75, 6),
+            artifact(16, 76, 6),
+            artifact(17, 70, 7),
+            artifact(18, 2, 8),
+            artifact(19, 90, 9),
+        ]
+        fake = FakeGitHub(runs=runs, artifacts=artifacts, caches=[cache(99, 20)])
+        code, out = Env(fake).main()
+        self.assertEqual(code, 0, out)
+        # Workflow 42: run 1 is newest by updated_at (35d), run 3 owns newest non-expired artifact (12);
+        # Workflow 43: run 6 wins tie-break by id over run 5;
+        # Workflow 44: run 8 (2d) is newest green so old run 7 (70d) and artifact 17 are deleted;
+        # Run 9: unknown workflow_id with conclusion=success is protected fail-closed.
+        self.assertEqual(set(fake.runs), {1, 3, 6, 8, 9})
+        self.assertEqual(set(fake.artifacts), {12, 15, 16, 18, 19})
+        self.assertEqual(fake.caches, {})
 
     def test_every_call_is_preceded_by_a_pause_and_the_token_never_leaks(self):
         fake = FakeGitHub(runs=[run_(1, 90)], artifacts=[artifact(2, 90, 1)], caches=[cache(3, 30)])

@@ -263,7 +263,9 @@ jobs:
           repository: onesyue/yuelink-ci
           ref: ${{ github.sha }}
           path: .ubuntu-mirror-tools
-          sparse-checkout: scripts/select-ubuntu-https-mirror.py
+          sparse-checkout: |
+            policy/requirements-linux-media.txt
+            scripts/select-ubuntu-https-mirror.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -358,13 +360,26 @@ jobs:
         shell: bash
         env:
           MEDIA_CACHE_HIT: ${{ steps.linux_media_cache.outputs.cache-hit }}
+          MEDIA_TOOLS_LOCKFILE: .ubuntu-mirror-tools/policy/requirements-linux-media.txt
           # Read the reviewed prior source offers without anonymous API limits.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$MEDIA_CACHE_HIT" != true ]; then
+            media_lock=""
+            if [ -n "${MEDIA_TOOLS_LOCKFILE-}" ]; then
+              media_lock="$MEDIA_TOOLS_LOCKFILE"
+            else
+              for candidate in .ubuntu-mirror-tools/policy/requirements-linux-media.txt .cache-tools/policy/requirements-linux-media.txt; do
+                if [ -f "$candidate" ]; then
+                  media_lock="$candidate"
+                  break
+                fi
+              done
+            fi
+            test -s "$media_lock"
             python3 -m venv "$RUNNER_TEMP/media-tools"
-            "$RUNNER_TEMP/media-tools/bin/pip" install 'meson==1.9.1' 'cmake==3.31.10' 'ninja==1.13.0'
+            "$RUNNER_TEMP/media-tools/bin/python" -m pip install --require-hashes --only-binary=:all: -r "$media_lock"
             export PATH="$RUNNER_TEMP/media-tools/bin:$PATH"
             python3 scripts/linux_media/build.py --work "$RUNNER_TEMP/linux-media" --jobs 4
           fi

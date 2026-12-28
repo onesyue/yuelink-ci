@@ -1,0 +1,9 @@
+# Locked Linux native media build tools for .github/workflows/build-matrix.yml and nightly.yml
+# Verified against PyPI x86_64 manylinux and py3-none-any wheels (ubuntu-24.04).
+cmake==3.31.10 \
+    --hash=sha256:2f766bb46367e5e0559fa33184653754bce044583a06014dcaebf8e6dff8a1f1 \
+    --hash=sha256:3c17bb24dba15f8ecc3fd706afe04264410ef88796f4115c119327c961d5dc57
+meson==1.9.1 \
+    --hash=sha256:f824ab770c041a202f532f69e114c971918ed2daff7ea56583d80642564598d0
+ninja==1.13.0 \
+    --hash=sha256:fb46acf6b93b8dd0322adc3a4945452a4e774b75b91293bafcc7b7f8e6517dfa

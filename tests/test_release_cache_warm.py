@@ -140,9 +140,33 @@ class WarmUpDerivesTheBuildIdentity(unittest.TestCase):
             self.assertIn("step-script '" + name + "'", WARM)
             self.assertTrue(plan.identity_script(BUILD_MATRIX, name).strip())
         self.assertIn('MEDIA_CACHE_HIT: ${{ steps.linux_media_cache.outputs.cache-hit }}', BUILD_MATRIX)
+        self.assertIn('MEDIA_TOOLS_LOCKFILE: .ubuntu-mirror-tools/policy/requirements-linux-media.txt', BUILD_MATRIX)
+        self.assertIn('MEDIA_TOOLS_LOCKFILE: .cache-tools/policy/requirements-linux-media.txt', WARM)
+        recipe = plan.identity_script(BUILD_MATRIX, "Build source-locked Linux native media")
+        self.assertIn("--require-hashes --only-binary=:all:", recipe)
+        self.assertNotIn("pip\" install 'meson", recipe)
         # The binary cache never skips final closure or playback validation.
         self.assertIn('python3 scripts/linux_media/package.py', BUILD_MATRIX)
         self.assertIn('linux-packaged-playback', BUILD_MATRIX)
+
+    def test_linux_media_lockfile_enforces_hashes_and_cache_key_alignment(self) -> None:
+        lock_text = plan.LINUX_MEDIA_LOCK.read_text(encoding="utf-8")
+        tools = plan.verify_linux_media_lock(BUILD_MATRIX, lock_text)
+        self.assertEqual(tools, {"meson": "1.9.1", "cmake": "3.31.10", "ninja": "1.13.0"})
+        for bad_lock in (
+            lock_text.replace("meson==1.9.1", "meson==1.9.2"),
+            re.sub(r"--hash=sha256:[0-9a-f]{64}", "", lock_text),
+            lock_text + "extra==1.0.0 --hash=sha256:" + ("0" * 64) + "\n",
+        ):
+            with self.subTest(bad_lock=bad_lock[:40]), self.assertRaises(plan.PlanError):
+                plan.verify_linux_media_lock(BUILD_MATRIX, bad_lock)
+        for bad_wf in (
+            BUILD_MATRIX.replace("--require-hashes ", ""),
+            BUILD_MATRIX.replace("--only-binary=:all: ", ""),
+            BUILD_MATRIX.replace("-ninja1.13.0", "-ninja1.13.1"),
+        ):
+            with self.subTest(bad_wf="workflow_drift"), self.assertRaises(plan.PlanError):
+                plan.verify_linux_media_lock(bad_wf, lock_text)
 
     def test_hash_files_matches_github_for_one_file(self) -> None:
         # sha256 over the per-file sha256 digest (actions/runner hashFiles).

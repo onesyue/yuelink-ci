@@ -12,6 +12,9 @@ Deleted:
 Never deleted:
   * a run that is not ``completed`` (queued / in_progress / waiting / ...), nor the
     artifacts of such a run;
+  * each workflow's latest completed success and the run owning its latest
+    non-expired successful artifact, including all artifacts of both runs.
+    Rank by newest timestamp, then by id. Keep unidentifiable successes;
   * anything younger than the cutoff. A run's age is its NEWEST timestamp
     (created_at, run_started_at, updated_at), so a recent re-run protects it;
   * a run whose id is in KEEP_RUN_IDS or whose head SHA is in KEEP_SHAS, nor the
@@ -156,7 +159,7 @@ class Client:
             raise ApiError(status, message or "request failed")
         raise ApiError(0, "retries exhausted")  # pragma: no cover
 
-    def paginate(self, path, key, params=None, *, result_cap=None):
+    def paginate(self, path, key, params=None, *, result_cap=None, allow_stale_total=False):
         items = []
         seen = set()
         total = None
@@ -173,19 +176,27 @@ class Client:
             if page == 1:
                 total = count
             elif count != total:
-                raise ApiError(status, "分页期间清理列表总数变化，已停止清理")
+                if not allow_stale_total:
+                    raise ApiError(status, "分页期间清理列表总数变化，已停止清理")
+                total = count
             for item in batch:
                 ident = item.get("id") if isinstance(item, dict) else None
-                if type(ident) is not int or ident <= 0 or ident in seen:
+                if type(ident) is not int or ident <= 0:
+                    raise ApiError(status, "清理列表标识无效或重复，已停止清理")
+                if ident in seen:
+                    if allow_stale_total:
+                        continue
                     raise ApiError(status, "清理列表标识无效或重复，已停止清理")
                 seen.add(ident)
-            items.extend(batch)
-            if total is not None and len(items) > total:
+                items.append(item)
+            if total is not None and not allow_stale_total and len(items) > total:
                 raise ApiError(status, "清理列表超出声明总数，已停止清理")
-            if len(items) == total or len(items) == result_cap:
+            if result_cap is not None and len(items) >= result_cap:
+                return items[:result_cap]
+            if total is not None and not allow_stale_total and len(items) == total:
                 return items
             if len(batch) < PER_PAGE:
-                if total is not None:
+                if total is not None and not allow_stale_total and len(items) != total:
                     raise ApiError(status, "清理列表提前结束，已停止清理")
                 return items
         raise ApiError(0, "清理列表超过分页上限，已停止清理")
@@ -221,13 +232,14 @@ def _rate_limit_wait(headers, attempt, now) -> float:
 
 
 def parse_ts(value):
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:[0-5]\d)", value
+    ):
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def newest(*values):
@@ -241,6 +253,53 @@ def newest(*values):
             return None
         stamps.append(stamp)
     return max(stamps, default=None)
+
+
+def action_timestamp(item):
+    # A start/update alone cannot establish the age of a partial record.
+    if item.get("created_at") is None:
+        return None
+    return newest(item["created_at"], item.get("run_started_at"), item.get("updated_at"))
+
+
+def workflow_id(run):
+    ident = run.get("workflow_id")
+    return ident if type(ident) is int and ident > 0 else None
+
+
+def artifact_run_id(artifact):
+    run = artifact.get("workflow_run")
+    ident = run.get("id") if isinstance(run, dict) else None
+    return ident if type(ident) is int and ident > 0 else None
+
+
+def verified_floor(runs, artifacts):
+    """Return protected run ids and reasons. A success need not upload anything."""
+    successes = {r["id"]: workflow_id(r) for r in runs
+                 if r.get("status") == "completed" and r.get("conclusion") == "success"}
+    protected = {i: "unknown-workflow" for i, workflow in successes.items() if workflow is None}
+
+    def latest(items, parent_id):
+        winners = {}
+        for item in items:
+            owner = parent_id(item)
+            workflow = successes.get(owner)
+            if workflow is None:
+                continue
+            stamp = action_timestamp(item)
+            if stamp is None:  # Kept separately. Do not displace a rankable success.
+                continue
+            rank = (stamp, item["id"], owner)
+            if workflow not in winners or rank > winners[workflow]:
+                winners[workflow] = rank
+        return [owner for _, _, owner in winners.values()]
+
+    available = (a for a in artifacts if a.get("expired") is not True)
+    for owner in latest(available, artifact_run_id):
+        protected[owner] = "latest-verified-artifact"
+    for owner in latest(runs, lambda run: run["id"]):
+        protected[owner] = "latest-verified-run"
+    return protected
 
 
 @dataclass(frozen=True)
@@ -279,12 +338,16 @@ def run_keep_reason(run, now, keep: Keep) -> str:
     kept = keep.run_kept(run.get("id"), run.get("head_sha"))
     if kept:
         return kept
-    stamp = newest(run.get("created_at"), run.get("run_started_at"), run.get("updated_at"))
+    stamp = action_timestamp(run)
     if stamp is None:
         return "no-timestamp"
     if stamp >= now - timedelta(days=RUN_RETENTION_DAYS):
         return "young"
     return ""
+
+
+def _run_protected_reason(run, now, keep: Keep, floor) -> str:
+    return run_keep_reason(run, now, keep) or (floor.get(run.get("id"), "") if floor else "")
 
 
 def artifact_keep_reason(artifact, now, keep: Keep, eligible_run_ids) -> str:
@@ -343,39 +406,57 @@ def _delete(client, path, label, ident, summary, kind, dry_run) -> bool:
     return True
 
 
-def collect_old_runs(client, repo, now):
+def collect_old_runs(client, repo, now, *, allow_stale_total=False):
     cutoff = (now - timedelta(days=RUN_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return client.paginate(f"/repos/{repo}/actions/runs", "workflow_runs", {"created": f"<{cutoff}"},
-                           result_cap=FILTERED_RUN_RESULTS)
+                           result_cap=FILTERED_RUN_RESULTS, allow_stale_total=allow_stale_total)
 
 
-def collect_caches(client, repo):
+def collect_caches(client, repo, *, allow_stale_total=False):
     return client.paginate(f"/repos/{repo}/actions/caches", "actions_caches",
-                           {"sort": "last_accessed_at", "direction": "asc"})
+                           {"sort": "last_accessed_at", "direction": "asc"},
+                           allow_stale_total=allow_stale_total)
 
 
 def prune_artifacts(client, repo, now, keep, artifacts, eligible_run_ids, summary, dry_run, budget):
+    kept_parent_runs = set()
+    budget_logged = False
     for artifact in artifacts:
+        owner = artifact_run_id(artifact)
         if artifact_keep_reason(artifact, now, keep, eligible_run_ids):
             summary.kept["artifacts"] += 1
+            if owner is not None:
+                kept_parent_runs.add(owner)
             continue
         if summary.deleted["artifacts"] >= budget:
-            print("artifact delete budget reached; remaining artifacts wait for the next run")
-            return
-        _delete(client, f"/repos/{repo}/actions/artifacts/{artifact['id']}", "artifact", artifact["id"],
-                summary, "artifacts", dry_run)
+            if not budget_logged:
+                print("artifact delete budget reached; remaining artifacts wait for the next run")
+                budget_logged = True
+            if owner is not None:
+                kept_parent_runs.add(owner)
+            continue
+        if not _delete(client, f"/repos/{repo}/actions/artifacts/{artifact['id']}", "artifact", artifact["id"],
+                       summary, "artifacts", dry_run) and owner is not None:
+            kept_parent_runs.add(owner)
+    return kept_parent_runs
 
 
-def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_rounds):
+def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_rounds, floor=None):
     """The run listing is capped by the API (1000 per filtered search), so re-list after each pass."""
+    floor = floor or {}
     failed = set()
+    deleted_ids = set()
     for round_no in range(max_rounds):
         if round_no:
-            runs = collect_old_runs(client, repo, now)
-        doomed = [run for run in runs if run["id"] not in failed
-                  and not run_keep_reason(run, now, keep)]
+            runs = collect_old_runs(client, repo, now, allow_stale_total=True)
+        doomed = [run for run in runs
+                  if run["id"] not in failed
+                  and run["id"] not in deleted_ids
+                  and not _run_protected_reason(run, now, keep, floor)]
         if round_no == 0:
-            summary.kept["runs"] = sum(1 for run in runs if run_keep_reason(run, now, keep))
+            summary.kept["runs"] = sum(
+                1 for run in runs if _run_protected_reason(run, now, keep, floor)
+            )
         if not doomed:
             return
         progressed = False
@@ -385,6 +466,7 @@ def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_roun
                 return
             if _delete(client, f"/repos/{repo}/actions/runs/{run['id']}", "run", run["id"],
                        summary, "runs", dry_run):
+                deleted_ids.add(run["id"])
                 progressed = True
             else:
                 failed.add(run["id"])
@@ -408,18 +490,30 @@ def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
         max_rounds=ROUND_CAP) -> Summary:
     summary = Summary()
     try:
-        # Validate all three listings before issuing the first DELETE.
+        # Validate all listings strictly before issuing the first DELETE.
         runs = collect_old_runs(client, repo, now)
         artifacts = client.paginate(f"/repos/{repo}/actions/artifacts", "artifacts")
         caches = collect_caches(client, repo)
-        eligible = {item["id"] for item in runs if not run_keep_reason(item, now, keep)}
-        prune_artifacts(client, repo, now, keep, artifacts, eligible, summary, dry_run, max_deletes)
-        # Throttled writes can take long enough for a re-run or a cache access.
+        floor_runs = runs
+        if len(runs) == FILTERED_RUN_RESULTS or any(
+            r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs
+        ):
+            all_runs = client.paginate(f"/repos/{repo}/actions/runs", "workflow_runs")
+            floor_runs = list({r["id"]: r for r in (*all_runs, *runs)}.values())
+        floor = verified_floor(floor_runs, artifacts)
+        eligible = {item["id"] for item in runs if not _run_protected_reason(item, now, keep, floor)}
+        kept_artifact_runs = prune_artifacts(
+            client, repo, now, keep, artifacts, eligible, summary, dry_run, max_deletes
+        )
+        if kept_artifact_runs:
+            floor = {**{rid: "artifact-protected" for rid in kept_artifact_runs}, **floor}
+        # Throttled writes can take long enough for a re-run or a cache access,
+        # and GitHub's search index total_count lags immediately after DELETEs.
         if not dry_run and (summary.deleted["artifacts"] or summary.errors):
-            runs = collect_old_runs(client, repo, now)
-        prune_runs(client, repo, now, keep, runs, summary, dry_run, max_deletes, max_rounds)
+            runs = collect_old_runs(client, repo, now, allow_stale_total=True)
+        prune_runs(client, repo, now, keep, runs, summary, dry_run, max_deletes, max_rounds, floor=floor)
         if not dry_run and (summary.deleted["artifacts"] or summary.deleted["runs"] or summary.errors):
-            caches = collect_caches(client, repo)
+            caches = collect_caches(client, repo, allow_stale_total=True)
         prune_caches(client, repo, now, caches, summary, dry_run, max_deletes)
     except RateLimited as exc:
         summary.stopped = True

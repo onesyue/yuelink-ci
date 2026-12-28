@@ -750,6 +750,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MEDIA_CACHE_HIT: ${{ steps.linux_media_cache.outputs.cache-hit }}
+          MEDIA_TOOLS_LOCKFILE: .cache-tools/policy/requirements-linux-media.txt
         run: |
           set -euo pipefail
           python3 .cache-tools/scripts/release_cache_plan.py step-script 'Build source-locked Linux native media' > "$RUNNER_TEMP/media-build.sh"

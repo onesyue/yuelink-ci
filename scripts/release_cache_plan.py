@@ -28,6 +28,8 @@ from typing import NoReturn
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_MATRIX = ROOT / ".github/workflows/build-matrix.yml"
 PLAN = ROOT / ".github/workflows/plan.yml"
+LINUX_MEDIA_LOCK = ROOT / "policy/requirements-linux-media.txt"
+LINUX_MEDIA_TOOLS = ("meson", "cmake", "ninja")
 
 # Logical cache -> exact step-name prefix in build-matrix.yml. Each runner
 # selects the one variant whose `if:` holds for it.
@@ -140,7 +142,66 @@ def one_value(pattern: str, text: str, what: str) -> str:
     return values.pop()
 
 
+def linux_media_tools(lock_text: str) -> dict[str, str]:
+    """Parse exact SHA-256-locked Linux media build tools from requirements-linux-media.txt."""
+    logical_lines: list[str] = []
+    current = ""
+    for raw_line in lock_text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            if current:
+                raise PlanError("unterminated line continuation in Linux media lockfile")
+            continue
+        if stripped.endswith("\\"):
+            current += stripped[:-1].strip() + " "
+        else:
+            logical_lines.append((current + stripped).strip())
+            current = ""
+    if current:
+        raise PlanError("unterminated line continuation in Linux media lockfile")
+    tools: dict[str, str] = {}
+    for entry in logical_lines:
+        tokens = entry.split()
+        spec = tokens[0]
+        match = re.fullmatch(rf"([a-z0-9_-]+)==({VERSION})", spec)
+        if not match:
+            raise PlanError(f"Linux media lockfile entry must pin exact pkg==version: {spec!r}")
+        pkg, version = match.group(1), match.group(2)
+        if pkg in tools:
+            raise PlanError(f"duplicate Linux media tool in lockfile: {pkg!r}")
+        hashes = tokens[1:]
+        if not hashes or any(not re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", item) for item in hashes):
+            raise PlanError(f"Linux media tool {pkg!r} must carry only --hash=sha256:<64hex> digests")
+        tools[pkg] = version
+    if set(tools) != set(LINUX_MEDIA_TOOLS):
+        raise PlanError(f"Linux media lockfile must pin exactly {LINUX_MEDIA_TOOLS}, found {sorted(tools)}")
+    return tools
+
+
+def verify_linux_media_lock(text: str, lock_text: str | None = None) -> dict[str, str]:
+    if lock_text is None:
+        if not LINUX_MEDIA_LOCK.is_file():
+            raise PlanError("missing policy/requirements-linux-media.txt")
+        lock_text = LINUX_MEDIA_LOCK.read_text(encoding="utf-8")
+    tools = linux_media_tools(lock_text)
+    recipe = identity_script(text, "Build source-locked Linux native media")
+    for required in ("--require-hashes", "--only-binary=:all:", "policy/requirements-linux-media.txt"):
+        if required not in recipe:
+            raise PlanError(f"Linux media build recipe lost {required!r}")
+    if re.search(r"pip['\"]?\s+install\s+(?:(?!--require-hashes)[^\n])*?(?:meson|cmake|ninja)", recipe):
+        raise PlanError("Linux media build recipe contains unhashed pip install")
+    suffix = f"-meson{tools['meson']}-cmake{tools['cmake']}-ninja{tools['ninja']}"
+    cache_steps = [block for name, block in steps(text) if name.startswith("Restore Linux native media")]
+    if len(cache_steps) != 1:
+        raise PlanError(f"expected one 'Restore Linux native media' step, found {len(cache_steps)}")
+    raw_key = field(cache_steps[0], "key") or ""
+    if not raw_key.endswith(suffix):
+        raise PlanError(f"Restore Linux native media cache key must end with {suffix!r}, got {raw_key!r}")
+    return tools
+
+
 def toolchain(text: str) -> dict[str, str]:
+    verify_linux_media_lock(text)
     return {
         "go_version": env_pin(text, "GO_VERSION"),
         "flutter_version": env_pin(text, "FLUTTER_VERSION"),
@@ -254,6 +315,8 @@ def cache_plan(text: str, ctx: dict[str, str], workspace: Path) -> dict[str, dic
         if "${{" in "".join(entry.values()):
             raise PlanError(f"{prefix!r} still has an unevaluated expression")
         plan[logical] = entry
+    if "linux_media" in plan:
+        verify_linux_media_lock(text)
     return plan
 
 
