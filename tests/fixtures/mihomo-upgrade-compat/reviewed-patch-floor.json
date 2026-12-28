@@ -1,11 +1,11 @@
 {
   "schema": 1,
-  "notes": "Reviewed non-merge git patch-id (--stable) floor for the current v1.19.34 fork train. Forward-only commits on onesyue/mihomo that keep the same upstream.base and preserve monotonic ancestry and this patch-id set pass without a lockstep pinned_head bump in yuelink-ci; update this floor when rebasing onto a new upstream stable_tag or retiring absorbed backports. latest_stable_tag is assessment evidence only and is not a required runtime pin.",
-  "stable_tag": "v1.19.34",
-  "base": "0455d0d28c4526937380505153e65a843d8612e8",
-  "pinned_head": "4b45300f5e1f01ad9b4c8548f5b3f8d7220d8f2d",
-  "ahead_by": 133,
-  "non_merge_commits": 121,
+  "notes": "Reviewed non-merge git patch-id (--stable) floor for the current v1.19.35 fork train. Forward-only commits on onesyue/mihomo that keep the same upstream.base and preserve monotonic ancestry and this patch-id set pass without a lockstep pinned_head bump in yuelink-ci; update this floor when rebasing onto a new upstream stable_tag or retiring absorbed backports. latest_stable_tag is assessment evidence only and is not a required runtime pin.",
+  "stable_tag": "v1.19.35",
+  "base": "af0c8cd6fe314e01cad8bb6bfbe3df717262a1a0",
+  "pinned_head": "be30713bc90f817e01828fa4b19e56330161fc01",
+  "ahead_by": 145,
+  "non_merge_commits": 132,
   "patch_ids": [
     "92d4e4d1f04ffef9108b949ec7cddbaf29f1044d",
     "ef433a94262f855144a37ef10b678326e4da5156",
@@ -125,6 +125,17 @@
     "bf3b50ef97d603e8dd50d7c2d74182fc7ff9fef1",
     "978afd5a7c3aafadc780a18ac9b3633b66bbba5b",
     "256d14e61c75eb62ba96b67044d286b3c4503e25",
-    "d0b6a255ca1efa0ff0f252cb48930a1a9547fc49"
+    "d0b6a255ca1efa0ff0f252cb48930a1a9547fc49",
+    "a7b60f0480dcb073f437ca681d8bddeb581e35f9",
+    "09dc5141b5d9117b0a0efe75a4b2e628b4731e04",
+    "2861ea8f78b120b90bac950b621719b941063cda",
+    "d0968f14f91f98e4fad25f44a117d0ea5a9172b8",
+    "6d77ddac2b0771d1f72e94507bb34daf87c1470c",
+    "ba470a1dfc17f617fc09571244f3c87083db2f0d",
+    "a565edceeabde3778b8d82178282bd8d3625c317",
+    "5972970022d6065da9880c260f2b18c58dda9449",
+    "dc5fdefb8e9db6a3bb2e7e90e6236538b3e14c64",
+    "4639d23da8b20bf5cb778dc2f7e3c702cc03e792",
+    "87c28eb90baf8308959230acaa701457fd8f0522"
   ]
 }
