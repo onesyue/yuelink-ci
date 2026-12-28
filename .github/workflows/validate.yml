@@ -141,6 +141,11 @@ jobs:
         if: github.repository == 'onesyue/yuelink-ci'
         run: bash .public-builder/sync-build.sh --check "$GITHUB_WORKSPACE"
 
+      - name: Verify iOS App Store static preflight
+        if: github.repository == 'onesyue/yuelink-ci'
+        timeout-minutes: 5
+        run: python3 .public-builder/scripts/ios_appstore_preflight.py "$GITHUB_WORKSPACE"
+
   preflight:
     name: Release preflight
     runs-on: ubuntu-24.04
