@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-01-31T21:26:47Z",
+  "expiresAt": "2027-02-01T04:35:51Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "分流可查、门户识网、探活更准\n\n- **代理流量精确探活与公共 Wi‑Fi 认证识别**：被动探活仅统计真实代理通道流量，国内直连下载不再掩盖节点异常；遇到酒店或机场认证网络时自动暂停无谓切线，并提供一键打开登录认证页提示。\n- **生效规则即时查询与四阶段瀑布修复**：在生效规则页输入域名或 IP 即可即时查看命中的 `.mrs` 规则集与最终落点节点链路；修复自动测速策略组下连接修复页四阶段耗时瀑布显示。\n- **跨平台稳定性与安全加固**：修复 Android 订阅节点容错重试时的隧道句柄恢复、同网睡眠唤醒无锁快速重置与 macOS 隔离属性清理参数安全，并升级内置 mihomo 内核至 `v1.19.35-144`。\n",
-  "notesEn": "Accurate proxy liveness, captive-portal detection, and live rule inspection.\n\n- **Proxied-only passive liveness and captive-portal awareness**: Passive egress health now tracks proxied byte counters exclusively so domestic direct downloads never mask dead proxy nodes, while hotel and airport captive-portal networks suppress futile node failovers and offer a direct sign-in action.\n- **In-place `.mrs` rule-match inspector and waterfall fix**: Typing a hostname or IP literal in Active Rules previews the matched `.mrs` rule-set and resolved proxy-group chain inline, and Connection Repair now probes 4-stage waterfall timings across both manual and automatic (`URLTest` / `Fallback`) topologies.\n- **Cross-platform lifecycle and security hardening**: Fixed Android TUN descriptor recapture on soft-fail config retries, made same-network wake FFI resets lock-free, hardened macOS quarantine removal arguments and YAML root validation, and updated the embedded mihomo core to `v1.19.35-144`.\n",
+  "notes": "大陆连接更稳、智能选路更准\n\n- **大陆首装与升级直连更顺畅**：首次安装或未开启代理时，登录注册、网页跳转与强制升级下载自动对冲探测可用镜像域名，大幅缩短被阻断网络下的等待时间。\n- **统一智能选路与跨区自动脱困**：内核自动测速与客户端优选共享同一节点健康度与运营商可达性评分；当所选地区自动组全员不可达时，自动切换至全局自动选择或可用邻近地区，杜绝虚假切换成功提示。\n- **排障更准与运营商内网兼容**：连接修复完整呈现超时前的阶段耗时瀑布；诊断失败时可直接进入连接修复或携带连接上下文提交工单；默认绕过运营商级 NAT 网段（`100.64.0.0/10`）并升级内置 mihomo 内核至 `v1.19.35-145`。\n",
+  "notesEn": "Faster Mainland bootstrap, unified smart routing, and clearer diagnostics.\n\n- **Smoother first-install sign-in and updates in restricted networks**: Panel host discovery now hedges canonical reachability checks against signed mirror rosters with built-in mirror fallback, pre-login authentication honors live edge health winners and failure cooldowns immediately, and offline force-upgrade prompts route through reachable mirror download pages.\n- **Unified Go/Dart smart routing and stranded region escape**: Kernel `URLTest` and `Fallback` groups now share unified node-health and carrier-reachability prior penalties (`prior_penalty_ms`) with client smart selection, surface honest failure notices when an automatic sub-group has no reachable candidates, and pivot the parent selector to global auto-select or a verified healthy region.\n- **Partial 4-stage waterfall diagnostics, CGNAT bypass, and ticket handoff**: Connection Repair renders partial 4-stage timings and failure stages on HTTP 503/504 probe timeouts, carrier-grade NAT (`100.64.0.0/10`) is excluded from mobile TUN capture across platforms, diagnosis errors keep Connection Repair and context-prefilled ticket creation immediately accessible with full direct-edge replay, and the embedded mihomo core is updated to `v1.19.35-145`.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "3c11dc9f58f741fa8173527c2f1dc0bc603b4840ed46098a21c652cc42882b43",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-android-arm64-v8a.apk"
+      "sha256": "f5b5491bfd410f1a49abecf9c4611ce0e68acd90454defca6a53b43a2b1f8675",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "ef8ea4b25956dc440d4ab89dfdb95374323446157237bcb881c64ad362b10830",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-android-armeabi-v7a.apk"
+      "sha256": "a5fb08fae730c8d0dd996110855f762ed672f027f704c58743c9d9c5d462c713",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "1b34f0ea71acc336830f98e785ffefd7644c68ae013d2e42c207a402868cb43f",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-android-universal.apk"
+      "sha256": "151bbb69dec37eb8a64ad270af376461b0f06fd88cf0ddf8462ea7335a5f144b",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "cb022ec35913c53779a496d92361d80257ebb1f072149e1df3ba7b7a929438a6",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-android-x86_64.apk"
+      "sha256": "5e4609c6cb798fe6a8ec0d89d454b625d0e638e8900e2b352aae504ec9189087",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "b48c697d835fc6f176e4beb5a28d0853dedae3ab3e915445ec7c0387d5fdcf31",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-ios.ipa"
+      "sha256": "04959fa5b407fa7b2ad9276e5897eb2af6786efd43445a4cd1193d8eb0d429d7",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "8b554ad32a1d77cc8a0646601dfa94914b78bdc949a48ddb308fdefb6a53eefc",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-linux-amd64.AppImage"
+      "sha256": "fb9a657d95a1b25170529c71ca64ab6bc74e34697a383709228ce33cd616944a",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "da98ec8a5d44740212f07b5946cad8eee302c6a8175bdb05b42960079da69df5",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-macos-universal.dmg"
+      "sha256": "f29d8b3ca60a684513d683dfc5e4e59f0270b000cfe1d160ce6513f72466b376",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "ac4132f6f4437a53103934f95e3507716ba020b3e1793f29fad157067c10e624",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-windows-amd64-portable.zip"
+      "sha256": "a5a56c5e5ff81fd10ffaaac1548cf79320464a033d48838125debbc31bf4d25f",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "b31206d081d141a89c25c7f9b382b9dfb8ea73961ba5346d466c5c933cadd041",
-      "url": "https://yuetong.app/v1.3.276/YueLink-1.3.276-windows-amd64-setup.exe"
+      "sha256": "db92fc4cf8007466a122a899886455490a6a28296842f1ac14429e07d1fd7e1a",
+      "url": "https://yuetong.app/v1.3.277/YueLink-1.3.277-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-27T21:26:47Z",
+  "publishedAt": "2026-12-28T04:35:51Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "e8d18b17c60ad4f47885b34c809f61e4469c6e0070a36c0dc8cba9efe122415f",
-  "sourceCommit": "a47a8c101e4fe4d771278aab28f3d453d94302b6",
-  "version": "1.3.276",
+  "sha256SumsSha256": "458d6c027fc0cf2041a75a0fe30e22ce7427e7566fef78732b49527f7033e548",
+  "sourceCommit": "69dbf17da6e7833d2b204eed65289a4ac907f119",
+  "version": "1.3.277",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "970f90e20a96e17d11726efd0fe918a03fe36c0ecd144fd0835eb9cdaeba6b85",
-    "sha256SumsSha256": "e8d18b17c60ad4f47885b34c809f61e4469c6e0070a36c0dc8cba9efe122415f",
-    "payloadBundleSha256": "302335c622f93c6242645d23ea5f459e8336e837fc4c3e2e4c140a04a495451b",
+    "candidateSha256": "ac680f650db48674b6e4f6e59f2a2d083b4528cb4701c7012bcb79b998606cd4",
+    "sha256SumsSha256": "458d6c027fc0cf2041a75a0fe30e22ce7427e7566fef78732b49527f7033e548",
+    "payloadBundleSha256": "65a655ad88bb230df40f5096f3ba6eaf02a763f210ed37faf5e481a56b388ec9",
     "payloadCount": 19
   },
-  "sig": "ed25519:asYTFRJAI5eBrWHWW9gq9j1JGcFhUltkfdmKZ5PFZ/SI6GSeQXeJX2EcSD0CVhu6b37hND25/OlM/YYgUEowDQ=="
+  "sig": "ed25519:6j51u/OCePLxaRKQGPaC6mpDivt6p6cS8E4o8PEL+cUUMW9/9HQtKG51DOFXFYtbHL1ow8zckaiMfs+nleR8BQ=="
 }
