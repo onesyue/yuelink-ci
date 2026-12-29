@@ -116,8 +116,19 @@ class WindowsReleaseSigningTests(unittest.TestCase):
 
     def test_packages_only_the_fresh_installer(self):
         (self.root / "windows" / "YueLink-1.2.2-windows-amd64-setup.exe").touch()
+        portable_src = self.root / "windows" / "portable"
+        portable_src.mkdir(parents=True, exist_ok=True)
+        (portable_src / "clean.bat").write_text("@echo off\n")
+        (portable_src / "README.txt").write_text("Portable marker\n")
         result = self.run_step("Build Windows installer + portable zip", "authenticode")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        import zipfile
+        archive = self.dist / f"YueLink-{VERSION}-windows-amd64-portable.zip"
+        with zipfile.ZipFile(archive) as zf:
+            names = {n.replace("\\", "/") for n in zf.namelist()}
+        self.assertIn("clean.bat", names)
+        self.assertIn("portable/README.txt", names)
+        self.assertFalse((self.root / "build/windows/x64/runner/Release/portable").exists())
         self.assertEqual({p.name for p in self.dist.iterdir()},
                          {INSTALLER, f"YueLink-{VERSION}-windows-amd64-portable.zip"})
         self.assertEqual((self.dist / INSTALLER).read_text().strip(), "new installer")

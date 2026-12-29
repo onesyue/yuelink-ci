@@ -75,7 +75,13 @@ function Assert-ProgramIsolation {
 }
 
 function Assert-Payload {
-    $files = @(Get-ChildItem -LiteralPath "$work\portable" -File -Recurse -Force)
+    if ($Variant -eq 'portable' -and -not (Test-Path -LiteralPath (Join-Path $target 'portable\README.txt') -PathType Leaf)) {
+        throw 'Portable edition marker file missing from extracted archive'
+    }
+    $files = @(Get-ChildItem -LiteralPath "$work\portable" -File -Recurse -Force | Where-Object {
+        $rel = $_.FullName.Substring("$work\portable".Length + 1)
+        $Variant -eq 'portable' -or ($rel -ne 'clean.bat' -and $rel -notlike 'portable\*')
+    })
     foreach ($file in $files) {
         $relative = $file.FullName.Substring("$work\portable".Length + 1)
         $installed = Join-Path $target $relative
@@ -174,6 +180,21 @@ try {
         $installer = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT','/NORESTART','/SP-',('/DIR="' + $target + '"')) -PassThru
         if (-not $installer.WaitForExit(120000) -or $installer.ExitCode -ne 0) { throw 'Setup did not finish cleanly' }
         Write-Host 'Setup exit=0'
+    } else {
+        $portableDataRoot = Join-Path $portable 'portable'
+        if (-not (Test-Path -LiteralPath $portableDataRoot -PathType Container)) {
+            New-Item -ItemType Directory -Path $portableDataRoot | Out-Null
+        }
+        $acl = Get-Acl -LiteralPath $portableDataRoot
+        $grant = [Security.AccessControl.FileSystemAccessRule]::new(
+            $account.SID,
+            [Security.AccessControl.FileSystemRights]::Modify,
+            [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        $acl.SetAccessRule($grant)
+        Set-Acl -LiteralPath $portableDataRoot -AclObject $acl
     }
     Assert-NoApplication
     Assert-ProgramIsolation

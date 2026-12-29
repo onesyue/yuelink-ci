@@ -1317,10 +1317,29 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath $installer -Destination dist\
-          $releaseDir = "build\windows\x64\runner\Release"
-          $zipName = "dist\YueLink-$version-windows-amd64-portable.zip"
-          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipName -Force
-          Get-ChildItem dist\
+          $releaseDir = Join-Path 'build/windows/x64/runner' 'Release'
+          $portableStage = Join-Path $env:RUNNER_TEMP 'yuelink-portable-stage'
+          if (Test-Path -LiteralPath $portableStage) {
+            Remove-Item -LiteralPath $portableStage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $portableStage | Out-Null
+          Copy-Item -Path (Join-Path $releaseDir '*') -Destination $portableStage -Recurse -Force
+          $portableMarkerDir = Join-Path $portableStage 'portable'
+          New-Item -ItemType Directory -Force -Path $portableMarkerDir | Out-Null
+          $portableSrcDir = Join-Path 'windows' 'portable'
+          $cleanBatSrc = Join-Path $portableSrcDir 'clean.bat'
+          $readmeSrc = Join-Path $portableSrcDir 'README.txt'
+          if (Test-Path -LiteralPath $cleanBatSrc -PathType Leaf) {
+            Copy-Item -LiteralPath $cleanBatSrc -Destination (Join-Path $portableStage 'clean.bat') -Force
+          }
+          if (Test-Path -LiteralPath $readmeSrc -PathType Leaf) {
+            Copy-Item -LiteralPath $readmeSrc -Destination (Join-Path $portableMarkerDir 'README.txt') -Force
+          } else {
+            Set-Content -LiteralPath (Join-Path $portableMarkerDir 'README.txt') -Value 'YueLink Portable Mode directory.' -Encoding UTF8
+          }
+          $zipName = Join-Path 'dist' "YueLink-$version-windows-amd64-portable.zip"
+          Compress-Archive -Path (Join-Path $portableStage '*') -DestinationPath $zipName -Force
+          Get-ChildItem dist
 
       - name: Verify actual Windows signing state
         if: matrix.platform == 'windows'

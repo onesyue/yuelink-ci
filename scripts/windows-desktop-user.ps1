@@ -80,8 +80,9 @@ try {
     $minimumPercent = $limits.percent
     $interval = $limits.interval
     $closeMs = $limits.closeMs
-    New-Item -ItemType Directory -Path $profileDir | Out-Null
-    $settings = [IO.File]::Open((Join-Path $profileDir 'settings.json'), [IO.FileMode]::CreateNew)
+    $settingsDir = if ($Variant -eq 'portable') { Join-Path $target 'portable\data' } else { $profileDir }
+    New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
+    $settings = [IO.File]::Open((Join-Path $settingsDir 'settings.json'), [IO.FileMode]::CreateNew)
     try {
         $fixture = '{"__schema_version":1,"closeBehavior":"exit","autoConnect":false,"bootAutoConnect":false}'
         $bytes = [Text.Encoding]::UTF8.GetBytes($fixture)
