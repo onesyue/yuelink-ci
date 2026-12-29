@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-02T08:43:32Z",
+  "expiresAt": "2027-02-02T10:42:51Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "特权服务零弹窗与真便携版进化\n\n- **安装版常驻服务与按需管理员提权**：安装版首次授权启用桌面 TUN 服务后常驻生效，日常启动与开启 TUN 全程零弹窗、不再重复请求管理员权限，同时完整保留桌面文件拖放体验；非服务模式下仅当已开启「自动连接」时才在启动期请求管理员授权，未开自动连接时启动零打扰，仅在点击连接时按需引导授权，企业受限设备无法提权时自动切换为系统代理模式。\n- **自包含 Windows 便携版与防火墙自动放行**：Windows 便携版将配置、加密凭据与运行缓存全部收敛至程序同级 `portable` 目录，不安装系统服务、不写入安装版注册表，支持便携包应用内更新与同目录一键清理脚本；桌面服务安装时自动登记并在卸载时清理系统防火墙放行规则。\n- **后台省内存、商店应用回环修复与解锁检测**：桌面端隐藏至托盘后自动降低内存优先级并温和释放空闲缓存；连接修复页新增微软商店（UWP）应用回环豁免检测与单次授权批量修复；连接详情页新增按需实测当前节点的 ChatGPT、Claude、Gemini、Netflix、YouTube 解锁状态，出口 IP 检测升级为多源并发竞速。\n- **离线地理规则兜底自愈与内核升级**：升级内置网络内核至 `v1.19.35-148`，第三方自定义规则在本地缺少地理规则文件时自动启用内置种子规则完成离线冷启动，并在连接后后台自动补齐更新。\n",
-  "notesEn": "Zero-prompt service TUN, true Portable mode, and unlock checks.\n\n- **Resident Privileged Service and on-demand UAC**: Once the desktop TUN service is authorized on an installed build, normal launches and TUN connections run without repeated Administrator prompts while preserving standard-user file drag-and-drop; in non-service mode, Administrator permission is requested at startup only when Auto-Connect is enabled, otherwise waiting quietly until you click Connect and falling back to System Proxy mode on restricted enterprise PCs.\n- **Self-contained Windows Portable Edition and firewall provisioning**: Portable builds store all settings, DPAPI-encrypted credentials, and caches inside the sibling `portable` folder without registering Windows services, support in-app portable ZIP updates and a scoped cleanup script, and automatically manage Windows Firewall allow rules for the desktop helper service.\n- **Tray memory trimming, UWP loopback repair, and AI/streaming unlock checks**: Automatically lowers memory priority and trims idle caches when minimized to the system tray on Windows, adds one-click Microsoft Store (UWP) loopback exemption detection and batch repair under Connection Repair, races multiple direct IP echo endpoints concurrently, and adds on-demand ChatGPT, Claude, Gemini, Netflix, and YouTube unlock verification in Connection Details.\n- **Offline geodata cold-start fallback and core update**: Updates the embedded network core to `v1.19.35-148`, enabling built-in geodata seed fallback for custom `GEOSITE` and `GEOIP` rules when external database files have not yet downloaded and automatically refreshing geodata in the background.\n",
+  "notes": "全端省电省内存与连接洞察升级\n\n- **移动端息屏零唤醒与三端托盘内存回收**：Android 端息屏后自动暂停通知栏实时网速刷新（`0 Hz` 零后台唤醒），并在后台系统内存紧张时主动触发网络内核释放空闲内存；Windows、macOS 与 Linux 桌面端隐藏到系统托盘后自动清理图形与服务内核缓存，显著降低长驻内存占用。\n- **Android 应用归因与分流规则一键核验**：Android 10 及以上系统在连接列表中直接显示每条网络连接所属的应用包名；连接详情支持一键复制目标域名/IP、一键跳转「分流规则与命中查询」实时验证该域名的分流走向，以及一键断开该主机的全部活动连接。\n- **Windows 便携版更新、商店回环与解锁检测优化**：加固 Windows 便携版后台替换更新与一键清理脚本的可靠性；微软商店（UWP）回环修复兼容所有系统显示语言且仅处理已安装应用，不再重复请求管理员授权；提升 Gemini 解锁重定向识别准确度与大陆直连模式下的公网 IP 检测速度。\n- **地理规则原子自愈与待机网络省电**：升级内置网络内核至 `v1.19.35-149`，地理规则下载采用临时文件原子校验替换并在异常时自动回退内置规则种子，同时在高速协议空闲 `90` 秒后自动休眠底层连接以节省移动数据待机耗电。\n",
+  "notesEn": "Lower battery and memory use, plus per-app and rule diagnostics.\n\n- **Zero-wakeup screen-off mode and cross-platform tray memory trimming**: Android automatically pauses live notification speed polling (`0 Hz`) while the screen is off and triggers native core memory reclamation under background system memory pressure; Windows, macOS, and Linux automatically trim image caches and invoke helper-service or embedded core heap scavenging while minimized to the tray.\n- **Android 10+ per-app connection attribution and one-tap rule check**: Displays the owning Android app package for active TUN connections via `VpnService` socket-owner lookup without `/proc` scanning, completes English/Chinese localization across connection dialogs, and adds one-tap host copying, live rule-match verification, and per-host connection closing.\n- **Windows Portable updater, locale-agnostic UWP repair, and Gemini unlock accuracy**: Hardens detached Windows Portable self-update staging and `clean.bat` folder-scoped process shutdown, makes UWP loopback detection locale-independent and scoped strictly to installed packages, improves Gemini redirect unlock classification, and adds domestic IP echo fallbacks in direct mode.\n- **Atomic geodata self-healing and idle QUIC power saving**: Updates the embedded network core to `v1.19.35-149` with bounded atomic `.tmp` geodata verification and corrupt-file fallback onto built-in seeds, plus automatic `0 Hz` teardown of Hysteria2 QUIC sessions after `90` seconds of inactivity.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "e79026586104976fd9b9e2b1294299cdf2d35929d38323a26bf7d693aeab6bab",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-arm64-v8a.apk"
+      "sha256": "e7775aebbe476389729c086fccb26309bbb9575018f1884ad9d5292ffafafa22",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "2dc7fb079696632380ae62e6997c32e58e3e0f17f13082c3aae9652c52347ab5",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-armeabi-v7a.apk"
+      "sha256": "9e0c5455e9a50dece5f0b1f05b55ff2c2d4658c806732011c710f90ef22c4605",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "e4a945dfe2ce2ef81a1e5cffa726cce33abbd921b999258e95e8c56975c2a725",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-universal.apk"
+      "sha256": "54dbe2db0cd1b9cc8c7a8c6612900420b795ff564e42c75420ef5d5bf44cf51b",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "0c91166000b2dec77cc375fb283e507ace7e5f4d2ba09d3a0b253efedc8eaaca",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-x86_64.apk"
+      "sha256": "dcb34476ab04670c87736aae2535d437a89fc58bf1fe2c43853e7a9d435b0c5c",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "78387ec8f016738d22d233ad81c174be5736016a2c192f133775c135d09c75d2",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-ios.ipa"
+      "sha256": "4746ffc5fcaeba25443be835770d0cbdcb4f61fcb638fb30dd47b9037bfde8cf",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "fb354450fd0d15555bd751fd38b9f5f685df7fe5484d46ed3631bb43eba606fb",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-linux-amd64.AppImage"
+      "sha256": "0af92b78d4d78c390ca0a24da5865131d5b2bdf5807b9ab89d10e96a36275e2c",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "33985ee9e7af4bbbc26b3339dc1bd41121768b1b8349fe5c642b492bb533f32e",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-macos-universal.dmg"
+      "sha256": "c14be5a1dc278e9b0cca531a056892e129d6dc80731cadb07b1528d0f4eab4a8",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "4092c89fb4744cfc0dfe3ec66ac4d1b86197474f2a0b83f26990626ae367c3b5",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-windows-amd64-portable.zip"
+      "sha256": "569c004727e229286c26181261c629ca9540e24964f83f26c5c62382d4e9ef52",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "67081c8b3441fe88345f2e46414ad365d52a134a9cdde6ae5c2b8ce57cd87b30",
-      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-windows-amd64-setup.exe"
+      "sha256": "3457f971e01a936468b820d4dfba20cd212d2d2659d55d2501983acbdd353b94",
+      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-29T08:43:32Z",
+  "publishedAt": "2026-12-29T10:42:51Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "d3de403c0b3e668865435e8c64a16a4fb7155bc80d85fc96d484c2c69b0ab301",
-  "sourceCommit": "8e8164e4b9888332b184f00109c02b1c76b7e0be",
-  "version": "1.3.280",
+  "sha256SumsSha256": "0698092d4425c1685a0f72a535917ed6e5933f23a043c57e20a00c007b78de39",
+  "sourceCommit": "9386806f80b747baa53b5aa309c6a886d0ba6bf5",
+  "version": "1.3.281",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "bbd519dba583ffd7e66b39f11f5ffc46b256aecea0ba0ed2bcee12bc7a411c01",
-    "sha256SumsSha256": "d3de403c0b3e668865435e8c64a16a4fb7155bc80d85fc96d484c2c69b0ab301",
-    "payloadBundleSha256": "9e2533b11b41d87748f90d345e75cfc2d30486d045369fe7b7fb031ab0e0711f",
+    "candidateSha256": "534e74e4ae2e0e860a0057ccf1925566c8f2201f4babe71de8abd03785250fb0",
+    "sha256SumsSha256": "0698092d4425c1685a0f72a535917ed6e5933f23a043c57e20a00c007b78de39",
+    "payloadBundleSha256": "7df6c0fbfa93dc02088c3e9294dc891d7ad18305a3b2c2aeaf7a543af136e7aa",
     "payloadCount": 19
   },
-  "sig": "ed25519:OaFnSjEFZO9PwBjzJcY/aQ6UxNeocqw4SUgRsBYiVLxU9P1kK4gNVIbd/jgOQQXDk3X/hjTMnijufideE0moAA=="
+  "sig": "ed25519:oH1CpVC8yAUn5LKdytdwYNnr3qe+g5Kmdq+8GJRte9XgDUnF7TtNvUAMHJwhln/Xwkb1P6CHckU3yIdlXWC7Dw=="
 }
