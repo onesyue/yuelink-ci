@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-01T15:53:29Z",
+  "expiresAt": "2027-02-02T01:38:29Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "切网更顺、大陆诊断更准\n\n- **切网与弱网恢复更迅速**：连接降级或直连模式下应用自身请求自动切换加密 DoH 直连通道，消除死节点下的长时间等待；离线强制升级与规则库更新在受限网络下连接更稳。\n- **一键诊断与公共 Wi‑Fi 识别更准确**：一键诊断采用标准加密 DNS 探测并针对中国大陆未连网状态优化判定，不再因海外解析器受限而误报本地网络故障；桌面 TUN 模式自动识别酒店/机场认证网络并暂停无谓切线。\n- **Android 防环路与内核升级**：加固 Android VPN 套接字保护失败时的安全阻断机制；升级内置 mihomo 内核至 `v1.19.35-146`，优化网络切换连接异步清理与手动选线响应速度。\n",
-  "notesEn": "Faster network handoffs and accurate Mainland diagnostics.\n\n- **Resilient degraded-tunnel and direct fallback**: Internal control-plane, telemetry, and edge checks automatically bypass the local proxy when the tunnel is degraded or in direct mode, routing through encrypted DoH with bounded handshake timeouts, offline mirror protection for force-upgrade prompts, and verified 64 MiB streaming limits on geodata updates.\n- **RFC 8484 Mainland diagnostics and Desktop TUN captive-portal awareness**: One-Click Diagnostics now probes encrypted DNS via RFC 8484 wireformat with Bogon/Fake-IP filtering and separates domestic vs. proxy-only resolvers while disconnected; Desktop TUN detects Wi-Fi captive portals before triggering automatic line switches.\n- **Android socket protection and core update**: Android VPN outbound sockets now fail closed if JNI `protect_fd` fails, preventing tunnel routing loops, and the embedded mihomo core is updated to `v1.19.35-146` with asynchronous network-change connection sweeping and non-blocking `Fallback` selection.\n",
+  "notes": "桌面 TUN 智能提权、常连更稳与内核升级\n\n- **桌面 TUN 一键提权与记忆启动**：切换 TUN 模式时若尚未具备管理员权限，先清晰提示即将弹出系统管理员确认窗口（UAC）并引导点击「是」，自动启动附属特权服务或临时提权；已具备管理员权限时零弹窗直开，且上次以 TUN 模式运行后下次启动自动请求管理员权限。\n- **Android 常连自启更可靠**：修复 Android 14+ 系统后台自动唤醒常连 VPN 时的无界面启动租约，确保开机或切网重连顺畅恢复，并在系统无法弹出授权框时给出清晰指引。\n- **冷启动更快、诊断与更新更准**：冷启动提前完成网络环境识别，应用内更新检查优先走已建连安全通道并保留直连回退；一键诊断新增真实代理出口连通性实测，窄屏节点筛选栏显示更完整。\n- **隐私授权提示与内核升级**：首次建立系统级网络连接前统一提供清晰的权限与隐私说明；升级内置网络内核至 `v1.19.35-147`，无缓存规则集首次启动等待上限缩短至 2.5 秒并后台自动补齐，切网 DNS 恢复更顺滑。\n",
+  "notesEn": "Seamless Desktop TUN elevation, reliable Always-On VPN, and faster startup.\n\n- **Guided Desktop TUN elevation and remembered admin startup**: Explains the upcoming UAC prompt before requesting temporary administrator access (automatically starting the auxiliary privileged service or temporary process elevation even while disconnected), enables TUN directly without prompts when already elevated, and auto-requests administrator launch on next startup when the previous session used TUN mode.\n- **Android 14+ headless Always-On VPN recovery**: Adds a bounded background startup lease (`alwaysOnLease`) so OS-initiated Always-On VPN restarts connect cleanly without requiring an active UI, and reports clear guidance when the OS cannot present a permission dialog.\n- **Faster cold-start, proxy-first updates, and live egress verification**: Pre-fetches regional routing hints before tunnel startup, prioritizes the active tunnel for in-app update checks with direct fallback, verifies live `generate_204` tunnel egress in One-Click Diagnostics, and widens filter chips on 360px mobile screens.\n- **Unified VPN privacy consent and core update**: Presents clear network-tunnel privacy disclosure prior to first VPN/TUN activation across platforms, and updates the embedded mihomo core to `v1.19.35-147` with a 2.5s cold-cache rule-provider startup cap, asynchronous DNS connection teardown on network switch, synchronized Fake-IP state flushes, and RFC 8484 DoH HTTP/3 probing.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "69e77028deb9ee344ae82f7824a31e9fb50e3ebf5d222587ae7ab5b4dc69c77e",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-android-arm64-v8a.apk"
+      "sha256": "ec00d27a1b4969a21f4632b0d1bf929373b825c5c9dccaa6840a500192857de9",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "1c48901a1d7fc277f26b5969dcc86cb92d2a05532da18d9b69f22ae345b39585",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-android-armeabi-v7a.apk"
+      "sha256": "b02cdc66b5c6c64ac96924b3fe404067b0c22df5496098fd002493d8a712c111",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "7d7c95880e2a5a95c1a7df05946b895e63b6302be34305f9c44febb6fa2d37dc",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-android-universal.apk"
+      "sha256": "cc5facd8995faa4bed410059da9fd8c158bd78a0416f6d30a3762ecd7996ec00",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "988be35dc02f062e76d9e36d7d173e9c32e639754e9fc774c09758966bb6f7da",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-android-x86_64.apk"
+      "sha256": "c16606fec2ae2eb6b27d9a547f9394bf1cf1af4eceeefb2e3e5032fecd9219cf",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "3decdb973cc0471275b0c72e2bbc515a666b3001b52ff45e7b98af1513a269e1",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-ios.ipa"
+      "sha256": "83e1b62999b2307f4bf8a41252c97c99b0ca650d5253c95cb19ea2ee166ae375",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "9dc231192f84cf4c80727c91ae2de011981f7db422d7d897abde7826cea1799a",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-linux-amd64.AppImage"
+      "sha256": "0d59497eba23a28038dd6de96f0c82eb22bfd4b5543df4001178f2c7b8a2112e",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "cbcae3472ae2781bf8525e9208fffa26166682ddb41426dcf29a947436ea5afe",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-macos-universal.dmg"
+      "sha256": "0d02e112ac917c08b2415224ca7ddaed6817f193354f9b8e696421283dcc7913",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "fd53c76f3f4c64e56af362d10097225d35a7fcc44242ea00ecf881e193319fa4",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-windows-amd64-portable.zip"
+      "sha256": "c24be33125bbf8b74ad5e5518f54578ef87c599d8ed29e2ee7fb7c76c41bfce0",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "c6f9a044df4e9eb27b1c86768d756ed619a26f4f22c813359c2fc843280f0b8f",
-      "url": "https://yuetong.app/v1.3.278/YueLink-1.3.278-windows-amd64-setup.exe"
+      "sha256": "5bf5dd4950596535e6ed78541b54a55d14fccb63ef83e1b83f23f2770dd6220f",
+      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-28T15:53:29Z",
+  "publishedAt": "2026-12-29T01:38:29Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "92e74ad1cd3796c12b869362a9029ca7f9b373c68919992d687bd24e9d09188d",
-  "sourceCommit": "62d3a9f3d604592b31dd6a8e11cfc475eb2fcb0c",
-  "version": "1.3.278",
+  "sha256SumsSha256": "0f7d3ef51f93ff22b1b02edf79c81a702ee708e4bd6d133027b4f4ddd2bf20d5",
+  "sourceCommit": "4e2db3b620e73db6f5fe786f2976ae9da9f1d681",
+  "version": "1.3.279",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "07aca198b342964186bc2a9441871b0776b1d72a56b9ae3ed9c4397fad5d601d",
-    "sha256SumsSha256": "92e74ad1cd3796c12b869362a9029ca7f9b373c68919992d687bd24e9d09188d",
-    "payloadBundleSha256": "9eb93f0d1cc82281d1546c6f003f1c19e6b393e996ff597fc51a7a62613c1c84",
+    "candidateSha256": "608ab9a9107d3816a052a16b728412f47e94cc227bf597ef081df885ff4020aa",
+    "sha256SumsSha256": "0f7d3ef51f93ff22b1b02edf79c81a702ee708e4bd6d133027b4f4ddd2bf20d5",
+    "payloadBundleSha256": "4afe38eb6240fea86b20bb3eb3f86c3807f425e3a2c2a2148b7f5d4989eb7147",
     "payloadCount": 19
   },
-  "sig": "ed25519:UwWA7oUjUbE3X6aUvQMsvBChRdE78tbgQPldQ1ynHL1Zvh8cZvjkplurD6lQ/LPayIXojOMBjUj+D97PGlb/Cg=="
+  "sig": "ed25519:zaCkENppuaCf8HTT7CHjUx3T4BL45SZlh6WPvasPQ9Z7g1YVFPBxiyPTm3aWLpYFAwHdyIDei1yUuq4BLKt1Dg=="
 }
