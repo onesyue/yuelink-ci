@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-02T01:38:29Z",
+  "expiresAt": "2027-02-02T08:43:32Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "桌面 TUN 智能提权、常连更稳与内核升级\n\n- **桌面 TUN 一键提权与记忆启动**：切换 TUN 模式时若尚未具备管理员权限，先清晰提示即将弹出系统管理员确认窗口（UAC）并引导点击「是」，自动启动附属特权服务或临时提权；已具备管理员权限时零弹窗直开，且上次以 TUN 模式运行后下次启动自动请求管理员权限。\n- **Android 常连自启更可靠**：修复 Android 14+ 系统后台自动唤醒常连 VPN 时的无界面启动租约，确保开机或切网重连顺畅恢复，并在系统无法弹出授权框时给出清晰指引。\n- **冷启动更快、诊断与更新更准**：冷启动提前完成网络环境识别，应用内更新检查优先走已建连安全通道并保留直连回退；一键诊断新增真实代理出口连通性实测，窄屏节点筛选栏显示更完整。\n- **隐私授权提示与内核升级**：首次建立系统级网络连接前统一提供清晰的权限与隐私说明；升级内置网络内核至 `v1.19.35-147`，无缓存规则集首次启动等待上限缩短至 2.5 秒并后台自动补齐，切网 DNS 恢复更顺滑。\n",
-  "notesEn": "Seamless Desktop TUN elevation, reliable Always-On VPN, and faster startup.\n\n- **Guided Desktop TUN elevation and remembered admin startup**: Explains the upcoming UAC prompt before requesting temporary administrator access (automatically starting the auxiliary privileged service or temporary process elevation even while disconnected), enables TUN directly without prompts when already elevated, and auto-requests administrator launch on next startup when the previous session used TUN mode.\n- **Android 14+ headless Always-On VPN recovery**: Adds a bounded background startup lease (`alwaysOnLease`) so OS-initiated Always-On VPN restarts connect cleanly without requiring an active UI, and reports clear guidance when the OS cannot present a permission dialog.\n- **Faster cold-start, proxy-first updates, and live egress verification**: Pre-fetches regional routing hints before tunnel startup, prioritizes the active tunnel for in-app update checks with direct fallback, verifies live `generate_204` tunnel egress in One-Click Diagnostics, and widens filter chips on 360px mobile screens.\n- **Unified VPN privacy consent and core update**: Presents clear network-tunnel privacy disclosure prior to first VPN/TUN activation across platforms, and updates the embedded mihomo core to `v1.19.35-147` with a 2.5s cold-cache rule-provider startup cap, asynchronous DNS connection teardown on network switch, synchronized Fake-IP state flushes, and RFC 8484 DoH HTTP/3 probing.\n",
+  "notes": "特权服务零弹窗与真便携版进化\n\n- **安装版常驻服务与按需管理员提权**：安装版首次授权启用桌面 TUN 服务后常驻生效，日常启动与开启 TUN 全程零弹窗、不再重复请求管理员权限，同时完整保留桌面文件拖放体验；非服务模式下仅当已开启「自动连接」时才在启动期请求管理员授权，未开自动连接时启动零打扰，仅在点击连接时按需引导授权，企业受限设备无法提权时自动切换为系统代理模式。\n- **自包含 Windows 便携版与防火墙自动放行**：Windows 便携版将配置、加密凭据与运行缓存全部收敛至程序同级 `portable` 目录，不安装系统服务、不写入安装版注册表，支持便携包应用内更新与同目录一键清理脚本；桌面服务安装时自动登记并在卸载时清理系统防火墙放行规则。\n- **后台省内存、商店应用回环修复与解锁检测**：桌面端隐藏至托盘后自动降低内存优先级并温和释放空闲缓存；连接修复页新增微软商店（UWP）应用回环豁免检测与单次授权批量修复；连接详情页新增按需实测当前节点的 ChatGPT、Claude、Gemini、Netflix、YouTube 解锁状态，出口 IP 检测升级为多源并发竞速。\n- **离线地理规则兜底自愈与内核升级**：升级内置网络内核至 `v1.19.35-148`，第三方自定义规则在本地缺少地理规则文件时自动启用内置种子规则完成离线冷启动，并在连接后后台自动补齐更新。\n",
+  "notesEn": "Zero-prompt service TUN, true Portable mode, and unlock checks.\n\n- **Resident Privileged Service and on-demand UAC**: Once the desktop TUN service is authorized on an installed build, normal launches and TUN connections run without repeated Administrator prompts while preserving standard-user file drag-and-drop; in non-service mode, Administrator permission is requested at startup only when Auto-Connect is enabled, otherwise waiting quietly until you click Connect and falling back to System Proxy mode on restricted enterprise PCs.\n- **Self-contained Windows Portable Edition and firewall provisioning**: Portable builds store all settings, DPAPI-encrypted credentials, and caches inside the sibling `portable` folder without registering Windows services, support in-app portable ZIP updates and a scoped cleanup script, and automatically manage Windows Firewall allow rules for the desktop helper service.\n- **Tray memory trimming, UWP loopback repair, and AI/streaming unlock checks**: Automatically lowers memory priority and trims idle caches when minimized to the system tray on Windows, adds one-click Microsoft Store (UWP) loopback exemption detection and batch repair under Connection Repair, races multiple direct IP echo endpoints concurrently, and adds on-demand ChatGPT, Claude, Gemini, Netflix, and YouTube unlock verification in Connection Details.\n- **Offline geodata cold-start fallback and core update**: Updates the embedded network core to `v1.19.35-148`, enabling built-in geodata seed fallback for custom `GEOSITE` and `GEOIP` rules when external database files have not yet downloaded and automatically refreshing geodata in the background.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "ec00d27a1b4969a21f4632b0d1bf929373b825c5c9dccaa6840a500192857de9",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-arm64-v8a.apk"
+      "sha256": "e79026586104976fd9b9e2b1294299cdf2d35929d38323a26bf7d693aeab6bab",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "b02cdc66b5c6c64ac96924b3fe404067b0c22df5496098fd002493d8a712c111",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-armeabi-v7a.apk"
+      "sha256": "2dc7fb079696632380ae62e6997c32e58e3e0f17f13082c3aae9652c52347ab5",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "cc5facd8995faa4bed410059da9fd8c158bd78a0416f6d30a3762ecd7996ec00",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-universal.apk"
+      "sha256": "e4a945dfe2ce2ef81a1e5cffa726cce33abbd921b999258e95e8c56975c2a725",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "c16606fec2ae2eb6b27d9a547f9394bf1cf1af4eceeefb2e3e5032fecd9219cf",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-android-x86_64.apk"
+      "sha256": "0c91166000b2dec77cc375fb283e507ace7e5f4d2ba09d3a0b253efedc8eaaca",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "83e1b62999b2307f4bf8a41252c97c99b0ca650d5253c95cb19ea2ee166ae375",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-ios.ipa"
+      "sha256": "78387ec8f016738d22d233ad81c174be5736016a2c192f133775c135d09c75d2",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "0d59497eba23a28038dd6de96f0c82eb22bfd4b5543df4001178f2c7b8a2112e",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-linux-amd64.AppImage"
+      "sha256": "fb354450fd0d15555bd751fd38b9f5f685df7fe5484d46ed3631bb43eba606fb",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "0d02e112ac917c08b2415224ca7ddaed6817f193354f9b8e696421283dcc7913",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-macos-universal.dmg"
+      "sha256": "33985ee9e7af4bbbc26b3339dc1bd41121768b1b8349fe5c642b492bb533f32e",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "c24be33125bbf8b74ad5e5518f54578ef87c599d8ed29e2ee7fb7c76c41bfce0",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-windows-amd64-portable.zip"
+      "sha256": "4092c89fb4744cfc0dfe3ec66ac4d1b86197474f2a0b83f26990626ae367c3b5",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "5bf5dd4950596535e6ed78541b54a55d14fccb63ef83e1b83f23f2770dd6220f",
-      "url": "https://yuetong.app/v1.3.279/YueLink-1.3.279-windows-amd64-setup.exe"
+      "sha256": "67081c8b3441fe88345f2e46414ad365d52a134a9cdde6ae5c2b8ce57cd87b30",
+      "url": "https://yuetong.app/v1.3.280/YueLink-1.3.280-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-29T01:38:29Z",
+  "publishedAt": "2026-12-29T08:43:32Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "0f7d3ef51f93ff22b1b02edf79c81a702ee708e4bd6d133027b4f4ddd2bf20d5",
-  "sourceCommit": "4e2db3b620e73db6f5fe786f2976ae9da9f1d681",
-  "version": "1.3.279",
+  "sha256SumsSha256": "d3de403c0b3e668865435e8c64a16a4fb7155bc80d85fc96d484c2c69b0ab301",
+  "sourceCommit": "8e8164e4b9888332b184f00109c02b1c76b7e0be",
+  "version": "1.3.280",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "608ab9a9107d3816a052a16b728412f47e94cc227bf597ef081df885ff4020aa",
-    "sha256SumsSha256": "0f7d3ef51f93ff22b1b02edf79c81a702ee708e4bd6d133027b4f4ddd2bf20d5",
-    "payloadBundleSha256": "4afe38eb6240fea86b20bb3eb3f86c3807f425e3a2c2a2148b7f5d4989eb7147",
+    "candidateSha256": "bbd519dba583ffd7e66b39f11f5ffc46b256aecea0ba0ed2bcee12bc7a411c01",
+    "sha256SumsSha256": "d3de403c0b3e668865435e8c64a16a4fb7155bc80d85fc96d484c2c69b0ab301",
+    "payloadBundleSha256": "9e2533b11b41d87748f90d345e75cfc2d30486d045369fe7b7fb031ab0e0711f",
     "payloadCount": 19
   },
-  "sig": "ed25519:zaCkENppuaCf8HTT7CHjUx3T4BL45SZlh6WPvasPQ9Z7g1YVFPBxiyPTm3aWLpYFAwHdyIDei1yUuq4BLKt1Dg=="
+  "sig": "ed25519:OaFnSjEFZO9PwBjzJcY/aQ6UxNeocqw4SUgRsBYiVLxU9P1kK4gNVIbd/jgOQQXDk3X/hjTMnijufideE0moAA=="
 }
