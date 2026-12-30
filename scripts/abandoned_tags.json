@@ -42,6 +42,12 @@
       "reason": "The immutable Windows dial gate script (core/dialgate/ci/run.sh) invokes go build ./dialgate directly without staging the SHA-256-verified amd64/wintun.dll required by vendored sing-tun v0.4.30 //go:embed. All five platform Build jobs succeeded, Publish was skipped, and the stable updater remained on 1.3.268.",
       "evidence": "onesyue/yuelink-ci Build YueLink run 51715955887 attempt 4, Dial gate (windows) job 159895557623 (pattern amd64/wintun.dll: no matching files found); all 5 Build jobs succeeded and Publish was skipped. Signed source 6d06d59d508bb50e8c71794ec34bf25dba6b430d, builder 535148349bf47cf08bb9f66bf5f63a03d1dfe8e2. Fixed by onesyue/yuelink 791dc362e42ddff3d385e23bc82651f298834d63.",
       "decision": "Authorized Yue.to full-estate closeout 2026-12-25: preserve both signed tags, record the unpublishable release in abandoned_tags.json, and allocate 1.3.270 from verified stable 1.3.268."
+    },
+    {
+      "tag": "v1.3.282",
+      "reason": "The elevated Windows E2E test harness (service/installer_windows_e2e_test.go) invoked service-refresh-if-installed twice while reusing a single op.json -result filename, tripping installerResultPath O_EXCL refusal on the second post-uninstall no-op check after the first refresh succeeded. Build (ios), Build (macos), Build (linux), and Build (android) succeeded, Publish promotion was skipped, and the stable updater remained on 1.3.281.",
+      "evidence": "onesyue/yuelink-ci Build YueLink run 52635127344, Build (windows) job 162891989146 (TestServiceInstallE2E line 209: invalid installer result path, exit status 2); iOS/macOS/Linux/Android Build jobs succeeded and live update.json remained on 1.3.281. Signed source e4ea6ddf456bf69ae72bdb704f5dd251a1a98c84, builder b443e8254380cdb15de9f396e57c1ff4d1dec257.",
+      "decision": "Authorized Yue.to full-ecosystem closeout 2026-12-30: preserve both signed v1.3.282 tags, record the unpublishable release in abandoned_tags.json, and allocate v1.3.283 from verified stable 1.3.281."
     }
   ]
 }
