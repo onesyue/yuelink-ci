@@ -184,6 +184,8 @@ AGE_WINDOWS_ARM64_SHA256 = (
 )
 
 
+# YueLink tool/openapi/check_drift.py, including dart format. Not a network budget.
+OPENAPI_DRIFT_TIMEOUT_SECONDS = 120
 def main(argv: list[str]) -> int:
     names = {
         name: value

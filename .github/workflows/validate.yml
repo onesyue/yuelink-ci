@@ -270,6 +270,17 @@ jobs:
           path: coverage/canonical-tools
           persist-credentials: false
 
+      # Unconditional: the script skips trees with no tool/openapi and fails
+      # closed when that directory is only partial. setup-flutter already put
+      # dart on PATH for check_drift.py.
+      - name: Check generated panel client OpenAPI drift
+        shell: bash
+        env:
+          YUELINK_CI_TOOLS_DIR: ${{ github.workspace }}/coverage/canonical-tools/scripts
+        run: |
+          set -euo pipefail
+          python3 "$YUELINK_CI_TOOLS_DIR/check_openapi_panel_drift.py" "$GITHUB_WORKSPACE"
+
       - name: Verify non-reused coverage tools
         if: github.repository != 'onesyue/yuelink-ci' || steps.classify.outputs.kind != 'stable'
         shell: bash
