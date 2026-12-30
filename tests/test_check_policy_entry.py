@@ -87,6 +87,50 @@ else:
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(commands, [DISCOVER, LINT])
 
+    def test_quick_git_selects_dedicated_tests_missed_by_basename_search(self):
+        def git(*args):
+            subprocess.run(["git", "-C", str(self.root), *args], env=self.env, check=True,
+                           capture_output=True, timeout=10)
+
+        scripts = self.root / "scripts"
+        tests = self.root / "tests"
+        tests.mkdir()
+        (scripts / "check_flag_manifest.py").write_text("# flag manifest\n")
+        (scripts / "ci_check.py").write_text("# ci check\n")
+        (scripts / "release_drift.py").write_text("# release drift\n")
+        (tests / "test_check_flag_manifest.py").write_text(
+            "from check_flag_manifest import check\n"
+        )
+        (tests / "test_ci_check.py").write_text("from scripts import ci_check\n")
+        (tests / "test_version_release_gates.py").write_text(
+            "marker = '--quick-generate-key'\npath = 'scripts/release_drift.py'\n"
+        )
+        (self.root / ".gitignore").write_text("bin/\ntrace\nsync-build.sh\n")
+        git("init", "-q")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "commit.gpgsign", "false")
+        git("config", "core.hooksPath", "/dev/null")
+        git("add", ".gitignore", ".github", "scripts", "tests")
+        git("commit", "-qm", "baseline")
+        for name in ("check_flag_manifest.py", "ci_check.py", "release_drift.py"):
+            path = scripts / name
+            path.write_text(path.read_text() + "# dirty\n")
+
+        proc, commands = self.invoke("quick")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(
+            commands,
+            [[
+                "python3", "-m", "unittest",
+                "tests/test_check_flag_manifest.py",
+                "tests/test_ci_check.py",
+                "tests.test_version_release_gates.DriftTests",
+                "tests.test_version_release_gates.SourceServiceIntegrationTests",
+                "-v",
+            ]],
+        )
+
     def test_removing_handle_check_breaks_golden_list(self):
         self.entry.write_text(self.entry.read_text().replace("python3 scripts/check_bot_handle.py", ":"))
         self.env["GITHUB_ACTIONS"] = "true"

@@ -41,7 +41,7 @@ resolve_yuelink_repo() {
 }
 
 run_quick_git() {
-  local base_ref='' mb='' f base hit count need_all_workflows=0 need_flag_check=0 need_wf_security=0
+  local base_ref='' mb='' f base stem hit count need_all_workflows=0 need_flag_check=0 need_wf_security=0
   local -a changed_files=() changed_sh=() changed_wf=()
   local -a selected_tests=() hits=()
 
@@ -65,13 +65,17 @@ run_quick_git() {
 
   add_unique_test() {
     local candidate=$1 existing
-    [[ -f $candidate ]] || return 0
     if [[ $candidate == tests/test_*.py && ${candidate#tests/} == "${candidate##*/}" ]]; then
-      for existing in ${selected_tests[@]+"${selected_tests[@]}"}; do
-        [[ $existing == "$candidate" ]] && return 0
-      done
-      selected_tests+=("$candidate")
+      [[ -f $candidate ]] || return 0
+    elif [[ $candidate == tests.test_*.* ]]; then
+      :
+    else
+      return 0
     fi
+    for existing in ${selected_tests[@]+"${selected_tests[@]}"}; do
+      [[ $existing == "$candidate" ]] && return 0
+    done
+    selected_tests+=("$candidate")
   }
 
   if (( ${#changed_files[@]} )); then
@@ -96,6 +100,21 @@ run_quick_git() {
       fi
       base=$(basename -- "$f")
       [[ ${#base} -ge 4 ]] || continue
+      case $f in
+        scripts/*.py)
+          stem=${base%.py}
+          stem=${stem//-/_}
+          add_unique_test "tests/test_${stem}.py"
+          ;;
+      esac
+      case $f in
+        scripts/release_drift.py|scripts/release-drift.sh)
+          # The behavioral tests share a file with OpenPGP generation, which
+          # quick mode skips wholesale. Select only the drift classes.
+          add_unique_test tests.test_version_release_gates.DriftTests
+          add_unique_test tests.test_version_release_gates.SourceServiceIntegrationTests
+          ;;
+      esac
       hits=()
       while IFS= read -r hit; do
         [[ -n $hit ]] || continue
