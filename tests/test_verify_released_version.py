@@ -9,14 +9,19 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
 import socket
 import subprocess
 import sys
+import threading
+import time
 import unittest
 import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,6 +30,19 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "update-manifest-v1.json"
 SCRIPT = ROOT / "scripts" / "verify-released-version.py"
+CONSTANTS_PATH = ROOT / "scripts" / "constants.py"
+
+LOCAL_FAKE_BIND_HOST = "127.0.0.1"
+TEST_NET_UNTRUSTED_HOST = "198.51.100.10"
+TEST_NET_REDIRECT_HOST = "203.0.113.20"
+SYNTHETIC_HEADER_SECRET = "synthetic-test-secret-do-not-print"
+FAST_OVERALL_TIMEOUT_SECONDS = 0.35
+FAST_REQUEST_TIMEOUT_SECONDS = 0.20
+SLOW_STALL_SECONDS = 1.50
+TRICKLE_CHUNK_DELAY_SECONDS = 0.05
+TRICKLE_CHUNK_COUNT = 12
+SHORT_PROGRESS_INTERVAL_SECONDS = 0.02
+LIVE_TEST_TIMEOUT_SECONDS = 10.0
 
 
 def _load(name: str, path: Path):
@@ -386,7 +404,7 @@ class ReleasedVersionTests(unittest.TestCase):
                     released.live_observe(url, expected_host=host, max_bytes=100, keep_body=True)
         self.assertEqual(opener.call_count, 1)
         self.assertEqual(sleeper.call_count, 0)
-        self.assertEqual(timed_out.exception.code, "verification_failed")
+        self.assertEqual(timed_out.exception.code, "request_timeout")
 
         with mock.patch.object(released.time, "sleep") as sleeper:
             with mock.patch.object(closure, "_open", side_effect=dns) as opener:
@@ -396,14 +414,429 @@ class ReleasedVersionTests(unittest.TestCase):
         self.assertEqual(sleeper.call_count, released.OPEN_ATTEMPTS - 1)
         self.assertEqual(exhausted.exception.code, "verification_failed")
 
+        # When the overall deadline leaves no room for retry backoff, fail immediately with overall_timeout.
+        with mock.patch.object(released.time, "sleep") as sleeper:
+            with mock.patch.object(closure, "_open", side_effect=dns) as opener:
+                with self.assertRaises(released.ReleaseVerificationError) as expired:
+                    released.live_observe(
+                        url,
+                        expected_host=host,
+                        max_bytes=100,
+                        keep_body=True,
+                        overall_deadline=time.monotonic() + 0.25,
+                    )
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(sleeper.call_count, 0)
+        self.assertEqual(expired.exception.code, "overall_timeout")
+
     def test_untrusted_download_url_does_not_read_a_fixture(self) -> None:
         with self._temporary() as made:
             store = released.LocalReleaseStore(made["artifacts"])
             payload = json.loads(made["release_raw"])
-            payload["releaseUrl"] = "https://example.invalid/download.html"
+            payload["releaseUrl"] = f"https://{TEST_NET_UNTRUSTED_HOST}/download.html"
             with self.assertRaises(released.ReleaseVerificationError) as caught:
                 released.check_assets(payload, store)
         self.assertEqual(caught.exception.code, "untrusted_url")
+
+    def test_untrusted_test_net_redirect_is_rejected(self) -> None:
+        url = released.feed_url()
+        host = verifier.ASSET_HOST
+        response = _FakeResponse(b"{}", url=f"https://{TEST_NET_REDIRECT_HOST}/update.json")
+        with mock.patch.object(closure, "_open", return_value=response):
+            with self.assertRaises(released.ReleaseVerificationError) as redirected:
+                released.live_observe(url, expected_host=host, max_bytes=100, keep_body=True)
+        self.assertEqual(redirected.exception.code, "untrusted_url")
+
+    def test_named_timeout_and_budget_constants_come_from_constants_module(self) -> None:
+        constants = _load("constants_for_released_test", CONSTANTS_PATH)
+        self.assertEqual(
+            released.TOTAL_TIMEOUT_SECONDS,
+            constants.RELEASE_VERIFY_TOTAL_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            released.METADATA_REQUEST_TIMEOUT_SECONDS,
+            constants.RELEASE_VERIFY_METADATA_REQUEST_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            released.ARTIFACT_REQUEST_TIMEOUT_SECONDS,
+            constants.RELEASE_VERIFY_ARTIFACT_REQUEST_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(
+            released.OPEN_ATTEMPTS,
+            constants.RELEASE_VERIFY_OPEN_ATTEMPTS,
+        )
+        self.assertEqual(
+            released.RETRY_DELAY_SECONDS,
+            constants.RELEASE_VERIFY_RETRY_DELAY_SECONDS,
+        )
+        self.assertEqual(
+            released.READ_CHUNK_BYTES,
+            constants.RELEASE_VERIFY_READ_CHUNK_BYTES,
+        )
+        self.assertEqual(
+            released.PROGRESS_INTERVAL_SECONDS,
+            constants.RELEASE_VERIFY_PROGRESS_INTERVAL_SECONDS,
+        )
+        self.assertEqual(
+            released.GIT_TIMEOUT_SECONDS,
+            constants.RELEASE_VERIFY_GIT_TIMEOUT_SECONDS,
+        )
+        self.assertEqual(released.TIMEOUT_EXIT_CODE, constants.TIMEOUT_EXIT_CODE)
+        self.assertGreater(released.TOTAL_TIMEOUT_SECONDS, 0)
+        self.assertGreater(released.METADATA_REQUEST_TIMEOUT_SECONDS, 0)
+        self.assertGreater(released.ARTIFACT_REQUEST_TIMEOUT_SECONDS, 0)
+        self.assertGreater(released.READ_CHUNK_BYTES, 0)
+
+    def test_cli_rejects_invalid_quick_platform_and_timeout_arguments(self) -> None:
+        base_live = ["--version", self.version, "--live"]
+        invalid_cases = [
+            [*base_live, "--platform", "macos-universal"],
+            [*base_live, "--quick", "--platform", "unknown-platform"],
+            [*base_live, "--timeout", "0"],
+            [*base_live, "--timeout", "-5"],
+            [*base_live, "--timeout", "nan"],
+            [*base_live, "--timeout", "inf"],
+            [*base_live, "--timeout", "abc"],
+            [*base_live, "--timeout", "10", "--timeout", "20"],
+            [*base_live, "--request-timeout", "0"],
+            [*base_live, "--request-timeout", "inf"],
+            [*base_live, "--request-timeout", "5", "--request-timeout", "6"],
+            [
+                "--version",
+                self.version,
+                "--manifest",
+                str(FIXTURE),
+                "--artifact-root",
+                str(ROOT),
+                "--timeout",
+                "10",
+            ],
+            [
+                "--version",
+                self.version,
+                "--manifest",
+                str(FIXTURE),
+                "--artifact-root",
+                str(ROOT),
+                "--request-timeout",
+                "10",
+            ],
+        ]
+        for argv in invalid_cases:
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()):
+                self.assertEqual(released.main(argv), 2)
+
+    def _materialize_fresh_live(self, directory: Path) -> dict[str, Path | str]:
+        made = self._materialize(directory)
+        priv = directory / "priv.pem"
+        now = datetime.now(timezone.utc)
+        published_at = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        expires_at = (now + timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        prev_published = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        prev_expires = (now + timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        release_payload = json.loads(Path(made["manifest"]).read_bytes())
+        release_payload["publishedAt"] = published_at
+        release_payload["expiresAt"] = expires_at
+        previous_payload = json.loads(Path(made["previous"]).read_bytes())
+        previous_payload["publishedAt"] = prev_published
+        previous_payload["expiresAt"] = prev_expires
+        release_raw = _sign(priv, release_payload, directory / "fresh-sign")
+        previous_raw = _sign(priv, previous_payload, directory / "fresh-prev-sign")
+        Path(made["manifest"]).write_bytes(release_raw)
+        Path(made["floor"]).write_bytes(release_raw)
+        Path(made["previous"]).write_bytes(previous_raw)
+        (Path(made["fixtures"]) / "update-manifest-v1.3.284.json").write_bytes(previous_raw)
+        made["release_raw"] = release_raw
+        made["previous_raw"] = previous_raw
+        return made
+
+    def _run_live_cli(
+        self,
+        made: dict,
+        server: "_LocalReleaseServer",
+        extra_args: list[str] | None = None,
+    ) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        argv = [
+            "--version",
+            f"v{self.version}",
+            "--live",
+            "--floor",
+            str(made["floor"]),
+            "--previous-floor",
+            str(made["previous"]),
+            *(extra_args or []),
+        ]
+        with (
+            mock.patch.object(verifier, "CURRENT_PUBLIC_KEY_B64", made["public"]),
+            mock.patch.object(released, "FIXTURES", made["fixtures"]),
+            mock.patch.object(closure, "_open", side_effect=server.open_url),
+            redirect_stdout(out),
+            redirect_stderr(err),
+        ):
+            code = released.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_live_full_verification_against_local_fake_server(self) -> None:
+        with self._temporary_live() as made:
+            with _LocalReleaseServer(made) as server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    ["--timeout", str(LIVE_TEST_TIMEOUT_SECONDS)],
+                )
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertTrue(stdout.startswith(f"OK version={self.version} "), stdout)
+        self.assertIn(f"payloads={released.PAYLOAD_COUNT} ", stdout)
+        self.assertEqual(len(server.requested_paths), 3 + released.PAYLOAD_COUNT)
+
+    def test_live_overall_timeout_on_stalled_fake_server_exits_nonzero_with_clear_code(
+        self,
+    ) -> None:
+        target = f"YueLink-{self.version}-macos-universal.dmg"
+        with self._temporary_live() as made:
+            with _LocalReleaseServer(
+                made,
+                stall_on={target: SLOW_STALL_SECONDS},
+            ) as server:
+                started = time.monotonic()
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    [
+                        "--timeout",
+                        str(FAST_OVERALL_TIMEOUT_SECONDS),
+                        "--request-timeout",
+                        str(SLOW_STALL_SECONDS * 2),
+                        "--progress",
+                    ],
+                )
+                elapsed = time.monotonic() - started
+        self.assertEqual(code, released.TIMEOUT_EXIT_CODE)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(stdout, "")
+        lines = [line for line in stderr.splitlines() if line.strip()]
+        self.assertEqual(lines[-1], "FAIL: overall_timeout")
+        self.assertTrue(
+            any(f"PROGRESS artifact={target} bytes=" in line and not line.endswith(" done") for line in lines),
+            lines,
+        )
+        self.assertLess(elapsed, SLOW_STALL_SECONDS)
+
+    def test_live_cumulative_overall_timeout_stops_across_multiple_slow_artifacts(
+        self,
+    ) -> None:
+        prefix = f"YueLink-{self.version}-"
+        trickled = {
+            prefix + suffix: (3, TRICKLE_CHUNK_DELAY_SECONDS)
+            for suffix in verifier.EXPECTED_PLATFORM_ARTIFACTS.values()
+        }
+        with self._temporary_live() as made:
+            with _LocalReleaseServer(made, trickle_on=trickled) as server:
+                started = time.monotonic()
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    [
+                        "--timeout",
+                        str(FAST_OVERALL_TIMEOUT_SECONDS),
+                        "--request-timeout",
+                        str(LIVE_TEST_TIMEOUT_SECONDS),
+                    ],
+                )
+                elapsed = time.monotonic() - started
+        self.assertEqual(code, released.TIMEOUT_EXIT_CODE)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr.strip(), "FAIL: overall_timeout")
+        self.assertLess(len(server.requested_paths), 3 + released.PAYLOAD_COUNT)
+        self.assertLess(elapsed, SLOW_STALL_SECONDS)
+
+    def test_live_per_request_timeout_on_slow_trickle_fake_server(self) -> None:
+        target = f"YueLink-{self.version}-macos-universal.dmg"
+        with self._temporary_live() as made:
+            with _LocalReleaseServer(
+                made,
+                trickle_on={target: (TRICKLE_CHUNK_COUNT, TRICKLE_CHUNK_DELAY_SECONDS)},
+            ) as server:
+                started = time.monotonic()
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    [
+                        "--timeout",
+                        str(LIVE_TEST_TIMEOUT_SECONDS),
+                        "--request-timeout",
+                        str(FAST_REQUEST_TIMEOUT_SECONDS),
+                    ],
+                )
+                elapsed = time.monotonic() - started
+        self.assertEqual(code, released.TIMEOUT_EXIT_CODE)
+        self.assertEqual(stdout, "")
+        self.assertEqual(stderr.strip(), "FAIL: request_timeout")
+        self.assertLess(elapsed, TRICKLE_CHUNK_COUNT * TRICKLE_CHUNK_DELAY_SECONDS)
+
+    def test_live_progress_outputs_artifact_names_and_bytes_to_stderr_without_secrets(
+        self,
+    ) -> None:
+        target = f"YueLink-{self.version}-macos-universal.dmg"
+        with self._temporary_live() as made:
+            with (
+                _LocalReleaseServer(
+                    made,
+                    trickle_on={target: (4, SHORT_PROGRESS_INTERVAL_SECONDS * 1.5)},
+                    extra_headers={"X-Synthetic-Secret": SYNTHETIC_HEADER_SECRET},
+                ) as server,
+                mock.patch.object(
+                    released,
+                    "PROGRESS_INTERVAL_SECONDS",
+                    SHORT_PROGRESS_INTERVAL_SECONDS,
+                ),
+            ):
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    [
+                        "--timeout",
+                        str(LIVE_TEST_TIMEOUT_SECONDS),
+                        "--progress",
+                    ],
+                )
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue(stdout.startswith(f"OK version={self.version} "), stdout)
+        self.assertNotIn("PROGRESS", stdout)
+        lines = [line for line in stderr.splitlines() if line.strip()]
+        self.assertTrue(all(line.startswith("PROGRESS artifact=") for line in lines), lines)
+        self.assertTrue(any("artifact=update.json bytes=" in line and line.endswith(" done") for line in lines))
+        self.assertTrue(any("artifact=download.html bytes=" in line and line.endswith(" done") for line in lines))
+        self.assertTrue(
+            any(f"artifact=YueLink-{self.version}-SHA256SUMS bytes=" in line and line.endswith(" done") for line in lines)
+        )
+        self.assertTrue(
+            any(f"artifact={target} bytes=" in line and not line.endswith(" done") for line in lines),
+            lines,
+        )
+        self.assertTrue(
+            any(f"artifact={target} bytes=" in line and line.endswith(" done") for line in lines),
+            lines,
+        )
+        for forbidden in (
+            SYNTHETIC_HEADER_SECRET,
+            "https://",
+            "http://",
+            verifier.ASSET_HOST,
+            LOCAL_FAKE_BIND_HOST,
+            "ed25519:",
+        ):
+            self.assertNotIn(forbidden, stderr)
+
+    def test_live_quick_mode_checks_selected_platforms_and_never_prints_full_ok(self) -> None:
+        with self._temporary_live() as made:
+            with _LocalReleaseServer(made) as default_server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    default_server,
+                    ["--timeout", str(LIVE_TEST_TIMEOUT_SECONDS), "--quick"],
+                )
+            self.assertEqual(code, 0, stderr)
+            self.assertEqual(stderr, "")
+            self.assertTrue(stdout.startswith("QUICK-OK partial=true "), stdout)
+            self.assertNotIn("OK version=", stdout)
+            self.assertIn(
+                f"selected_platforms={','.join(released.DEFAULT_QUICK_PLATFORMS)} ",
+                stdout,
+            )
+            self.assertIn(
+                f"checked_payloads={len(released.DEFAULT_QUICK_PLATFORMS)}/{released.PAYLOAD_COUNT} ",
+                stdout,
+            )
+            self.assertEqual(
+                len(default_server.requested_paths),
+                3 + len(released.DEFAULT_QUICK_PLATFORMS),
+            )
+
+            with _LocalReleaseServer(made) as custom_server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    custom_server,
+                    [
+                        "--timeout",
+                        str(LIVE_TEST_TIMEOUT_SECONDS),
+                        "--quick",
+                        "--platform",
+                        "linux-amd64-appimage",
+                        "--platform",
+                        "ios",
+                    ],
+                )
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(stdout.startswith("QUICK-OK partial=true "), stdout)
+            self.assertNotIn("OK version=", stdout)
+            self.assertIn("selected_platforms=ios,linux-amd64-appimage ", stdout)
+            self.assertIn(f"checked_payloads=2/{released.PAYLOAD_COUNT} ", stdout)
+            self.assertEqual(len(custom_server.requested_paths), 5)
+
+            all_platform_args = ["--timeout", str(LIVE_TEST_TIMEOUT_SECONDS), "--quick"]
+            for key in sorted(verifier.EXPECTED_PLATFORM_ARTIFACTS):
+                all_platform_args.extend(["--platform", key])
+            with _LocalReleaseServer(made) as all_platforms_server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    all_platforms_server,
+                    all_platform_args,
+                )
+            self.assertEqual(code, 0, stderr)
+            self.assertTrue(stdout.startswith("QUICK-OK partial=true "), stdout)
+            self.assertNotIn("OK version=", stdout)
+            self.assertIn(f"checked_payloads=9/{released.PAYLOAD_COUNT} ", stdout)
+
+    def test_quick_mode_still_fails_closed_on_tampered_selected_artifact_or_metadata(
+        self,
+    ) -> None:
+        with self._temporary_live() as made:
+            # Tamper the selected platform artifact body.
+            target = next(Path(made["artifacts"]).glob("YueLink-*-ios.ipa"))
+            tampered = target.read_bytes() + b"tampered"
+            target.write_bytes(tampered)
+            target.with_name(target.name + ".http").write_text(
+                f"200 {len(tampered)}\n", encoding="ascii"
+            )
+            with _LocalReleaseServer(made) as server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    ["--timeout", str(LIVE_TEST_TIMEOUT_SECONDS), "--quick", "--platform", "ios"],
+                )
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "FAIL: checksum_mismatch")
+
+        with self._temporary_live() as made:
+            # Delete download page.
+            (Path(made["artifacts"]) / "download.html").unlink()
+            with _LocalReleaseServer(made) as server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    ["--timeout", str(LIVE_TEST_TIMEOUT_SECONDS), "--quick", "--platform", "ios"],
+                )
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "FAIL: http_status")
+
+        with self._temporary_live() as made:
+            # Regress the floor.
+            Path(made["floor"]).write_bytes(made["previous_raw"])
+            with _LocalReleaseServer(made) as server:
+                code, stdout, stderr = self._run_live_cli(
+                    made,
+                    server,
+                    ["--timeout", str(LIVE_TEST_TIMEOUT_SECONDS), "--quick", "--platform", "ios"],
+                )
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertEqual(stderr.strip(), "FAIL: floor_regressed")
 
     def _mutate(self, made: dict, name: str) -> tuple[int, str]:
         errors = io.StringIO()
@@ -469,6 +902,9 @@ class ReleasedVersionTests(unittest.TestCase):
     def _temporary(self):
         return _Materialized(self)
 
+    def _temporary_live(self):
+        return _Materialized(self, fresh_live=True)
+
     def _temporary_dir(self):
         import tempfile
 
@@ -476,8 +912,9 @@ class ReleasedVersionTests(unittest.TestCase):
 
 
 class _Materialized:
-    def __init__(self, test: ReleasedVersionTests) -> None:
+    def __init__(self, test: ReleasedVersionTests, *, fresh_live: bool = False) -> None:
         self.test = test
+        self.fresh_live = fresh_live
         self.directory = None
         self.made = None
 
@@ -487,12 +924,148 @@ class _Materialized:
         self.directory = tempfile.TemporaryDirectory()
         path = Path(self.directory.name)
         (path / "previous-sign").mkdir()
-        self.made = self.test._materialize(path)
+        if self.fresh_live:
+            (path / "fresh-sign").mkdir()
+            (path / "fresh-prev-sign").mkdir()
+            self.made = self.test._materialize_fresh_live(path)
+        else:
+            self.made = self.test._materialize(path)
         return self.made
 
     def __exit__(self, exc_type, exc, tb) -> None:
         if self.directory is not None:
             self.directory.cleanup()
+
+
+class _ReviewedResponseWrapper:
+    """Delegate all HTTPResponse operations while preserving the reviewed HTTPS URL."""
+
+    def __init__(self, response, reviewed_url: str) -> None:
+        self._response = response
+        self._reviewed_url = reviewed_url
+
+    def geturl(self) -> str:
+        return self._reviewed_url
+
+    def __getattr__(self, name: str):
+        return getattr(self._response, name)
+
+    def __enter__(self):
+        self._response.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        return bool(self._response.__exit__(exc_type, exc, tb))
+
+
+class _LocalReleaseServer:
+    """Local loopback HTTP server for bounded live-verifier tests."""
+
+    def __init__(
+        self,
+        made: dict,
+        *,
+        stall_on: dict[str, float] | None = None,
+        trickle_on: dict[str, tuple[int, float]] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.made = made
+        self.stall_on = stall_on or {}
+        self.trickle_on = trickle_on or {}
+        self.extra_headers = extra_headers or {}
+        self.requested_paths: list[str] = []
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._server: http.server.ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    def _body_for_name(self, name: str) -> tuple[int, bytes] | None:
+        if name == "update.json":
+            return 200, Path(self.made["manifest"]).read_bytes()
+        body_path = Path(self.made["artifacts"]) / name
+        status_path = Path(self.made["artifacts"]) / f"{name}.http"
+        if not body_path.is_file() or not status_path.is_file():
+            return None
+        status = int(status_path.read_text(encoding="ascii").strip().split()[0])
+        return status, body_path.read_bytes()
+
+    def __enter__(self) -> "_LocalReleaseServer":
+        owner = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self) -> None:
+                name = self.path.rsplit("/", 1)[-1]
+                with owner._lock:
+                    owner.requested_paths.append(self.path)
+                found = owner._body_for_name(name)
+                if found is None:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                status, body = found
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(body)))
+                for header_name, header_value in owner.extra_headers.items():
+                    self.send_header(header_name, header_value)
+                self.end_headers()
+                try:
+                    if name in owner.stall_on:
+                        half = max(1, len(body) // 2)
+                        self.wfile.write(body[:half])
+                        self.wfile.flush()
+                        owner._stop.wait(owner.stall_on[name])
+                        if not owner._stop.is_set():
+                            self.wfile.write(body[half:])
+                            self.wfile.flush()
+                        return
+                    if name in owner.trickle_on:
+                        chunks, delay = owner.trickle_on[name]
+                        step = max(1, len(body) // max(1, chunks))
+                        offset = 0
+                        while offset < len(body) and not owner._stop.is_set():
+                            piece = body[offset : offset + step]
+                            self.wfile.write(piece)
+                            self.wfile.flush()
+                            offset += len(piece)
+                            if offset < len(body):
+                                owner._stop.wait(delay)
+                        return
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                return
+
+        self._server = http.server.ThreadingHTTPServer((LOCAL_FAKE_BIND_HOST, 0), Handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def open_url(self, url: str, *, timeout: float | None = None):
+        assert self._server is not None
+        parsed = urllib.parse.urlsplit(url)
+        port = self._server.server_address[1]
+        local_url = f"http://{LOCAL_FAKE_BIND_HOST}:{port}{parsed.path}"
+        req = urllib.request.Request(local_url, headers={"User-Agent": closure._UA})
+        effective_timeout = (
+            released.ARTIFACT_REQUEST_TIMEOUT_SECONDS if timeout is None else timeout
+        )
+        response = urllib.request.urlopen(req, timeout=effective_timeout)
+        return _ReviewedResponseWrapper(response, url)
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self._stop.set()
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
 
 
 class _FakeResponse:

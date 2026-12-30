@@ -59,9 +59,14 @@ _spec.loader.exec_module(manifest_verifier)
 _UA = "yuelink-ci-release-closure-verifier/1"
 
 
-def _open(url: str):
+def _open(url: str, *, timeout: float | None = None):
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
-    return urllib.request.urlopen(req, timeout=_LIMITS["RELEASE_CLOSURE_FETCH_TIMEOUT_SECONDS"])
+    effective_timeout = (
+        _LIMITS["RELEASE_CLOSURE_FETCH_TIMEOUT_SECONDS"]
+        if timeout is None
+        else timeout
+    )
+    return urllib.request.urlopen(req, timeout=effective_timeout)
 
 
 def _read_url(url: str) -> bytes:
