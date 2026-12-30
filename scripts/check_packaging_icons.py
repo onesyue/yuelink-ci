@@ -642,12 +642,82 @@ def _read_json_object(path: Path, category: str) -> dict:
 
 
 def _source_path(root: Path, relative: str) -> Path:
+    current = root
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise PackagingIconError(f"PACKAGING-ICON-SYMLINK: {relative}")
     path = root / relative
-    if path.is_symlink():
-        raise PackagingIconError(f"PACKAGING-ICON-SYMLINK: {relative}")
     if not path.resolve().is_relative_to(root.resolve()):
         raise PackagingIconError(f"PACKAGING-PATH-INVALID: {relative} escapes root")
     return path
+
+
+def _ico_sizes(entry: dict, path: str) -> list[int]:
+    sizes = entry.get("sizes", entry.get("size"))
+    if not isinstance(sizes, list) or not sizes or any(
+        type(size) is not int or not 1 <= size <= 256 for size in sizes
+    ):
+        raise PackagingIconError(
+            f"BRAND-MANIFEST-INVALID: {path} needs a non-empty list of ICO sizes (1-256)"
+        )
+    return sizes
+
+
+def _parse_ico_frames(blob: bytes, rel_path: str) -> list[tuple[int, int, bytes | None]]:
+    if len(blob) < 6:
+        raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} truncated ICO header")
+    reserved, ico_type, count = struct.unpack_from("<HHH", blob, 0)
+    if (reserved, ico_type) != (0, 1) or count < 1 or len(blob) < 6 + count * 16:
+        raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} invalid ICO directory")
+    frames: list[tuple[int, int, bytes | None]] = []
+    for idx in range(count):
+        w, h, _, _, _, _, length, offset = struct.unpack_from(
+            "<BBBBHHII", blob, 6 + idx * 16
+        )
+        if not length or offset < 6 + count * 16 or offset + length > len(blob):
+            raise PackagingIconError(
+                f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} out of bounds"
+            )
+        dim_w = w or 256
+        dim_h = h or 256
+        frame = blob[offset : offset + length]
+        if frame.startswith(PNG_SIGNATURE):
+            if _png_dimensions(frame, f"{rel_path} ICO frame {idx}", require_crc=True) != (dim_w, dim_h):
+                raise PackagingIconError(
+                    f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} dimensions disagree"
+                )
+            frames.append((dim_w, dim_h, frame))
+            continue
+        header_size = int.from_bytes(frame[:4], "little") if len(frame) >= 4 else 0
+        if not (12 <= header_size <= len(frame)):
+            raise PackagingIconError(
+                f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} has an invalid header"
+            )
+        if header_size >= 40:
+            dib_w, dib_h = struct.unpack_from("<ii", frame, 4)
+            if dib_w != dim_w or abs(dib_h) != dim_h * 2:
+                raise PackagingIconError(
+                    f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO DIB frame {idx} dimensions disagree"
+                )
+        elif header_size == 12:
+            dib_w, dib_h = struct.unpack_from("<HH", frame, 4)
+            if dib_w != dim_w or dib_h != dim_h * 2:
+                raise PackagingIconError(
+                    f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO DIB frame {idx} dimensions disagree"
+                )
+        frames.append((dim_w, dim_h, None))
+    return frames
+
+
+def _verify_ico_sizes(frames: list[tuple[int, int, bytes | None]], entry: dict, rel_path: str) -> None:
+    declared = _ico_sizes(entry, rel_path)
+    if any(dim_w != dim_h for dim_w, dim_h, _ in frames) or sorted(
+        dim_w for dim_w, _, _ in frames
+    ) != sorted(declared):
+        raise PackagingIconError(
+            f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO sizes differ from manifest"
+        )
 
 
 def _png_size(entry: dict, path: str) -> tuple[int, int]:
@@ -719,13 +789,7 @@ def load_brand_manifest(source_root: Path) -> tuple[dict, dict[str, dict]]:
         if norm.lower().endswith(".png"):
             _png_size(entry, norm)
         elif norm.lower().endswith(".ico"):
-            sizes = entry.get("sizes", entry.get("size"))
-            if not isinstance(sizes, list) or not sizes or any(
-                type(size) is not int or not 1 <= size <= 256 for size in sizes
-            ):
-                raise PackagingIconError(
-                    f"BRAND-MANIFEST-INVALID: {norm} needs a non-empty list of ICO sizes (1-256)"
-                )
+            _ico_sizes(entry, norm)
         if norm in by_path:
             raise PackagingIconError(
                 f"BRAND-MANIFEST-INVALID: duplicate target {norm} in {BRAND_MANIFEST_REL}"
@@ -954,6 +1018,8 @@ def verify_packaging_inputs(
             and _png_dimensions(raw, rel_path, require_crc=require_png_crc) != _png_size(by_path[rel_path], rel_path)
         ):
             raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} PNG size differs from manifest")
+        if file_path.suffix.lower() == ".ico":
+            _verify_ico_sizes(_parse_ico_frames(raw, rel_path), by_path[rel_path], rel_path)
 
     return PackagingReport(tuple(packaging_paths), len(by_path)), manifest
 
@@ -1027,35 +1093,11 @@ def stage_compare_artifacts(
             out_name = f"{platform}__{variant}__{stem_token}.png"
             stage(out_name, raw_bytes)
         elif suffix == ".ico":
-            blob = candidate.read_bytes()
-            if len(blob) < 6:
-                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} truncated ICO header")
-            reserved, ico_type, count = struct.unpack_from("<HHH", blob, 0)
-            if (reserved, ico_type) != (0, 1) or count < 1 or len(blob) < 6 + count * 16:
-                raise PackagingIconError(f"BRAND-ARTIFACT-MISMATCH: {rel_path} invalid ICO directory")
-            for idx in range(count):
-                w, h, _, _, _, _, length, offset = struct.unpack_from(
-                    "<BBBBHHII", blob, 6 + idx * 16
-                )
-                if not length or offset < 6 + count * 16 or offset + length > len(blob):
-                    raise PackagingIconError(
-                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} out of bounds"
-                    )
-                dim_w = w or 256
-                dim_h = h or 256
-                frame = blob[offset : offset + length]
-                if not frame.startswith(PNG_SIGNATURE):
-                    header_size = int.from_bytes(frame[:4], "little")
-                    if len(frame) >= 4 and 12 <= header_size <= len(frame):
-                        continue  # ICO also permits bitmap DIB frames.
-                    raise PackagingIconError(
-                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} has an invalid header"
-                    )
-                if _png_dimensions(frame, f"{rel_path} ICO frame {idx}", require_crc=True) != (dim_w, dim_h):
-                    raise PackagingIconError(
-                        f"BRAND-ARTIFACT-MISMATCH: {rel_path} ICO frame {idx} dimensions disagree"
-                    )
-                if dim_w >= COMPARE_SAMPLE_PX and dim_h >= COMPARE_SAMPLE_PX:
+            frames = _parse_ico_frames(candidate.read_bytes(), rel_path)
+            if "sizes" in entry or "size" in entry:
+                _verify_ico_sizes(frames, entry, rel_path)
+            for idx, (dim_w, dim_h, frame) in enumerate(frames):
+                if frame is not None and dim_w >= COMPARE_SAMPLE_PX and dim_h >= COMPARE_SAMPLE_PX:
                     out_name = f"windows__{variant}__{stem_token}_{dim_w}_{idx}.png"
                     stage(out_name, frame)
 

@@ -43,19 +43,52 @@ def _load_packaging_gate():
     return module
 
 
+def _load_strict_json_object(path: Path) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"missing or symlinked JSON input: {path}")
+
+    def reject_constant(_value: str) -> None:
+        raise ValueError(f"non-standard JSON constant in {path}")
+
+    def unique_object(pairs: list[tuple[str, object]]) -> dict:
+        result: dict = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key in {path}")
+            result[key] = value
+        return result
+
+    loaded = json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=unique_object,
+        parse_constant=reject_constant,
+    )
+    if not isinstance(loaded, dict):
+        raise ValueError(f"expected JSON object in {path}")
+    return loaded
+
+
 def check_packaging_assets() -> None:
     # Verify projected brand assets, --compare-artifacts samples and platform parity.
     iconset = Path("macos/Runner/Assets.xcassets/AppIcon.appiconset")
+    if iconset.is_symlink() or not iconset.is_dir():
+        raise ValueError("macOS icon catalog directory is missing or symlinked")
     required_icons = {f"app_icon_{size}.png" for size in (16, 32, 64, 128, 256, 512, 1024)}
-    images = json.loads((iconset / "Contents.json").read_text())["images"]
+    catalog = _load_strict_json_object(iconset / "Contents.json")
+    images = catalog.get("images")
+    if not isinstance(images, list) or any(
+        not isinstance(image, dict) or not isinstance(image.get("filename"), str)
+        for image in images
+    ):
+        raise ValueError("macOS icon catalog is malformed")
     if {image["filename"] for image in images} != required_icons:
         raise ValueError("macOS icon catalog differs from packaging sizes")
     source_icon = Path("assets/icon.png")
-    if not source_icon.is_file() or not source_icon.stat().st_size:
+    if source_icon.is_symlink() or not source_icon.is_file() or not source_icon.stat().st_size:
         raise ValueError(f"missing packaging icon: {source_icon}")
     for name in sorted(required_icons):
         path = iconset / name
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             raise ValueError(f"missing packaging icon: {path}")
         size = int(path.stem.removeprefix("app_icon_"))
         with path.open("rb") as icon:
@@ -64,7 +97,9 @@ def check_packaging_assets() -> None:
         if header != expected:
             raise ValueError(f"packaging icon dimensions or format differ: {name}")
     gate = _load_packaging_gate()
-    _, manifest = gate.verify_packaging_inputs(Path("."), builder_root=BUILDER_ROOT)
+    _, manifest = gate.verify_packaging_inputs(
+        Path("."), builder_root=BUILDER_ROOT, require_png_crc=True
+    )
     with tempfile.TemporaryDirectory(prefix="yuelink-preflight-icons-") as stage_root:
         stage_dir = Path(stage_root)
         gate.stage_compare_artifacts(Path("."), manifest, stage_dir)
