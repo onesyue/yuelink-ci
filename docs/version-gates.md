@@ -74,9 +74,11 @@ status: `current`, `behind`, `not_ancestor`, `pin_missing`, `history_missing`,
 `available_missing`, `unrecorded`, or `unknown`. `behind` means the checked
 upstream master has moved past the pin. That is a review signal. It does not
 fail this command and does not block a release. A pin or upstream commit that
-is absent from the checked local history is reported as missing. The monitor
-does not fetch the submodule. `--no-fetch` uses whatever parent and submodule
-history is already present.
+is absent from the checked local history is reported as missing. An empty core
+directory is missing submodule history (`history_missing`); the parent repository
+is not read as that history. A missing object between the pin and upstream master
+is `unknown`. Neither status fails this command. The monitor does not fetch the
+submodule. `--no-fetch` uses whatever parent and submodule history is already present.
 
 Targeted regression command:
 
