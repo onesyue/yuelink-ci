@@ -278,6 +278,26 @@ class ContractBaselineTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             BASELINE.validate_baseline(self.root, future)
 
+
+    def test_commit_graph_missing_link_is_not_ancestry(self):
+        self.git("config", "gc.auto", "0")
+        (self.root / "contract").write_text("v1\nv2\n")
+        self.git("commit", "-qam", "middle")
+        middle = self.git("rev-parse", "HEAD")
+        (self.root / "contract").write_text("v1\nv2\nv3\n")
+        self.git("commit", "-qam", "tip")
+        self.git("commit-graph", "write", "--reachable")
+        obj = self.root / ".git" / "objects" / middle[:2] / middle[2:]
+        self.assertTrue(obj.is_file(), obj)
+        obj.unlink()
+        lied = subprocess.run(
+            ["git", "-C", str(self.root), "merge-base", "--is-ancestor", self.baseline, "HEAD"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(lied.returncode, 0, lied.stderr)
+        with self.assertRaises(subprocess.CalledProcessError):
+            BASELINE.validate_baseline(self.root, self.baseline)
+
     def test_workflow_binds_selection_fetch_validation_and_worker(self):
         workflow = (ROOT / ".github/workflows/source-attestation.yml").read_text()
         selection = workflow.index("- name: Select signed reviewed contract baseline")
