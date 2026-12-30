@@ -22,6 +22,7 @@ R2_LOCK_FETCH_BUDGET_SECONDS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2
 R2_LOCK_FETCH_ATTEMPTS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_LOCK_FETCH_ATTEMPTS)"
 R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS)"
 R2_PROOF_MAX_RESPONSE_BYTES="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_PROOF_MAX_RESPONSE_BYTES)"
+STABLE_VERSION_PATTERN="$(command -p python3 "$SCRIPT_DIR/constants.py" STABLE_VERSION_PATTERN)"
 
 : "${GH_TOKEN:?GitHub token is required}"
 : "${CLOUDFLARE_R2_CONFIG_TOKEN:?Cloudflare R2 configuration-read token is required}"
@@ -32,7 +33,7 @@ R2_PROOF_MAX_RESPONSE_BYTES="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_
 : "${GITHUB_RUN_ATTEMPT:?GitHub run attempt is required}"
 
 TAG="v$VERSION"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+[[ "$VERSION" =~ ^$STABLE_VERSION_PATTERN$ ]] &&
   [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
   [[ "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]] &&
   [[ "$BUILDER_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&

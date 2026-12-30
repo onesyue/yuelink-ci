@@ -573,14 +573,10 @@ def _version_text(manifest: dict[str, Any]) -> str:
 def floor_did_not_regress(floor: dict[str, Any], previous: dict[str, Any]) -> None:
     """The reviewed floor may stay or move forward. It may not move backward."""
 
-    if manifest_verifier._stable_version(floor.get("version")) < manifest_verifier._stable_version(
-        previous.get("version")
-    ):
-        raise ReleaseVerificationError("floor_regressed")
-    if manifest_verifier._published_at(floor.get("publishedAt")) < manifest_verifier._published_at(
-        previous.get("publishedAt")
-    ):
-        raise ReleaseVerificationError("floor_regressed")
+    try:
+        manifest_verifier._enforce_minimum(floor, previous)
+    except manifest_verifier.ManifestError as exc:
+        raise ReleaseVerificationError("floor_regressed") from exc
 
 
 def floor_ahead_of_archives(floor: dict[str, Any], fixtures: Path) -> dict[str, Any]:
@@ -590,17 +586,15 @@ def floor_ahead_of_archives(floor: dict[str, Any], fixtures: Path) -> dict[str, 
         archive_path = floor_tool.newest_archive(fixtures)
     except SystemExit as exc:
         raise ReleaseVerificationError("missing_input") from exc
-    if archive_path.is_symlink() or not archive_path.is_file():
-        raise ReleaseVerificationError("missing_input")
-    archive = manifest_verifier.verify_historical_archive(archive_path.read_bytes())
+    archive = manifest_verifier.verify_historical_archive(read_manifest_file(archive_path))
     if manifest_verifier._stable_version(floor.get("version")) <= manifest_verifier._stable_version(
         archive.get("version")
     ):
         raise ReleaseVerificationError("floor_regressed")
-    if manifest_verifier._published_at(floor.get("publishedAt")) < manifest_verifier._published_at(
-        archive.get("publishedAt")
-    ):
-        raise ReleaseVerificationError("floor_regressed")
+    try:
+        manifest_verifier._enforce_minimum(floor, archive)
+    except manifest_verifier.ManifestError as exc:
+        raise ReleaseVerificationError("floor_regressed") from exc
     return archive
 
 
@@ -890,12 +884,20 @@ def _parse(argv: list[str]) -> dict[str, Any] | int:
                     return _usage()
                 version = value
             elif token == "--manifest":
+                if manifest is not None:
+                    return _usage()
                 manifest = Path(value)
             elif token == "--artifact-root":
+                if artifact_root is not None:
+                    return _usage()
                 artifact_root = Path(value)
             elif token == "--floor":
+                if floor is not None:
+                    return _usage()
                 floor = Path(value)
             elif token == "--previous-floor":
+                if previous is not None:
+                    return _usage()
                 previous = Path(value)
             elif token == "--platform":
                 if value not in manifest_verifier.EXPECTED_PLATFORM_ARTIFACTS:

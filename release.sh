@@ -174,6 +174,8 @@ ATTESTATION_RUN_ID="$(
       | map(select(
           .display_title == \"$ATTESTATION_TITLE\" and
           .head_sha == \"$BUILDER_COMMIT\" and
+          .head_branch == \"master\" and
+          .path == \".github/workflows/source-attestation.yml\" and
           .status == \"completed\" and
           .conclusion == \"success\"
         ))
@@ -484,6 +486,14 @@ for ledger_file in "$YUETO_ROOT/scripts/record-yuelink-ledger.sh" "$YUELINK_CHEC
     exit 1
   }
 done
+git -C "$YUETO_ROOT" rev-parse --git-dir >/dev/null 2>&1 || {
+  echo "::error::YUETO_ROOT (${YUETO_ROOT}) 不是 git checkout；未创建任何 tag。"
+  exit 1
+}
+[ -x "$YUETO_ROOT/scripts/yt-push" ] || {
+  echo "::error::账本前置检查缺少可执行 ${YUETO_ROOT}/scripts/yt-push。未创建任何 tag。"
+  exit 1
+}
 
 remote_state="$(remote_public_tag_state)"
 if [ "$remote_state" = exists ]; then
@@ -520,7 +530,7 @@ if [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
   兜底（该步失败且需人工时，只在 bastion 起一次、绝不中途杀）:
   bash scripts/ci/release-promote-local.sh <X.Y.Z> <source40hex> <candidate64hex>
   上线验收后:python3 scripts/advance-replay-floor.py <live update.json>
-  自动把精确签名根写入 tests/fixtures/update-manifest-v1.json 并归档旧根（不得手改）；提交后用 yt-push 合入。
+  自动把精确签名根写入 tests/fixtures/update-manifest-v1.json（不得手改）；提交后用 yt-push 合入。
   最后收敛 yueto 签名发布账本：见 docs/reconcile-yuelink-pin.md，
   用 scripts/reconcile-yuelink-pin.py 生成验签后的 write-yuelink 参数；release-state 的 yuelink 行须为 OK。"
   # Mandatory: wait for go-live, record the signed yueto ledger forward-only

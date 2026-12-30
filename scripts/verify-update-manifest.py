@@ -276,8 +276,13 @@ def _stable_version(raw: Any) -> tuple[int, int, int]:
     return tuple(int(part) for part in parts)  # type: ignore[return-value]
 
 
+_UTC_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", re.ASCII
+)
+
+
 def _utc_timestamp(raw: Any, field: str) -> datetime:
-    if not isinstance(raw, str) or not raw.endswith("Z"):
+    if not isinstance(raw, str) or _UTC_TIMESTAMP.fullmatch(raw) is None:
         raise ManifestError(f"{field} must be an ISO-8601 UTC timestamp")
     try:
         parsed = datetime.fromisoformat(raw[:-1] + "+00:00")

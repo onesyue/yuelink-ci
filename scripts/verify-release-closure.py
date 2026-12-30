@@ -32,6 +32,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from http.client import HTTPException
@@ -41,6 +42,7 @@ _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py"))
 
 CHUNK = 1 << 20
 MAX_SUMS_BYTES = _LIMITS["MAX_SUMS_BYTES"]
+MAX_PAYLOAD_BYTES = _LIMITS["DESKTOP_PACKAGE_MAX_BYTES"]
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 BUILDER_REPOSITORY = "onesyue/yuelink-ci"
 BUILD_MATRIX_SIGNER_WORKFLOW = f"{BUILDER_REPOSITORY}/.github/workflows/build-matrix.yml"
@@ -59,6 +61,23 @@ _spec.loader.exec_module(manifest_verifier)
 _UA = "yuelink-ci-release-closure-verifier/1"
 
 
+def _require_same_asset_origin(request_url: str, final_url: str) -> None:
+    requested = urllib.parse.urlsplit(request_url)
+    if requested.hostname != manifest_verifier.ASSET_HOST:
+        return
+    final = urllib.parse.urlsplit(final_url)
+    if (
+        final.scheme != "https"
+        or final.hostname != manifest_verifier.ASSET_HOST
+        or final.username
+        or final.password
+        or final.port is not None
+        or final.query
+        or final.fragment
+    ):
+        raise ValueError("unexpected redirect target outside reviewed asset host")
+
+
 def _open(url: str, *, timeout: float | None = None):
     req = urllib.request.Request(url, headers={"User-Agent": _UA})
     effective_timeout = (
@@ -66,7 +85,17 @@ def _open(url: str, *, timeout: float | None = None):
         if timeout is None
         else timeout
     )
-    return urllib.request.urlopen(req, timeout=effective_timeout)
+    resp = urllib.request.urlopen(req, timeout=effective_timeout)
+    geturl = getattr(resp, "geturl", None)
+    if callable(geturl):
+        final_url = geturl()
+        if isinstance(final_url, str):
+            try:
+                _require_same_asset_origin(url, final_url)
+            except ValueError:
+                resp.close()
+                raise
+    return resp
 
 
 def _read_url(url: str) -> bytes:
@@ -77,12 +106,14 @@ def _read_url(url: str) -> bytes:
         return body
 
 
-def _sha256_of_stream(stream) -> tuple[str, int]:
+def _sha256_of_stream(stream, *, max_bytes: int = MAX_PAYLOAD_BYTES) -> tuple[str, int]:
     digest = hashlib.sha256()
     total = 0
     while block := stream.read(CHUNK):
-        digest.update(block)
         total += len(block)
+        if total > max_bytes:
+            raise ValueError("release payload exceeds size limit")
+        digest.update(block)
     return digest.hexdigest(), total
 
 
@@ -171,9 +202,11 @@ def _stream_url_to_path(url: str, destination: Path) -> tuple[str, int]:
     total = 0
     with _open(url) as resp, destination.open("wb") as out:
         while block := resp.read(CHUNK):
+            total += len(block)
+            if total > MAX_PAYLOAD_BYTES:
+                raise ValueError("release payload exceeds size limit")
             out.write(block)
             digest.update(block)
-            total += len(block)
     return digest.hexdigest(), total
 
 

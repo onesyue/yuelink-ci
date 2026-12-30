@@ -11,6 +11,7 @@ from constants import (
     CHANNEL_FETCH_TIMEOUT_SECONDS,
     CURL_CONNECT_TIMEOUT_SECONDS,
     MAX_UPDATE_MANIFEST_BYTES,
+    PAGE_LIMIT,
 )
 from release_drift import STABLE_TAG as TAG_PATTERN
 from release_drift import STABLE_VERSION, ReleaseParser, diagnostic, parse_object
@@ -89,15 +90,14 @@ def github(endpoint: str) -> dict:
 
 def pages(endpoint: str, field: str):
     separator = "&" if "?" in endpoint else "?"
-    page = 1
-    while True:
+    for page in range(1, PAGE_LIMIT + 1):
         rows = github(f"{endpoint}{separator}per_page={PAGE_SIZE}&page={page}")[field]
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("invalid Actions receipt page")
         yield from rows
         if len(rows) < PAGE_SIZE:
             return
-        page += 1
+    raise ReceiptError("Actions receipt pagination exceeded limit", "pagination_exceeded")
 
 
 class ReceiptError(ValueError):

@@ -84,16 +84,18 @@ PY
 
 # local_ledger : signed YueLink ledger version of the YUETO_ROOT working tree.
 local_ledger() {
-  local paths=(release.yaml release.yaml.asc)
-  [ -f "$YUETO_ROOT/release/yuelink.yaml" ] && paths+=(release/yuelink.yaml release/yuelink.yaml.asc)
+  local paths=(release.yaml release.yaml.asc release/yuelink.yaml release/yuelink.yaml.asc)
   [ -z "$(git -C "$YUETO_ROOT" status --porcelain --untracked-files=all -- "${paths[@]}")" ] ||
     fail "signed ledger files in $YUETO_ROOT have uncommitted changes"
-  local ledger_commit
-  ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- release/yuelink.yaml 2>/dev/null || true)"
-  [ -n "$ledger_commit" ] || ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- release.yaml)"
-  [ -n "$ledger_commit" ] || fail "no committed ledger in $YUETO_ROOT"
-  git -C "$YUETO_ROOT" verify-commit "$ledger_commit" >/dev/null 2>&1 ||
-    fail "ledger commit ${ledger_commit:0:12} in $YUETO_ROOT has no good signature"
+  local path ledger_commit checked=0
+  for path in "${paths[@]}"; do
+    ledger_commit="$(git -C "$YUETO_ROOT" log -1 --format=%H -- "$path" 2>/dev/null || true)"
+    [ -n "$ledger_commit" ] || continue
+    checked=1
+    git -C "$YUETO_ROOT" verify-commit "$ledger_commit" >/dev/null 2>&1 ||
+      fail "ledger commit ${ledger_commit:0:12} in $YUETO_ROOT has no good signature"
+  done
+  [ "$checked" -eq 1 ] || fail "no committed ledger in $YUETO_ROOT"
   ledger_version_from_files "$YUETO_ROOT"
 }
 
@@ -122,16 +124,25 @@ fetch_master() { # fetch_master REPO
 # origin_ledger : yueto origin/master ledger version; its recording commit must be signed.
 origin_ledger() {
   fetch_master "$YUETO_ROOT"
-  local tmp commit v
+  local tmp commit v path checked=0
+  local paths=(release.yaml release.yaml.asc release/yuelink.yaml release/yuelink.yaml.asc)
   tmp="$(mktemp -d)"
   mkdir -p "$tmp/release"
   git -C "$YUETO_ROOT" show origin/master:release.yaml > "$tmp/release.yaml" 2>/dev/null ||
     { rm -rf "$tmp"; fail "yueto origin/master has no release.yaml"; }
   git -C "$YUETO_ROOT" show origin/master:release/yuelink.yaml > "$tmp/release/yuelink.yaml" 2>/dev/null || true
-  commit="$(git -C "$YUETO_ROOT" log -1 --format=%H origin/master -- release/yuelink.yaml)"
-  [ -n "$commit" ] || commit="$(git -C "$YUETO_ROOT" rev-parse origin/master)"
-  git -C "$YUETO_ROOT" verify-commit "$commit" >/dev/null 2>&1 ||
-    { rm -rf "$tmp"; fail "yueto origin/master ledger commit ${commit:0:12} has no good signature"; }
+  for path in "${paths[@]}"; do
+    commit="$(git -C "$YUETO_ROOT" log -1 --format=%H origin/master -- "$path" 2>/dev/null || true)"
+    [ -n "$commit" ] || continue
+    checked=1
+    git -C "$YUETO_ROOT" verify-commit "$commit" >/dev/null 2>&1 ||
+      { rm -rf "$tmp"; fail "yueto origin/master ledger commit ${commit:0:12} has no good signature"; }
+  done
+  if [ "$checked" -eq 0 ]; then
+    commit="$(git -C "$YUETO_ROOT" rev-parse origin/master)"
+    git -C "$YUETO_ROOT" verify-commit "$commit" >/dev/null 2>&1 ||
+      { rm -rf "$tmp"; fail "yueto origin/master ledger commit ${commit:0:12} has no good signature"; }
+  fi
   v="$(ledger_version_from_files "$tmp")" || { rm -rf "$tmp"; fail "cannot parse yueto origin/master ledger"; }
   rm -rf "$tmp"
   printf '%s\n' "$v"
@@ -214,6 +225,7 @@ land() {
       }
     done
     head="$(git -C "$repo" rev-parse HEAD)"
+    [ "$head" = "$origin_head" ] && return 0
   fi
   stray="$(only_paths_changed "$repo" "$origin_head..$head" "$kind")" ||
     fail "$label: $repo has unlanded changes outside the $label paths ($stray); refusing to land them from a release"
@@ -224,18 +236,29 @@ land() {
     origin_url="$(git -C "$repo" remote get-url origin)"
   fi
   if [ -n "$lane" ] && grep -qiE '(github\.com[:/])' <<<"$origin_url"; then
-    local remote_lane
-    remote_lane="$(git -C "$repo" \
-      -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS" \
-      -c "http.lowSpeedLimit=$GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND" \
-      -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME_SECONDS" \
-      ls-remote origin "refs/heads/$lane" | awk '{print $1}')"
+    local remote_lane push_lane="$lane"
+    local -a git_http_args=(
+      -c http.version=HTTP/1.1
+      -c "http.connectTimeout=$GIT_HTTP_CONNECT_TIMEOUT_SECONDS"
+      -c "http.lowSpeedLimit=$GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND"
+      -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME_SECONDS"
+    )
+    remote_lane="$(git -C "$repo" "${git_http_args[@]}" ls-remote origin "refs/heads/$push_lane" | awk '{print $1}')"
     if [ "$remote_lane" != "$head" ]; then
-      [ -z "$remote_lane" ] || git -C "$repo" merge-base --is-ancestor "$remote_lane" "$head" ||
-        fail "$label: remote $lane points at ${remote_lane:0:12}, not an ancestor of ${head:0:12}; refusing"
-      git -C "$repo" push -q origin "$head:refs/heads/$lane" || fail "$label: cannot push $lane"
+      if [ -n "$remote_lane" ] && ! git -C "$repo" merge-base --is-ancestor "$remote_lane" "$head" 2>/dev/null; then
+        # origin/master moved after a prior lane push and replayed a new signed
+        # SHA; use a SHA-scoped lane ref instead of deadlocking or force-pushing.
+        push_lane="${lane}-${head:0:12}"
+        remote_lane="$(git -C "$repo" "${git_http_args[@]}" ls-remote origin "refs/heads/$push_lane" | awk '{print $1}')"
+        if [ -n "$remote_lane" ] && [ "$remote_lane" != "$head" ]; then
+          fail "$label: remote $push_lane points at ${remote_lane:0:12}, not ${head:0:12}; refusing"
+        fi
+      fi
+      if [ "$remote_lane" != "$head" ]; then
+        git -C "$repo" "${git_http_args[@]}" push -q origin "$head:refs/heads/$push_lane" || fail "$label: cannot push $push_lane"
+      fi
     fi
-    wait_lane_checks "$repo" "$lane" "$head" || fail "$label: lane checks on ${head:0:12} did not pass"
+    wait_lane_checks "$repo" "$push_lane" "$head" || fail "$label: lane checks on ${head:0:12} did not pass"
   fi
   "$yt_push" --worktree "$repo" || fail "$label: signed yt-push of $repo refused"
   fetch_master "$repo"
@@ -248,8 +271,8 @@ wait_lane_checks() { # wait_lane_checks REPO LANE SHA
   repo_name="$(git -C "$1" remote get-url origin | sed -E 's#\.git$##; s#.*[/:]([^/]+/[^/]+)$#\1#')"
   deadline=$((SECONDS + ${LANE_CHECK_WAIT_SECONDS:-2700}))
   while :; do
-    concl="$(gh run list -R "$repo_name" --branch "$2" --commit "$3" --json status,conclusion \
-      --jq '[.[] | select(.status=="completed")] | if length==0 then "pending" elif all(.[]; .conclusion=="success") then "success" else "failure" end' 2>/dev/null || echo pending)"
+    concl="$(GH_PROMPT_DISABLED=1 gh run list -R "$repo_name" --branch "$2" --commit "$3" --json status,conclusion \
+      --jq 'if type != "array" or length == 0 then "pending" elif any(.[]; .status == "completed" and .conclusion != "success") then "failure" elif all(.[]; .status == "completed" and .conclusion == "success") then "success" else "pending" end' 2>/dev/null || echo pending)"
     case "$concl" in
       success) return 0 ;;
       failure) return 1 ;;

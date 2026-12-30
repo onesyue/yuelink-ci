@@ -50,6 +50,14 @@ def validate(argv: list[str]) -> Path | None:
                 r"repos/onesyue/(?:yuelink|yuelink-ci)/[A-Za-z0-9._/?&=%:-]+", argv[2])
                 or len(argv) == 5 and argv[3] != "--jq"):
             raise ValueError("only a GET endpoint and optional --jq are allowed")
+        endpoint_path = argv[2].split("?", 1)[0]
+        segments = endpoint_path.split("/")
+        if (
+            len(segments) < 4
+            or any(seg in ("", ".", "..") for seg in segments)
+            or re.search(r"%(?:2e|2f)", endpoint_path, re.IGNORECASE)
+        ):
+            raise ValueError("API endpoint path traversal is forbidden")
         return None
     if argv == ["gh", "secret", "list", "-R", REPOSITORY,
                 "--json", "name", "--jq", ".[].name"]:
