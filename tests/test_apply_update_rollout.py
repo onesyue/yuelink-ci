@@ -57,7 +57,15 @@ class ApplyUpdateRolloutTest(unittest.TestCase):
         for bad_gen in (0, -1, True, "1", None):
             with self.subTest(bad_gen=bad_gen), self.assertRaisesRegex(ValueError, "generation"):
                 APPLY.validate_candidate({**valid, "generation": bad_gen})
-        for bad_exp in (valid["publishedAt"], "2026-01-01T00:00:00Z", "2027-01-01", 123):
+        for bad_exp in (
+            valid["publishedAt"],
+            "2026-01-01T00:00:00Z",
+            "2027-01-01",
+            "2027-W02-3T00:00:00Z",
+            "2027-01-15 00:00:00Z",
+            "2027-06-01T00:00:00Z",
+            123,
+        ):
             with self.subTest(bad_exp=bad_exp), self.assertRaisesRegex(ValueError, "expires_at"):
                 APPLY.validate_candidate({**valid, "expires_at": bad_exp})
 

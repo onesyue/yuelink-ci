@@ -151,17 +151,21 @@ def plan(
 ) -> dict:
     if len(raw) > MAX_BYTES:
         raise ValueError("manifest exceeds 1 MiB")
-    manifest = verifier.verify(raw)
+    now = datetime.now(timezone.utc)
+    manifest = verifier.verify(raw, valid_at=now)
     if not isinstance(manifest, dict) or not all(
         isinstance(manifest.get(key), str)
         for key in ("version", "expiresAt", "publishedAt")
     ):
         raise ValueError("missing or invalid manifest fields")
-    now = datetime.now(timezone.utc)
-    expires = datetime.fromisoformat(manifest["expiresAt"].replace("Z", "+00:00"))
-    published = datetime.fromisoformat(manifest["publishedAt"].replace("Z", "+00:00"))
+    expires = verifier._utc_timestamp(manifest["expiresAt"], "expiresAt")
+    published = verifier._utc_timestamp(manifest["publishedAt"], "publishedAt")
     if expires <= now or published > now + _PUBLISH_CLOCK_SKEW:
         raise ValueError("manifest expired or published in the future")
+    if "expires_at" in manifest:
+        tuf_expires = verifier._utc_timestamp(manifest["expires_at"], "expires_at")
+        if tuf_expires <= now:
+            raise ValueError("manifest expires_at has expired")
     derived_version, derived_source = derive_release_facts(checkout)
     if manifest["version"] != derived_version:
         raise ValueError("manifest differs from expected release version")
@@ -243,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     stage = "read"
     try:
+        if args.manifest.is_symlink() or not args.manifest.is_file():
+            raise ValueError("manifest must be a regular file")
         with args.manifest.open("rb") as stream:
             raw = stream.read(MAX_BYTES + 1)
         stage = "plan"

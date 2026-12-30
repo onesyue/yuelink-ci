@@ -276,8 +276,13 @@ def _stable_version(raw: Any) -> tuple[int, int, int]:
     return tuple(int(part) for part in parts)  # type: ignore[return-value]
 
 
+_UTC_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z"
+)
+
+
 def _utc_timestamp(raw: Any, field: str) -> datetime:
-    if not isinstance(raw, str) or not raw.endswith("Z"):
+    if not isinstance(raw, str) or _UTC_TIMESTAMP.fullmatch(raw) is None:
         raise ManifestError(f"{field} must be an ISO-8601 UTC timestamp")
     try:
         parsed = datetime.fromisoformat(raw[:-1] + "+00:00")
@@ -298,7 +303,8 @@ def _generation(raw: Any, field: str = "generation") -> int:
     return raw
 
 _ROLLOUT_SALT = re.compile(r"[A-Za-z0-9_-]{1,64}")
-_FORCE_DEADLINE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_FORCE_DEADLINE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_EVIDENCE_KEYS = frozenset({"sourceCommit", "sha256SumsSha256", "promotionEvidence"})
 
 
 def _validate_ios_store_url(raw: Any) -> None:
@@ -552,6 +558,26 @@ def _enforce_minimum(
         raise ManifestError("manifest version is below the reviewed minimum")
     if candidate_published < floor_published:
         raise ManifestError("manifest publishedAt is below the reviewed minimum")
+    floor_has_evidence = _EVIDENCE_KEYS <= set(floor)
+    candidate_has_evidence = _EVIDENCE_KEYS <= set(manifest)
+    if floor_has_evidence and not candidate_has_evidence:
+        raise ManifestError(
+            "manifest cannot omit release evidence once established by the reviewed floor"
+        )
+    if candidate_version == floor_version:
+        if _canonical_json(manifest.get("platforms")) != _canonical_json(
+            floor.get("platforms")
+        ):
+            raise ManifestError(
+                "same-version manifest cannot alter reviewed platform artifacts"
+            )
+        if floor_has_evidence and any(
+            _canonical_json(manifest.get(field)) != _canonical_json(floor.get(field))
+            for field in _EVIDENCE_KEYS
+        ):
+            raise ManifestError(
+                "same-version manifest cannot alter reviewed release evidence"
+            )
     candidate_gen = (
         _generation(manifest["generation"], "generation")
         if "generation" in manifest

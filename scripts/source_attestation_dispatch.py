@@ -46,6 +46,16 @@ MAX_PAGES = _LIMITS["SOURCE_ATTESTATION_MAX_PAGES"]
 PAGE_SIZE = _LIMITS["SOURCE_ATTESTATION_PAGE_SIZE"]
 COMMAND_TIMEOUT = _LIMITS["GH_COMMAND_TIMEOUT_SECONDS"]
 DOWNLOAD_TIMEOUT = _LIMITS["ATTESTATION_DOWNLOAD_TIMEOUT_SECONDS"]
+MAX_PROOF_BYTES = _LIMITS["MAX_UPDATE_MANIFEST_BYTES"]
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
 
 
 class AttestationDispatchError(RuntimeError):
@@ -172,11 +182,21 @@ def verify_candidate_green_run(
         except AttestationDispatchError:
             return False
         proof_file = proof_dir / "source-attestation.json"
-        if not proof_file.is_file() or proof_file.is_symlink():
+        try:
+            entries = list(proof_dir.iterdir())
+        except OSError:
+            return False
+        if entries != [proof_file] or not proof_file.is_file() or proof_file.is_symlink():
             return False
         try:
-            proof_data = json.loads(proof_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            with proof_file.open("rb") as stream:
+                raw_proof = stream.read(MAX_PROOF_BYTES + 1)
+            if len(raw_proof) > MAX_PROOF_BYTES:
+                return False
+            proof_data = json.loads(
+                raw_proof.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys
+            )
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
             return False
         if not isinstance(proof_data, dict) or proof_data.get("sourceSha") != source_sha:
             return False
@@ -187,6 +207,7 @@ def verify_candidate_green_run(
             [
                 "bash",
                 str(SCRIPT_DIR / "verify-source-attestation.sh"),
+                "proof",
                 release_tag,
                 source_sha,
                 builder_sha,

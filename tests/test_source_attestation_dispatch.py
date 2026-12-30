@@ -379,6 +379,35 @@ class SourceAttestationDispatchTests(unittest.TestCase):
         self.assertIn("if: steps.check.outputs.reusable_run_id != ''", block)
         self.assertIn('gh run cancel "$RUN_ID"', block)
 
+    def test_ensure_rejects_extra_artifact_file_and_corrupt_utf8_proof(self) -> None:
+        # Inject an extra file alongside source-attestation.json in the downloaded artifact.
+        gh = self.bin / "gh"
+        original_gh = gh.read_text(encoding="utf-8")
+        try:
+            extra_gh = original_gh.replace(
+                '(dest / "source-attestation.json").write_text(json.dumps(proofs[run_id]))',
+                '(dest / "source-attestation.json").write_text(json.dumps(proofs[run_id]))\n'
+                '    (dest / "extra.txt").write_text("stray")',
+            )
+            gh.write_text(extra_gh, encoding="utf-8")
+            result = self.invoke("ensure", "--source-sha", SOURCE, "--builder-sha", BUILDER)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"DISPATCHED_SOURCE_ATTESTATION={SOURCE}", result.stdout)
+            self.assertNotIn("REUSED_GREEN_RUN_ID=", result.stdout)
+
+            # Corrupt non-UTF-8 proof must not crash dispatch with UnicodeDecodeError.
+            corrupt_gh = original_gh.replace(
+                '(dest / "source-attestation.json").write_text(json.dumps(proofs[run_id]))',
+                '(dest / "source-attestation.json").write_bytes(b"\\xff\\xfe")',
+            )
+            gh.write_text(corrupt_gh, encoding="utf-8")
+            result = self.invoke("ensure", "--source-sha", SOURCE, "--builder-sha", BUILDER)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"DISPATCHED_SOURCE_ATTESTATION={SOURCE}", result.stdout)
+            self.assertNotIn("Traceback", result.stderr)
+        finally:
+            gh.write_text(original_gh, encoding="utf-8")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -337,6 +337,42 @@ sys.exit(9)
         self.assertIn('proof is not the exact source/tag/builder/run/gate closure', result.stderr)
         self.assertFalse((self.root / 'export.json').exists())
 
+    def test_multi_document_proof_stream_is_rejected(self):
+        valid_bytes = (self.root / 'proof.json').read_bytes()
+        multi = b'{"rogue":true}\n' + valid_bytes
+        (self.root / 'proof.json').write_bytes(multi)
+        self.env['SIGNED_DIGEST'] = hashlib.sha256(multi).hexdigest()
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('single JSON document', result.stderr)
+        self.assertFalse((self.root / 'export.json').exists())
+
+    def test_same_source_rejects_symlinked_or_extra_proof_files(self):
+        gh = self.bin / 'gh'
+        original = gh.read_text(encoding='utf-8')
+        try:
+            extra = original.replace(
+                "shutil.copyfile(p/'proof.json', pathlib.Path(a[a.index('--dir')+1])/'source-attestation.json')",
+                "d=pathlib.Path(a[a.index('--dir')+1]); shutil.copyfile(p/'proof.json', d/'source-attestation.json'); (d/'extra.json').write_text('{}')",
+            )
+            gh.write_text(extra, encoding='utf-8')
+            result = self.same_source()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('same-source attestation proof directory is invalid', result.stderr)
+            self.assertFalse((self.root / 'export.json').exists())
+
+            symlinked = original.replace(
+                "shutil.copyfile(p/'proof.json', pathlib.Path(a[a.index('--dir')+1])/'source-attestation.json')",
+                "(pathlib.Path(a[a.index('--dir')+1])/'source-attestation.json').symlink_to(p/'proof.json')",
+            )
+            gh.write_text(symlinked, encoding='utf-8')
+            result = self.same_source()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('same-source attestation proof directory is invalid', result.stderr)
+            self.assertFalse((self.root / 'export.json').exists())
+        finally:
+            gh.write_text(original, encoding='utf-8')
+
 
 class ReuseWorkflowTests(unittest.TestCase):
     def test_receipts_follow_real_gates_and_are_required_before_signing(self):

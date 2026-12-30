@@ -128,3 +128,16 @@ class AttachClientSupportPolicyTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("FileExistsError", completed.stderr)
         self.assertEqual(self.output.read_bytes(), existing)
+
+    def test_rejects_candidate_version_or_published_at_below_previous(self) -> None:
+        self.candidate.write_text(
+            json.dumps({"version": "1.0.0", "publishedAt": "2099-01-01T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        self.assert_rejected("below previous manifest version")
+
+        self.candidate.write_text(
+            json.dumps({"version": "99.0.0", "publishedAt": "2026-10-15T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        self.assert_rejected("below previous manifest publishedAt")

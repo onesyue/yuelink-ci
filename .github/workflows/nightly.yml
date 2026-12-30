@@ -178,6 +178,16 @@ jobs:
             echo "detail=update.json v$version expires in ${days_left}d ($expires) — publish a release or re-stamp the manifest before clients reject it" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+          tuf_expires="$(jq -r '.expires_at // empty' "$tmp")"
+          if [ -n "$tuf_expires" ]; then
+            tuf_expires_epoch="$(date -u -d "$tuf_expires" +%s)"
+            tuf_days_left=$(( (tuf_expires_epoch - now_epoch) / 86400 ))
+            echo "live manifest: version=$version expires_at=$tuf_expires (${tuf_days_left}d left)"
+            if [ "$tuf_days_left" -lt 7 ]; then
+              echo "detail=update.json v$version expires_at in ${tuf_days_left}d ($tuf_expires) — publish a release or re-stamp the manifest before clients reject it" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+          fi
           # Cloudflare Bot Fight Mode challenges GitHub's ASN and cannot be
           # skipped by path. A fixed-purpose external probe checks the exact
           # release page and publishes only a signed, short-lived result. This

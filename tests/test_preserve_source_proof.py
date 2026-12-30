@@ -99,6 +99,21 @@ class DurableProofTests(unittest.TestCase):
         ):
             mod.acquire(BINDING, 9, self.directory)
 
+    def test_symlinked_archive_directory_fails_closed(self):
+        archive = self.directory / "archive"
+        real_dir = self.directory / "real-archive"
+        real_dir.mkdir(parents=True)
+        archive.mkdir(parents=True)
+        for name in (mod.PROOF, mod.BUNDLE):
+            (real_dir / name).write_bytes(b"original signed bytes")
+        (archive / BINDING["tag"]).symlink_to(real_dir)
+        with (
+            patch.object(mod, "ARCHIVE", archive),
+            patch.object(mod, "assets", return_value={}),
+            self.assertRaisesRegex(ValueError, "incomplete migration"),
+        ):
+            mod.acquire(BINDING, 9, self.directory)
+
     def test_bundle_download_timeout_is_bounded_and_propagates(self):
         with (
             patch.object(mod, "ARCHIVE", self.directory / "absent"),
