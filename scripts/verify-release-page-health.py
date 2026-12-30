@@ -262,12 +262,18 @@ def _validate_policy(payload: dict[str, Any], *, now_unix: int) -> None:
         raise ReleaseHealthError("every reviewed release-page identity check must pass")
 
 
+def _reject_constant(_value: str) -> Any:
+    raise ReleaseHealthError("health envelope contains non-standard JSON number")
+
+
 def verify(
     envelope_path: Path,
     *,
     public_key: Path = DEFAULT_PUBLIC_KEY,
     now_unix: int | None = None,
 ) -> dict[str, Any]:
+    if envelope_path.is_symlink():
+        raise ReleaseHealthError("health envelope must be a regular file")
     try:
         with envelope_path.open("rb") as stream:
             raw = stream.read(MAX_ENVELOPE_BYTES + 1)
@@ -277,11 +283,13 @@ def verify(
         raise ReleaseHealthError("health envelope size is outside reviewed bounds")
     try:
         envelope = json.loads(
-            raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys
+            raw.decode("utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+            parse_constant=_reject_constant,
         )
     except UnicodeDecodeError as exc:
         raise ReleaseHealthError("health envelope is not UTF-8") from exc
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ReleaseHealthError("health envelope is not valid JSON") from exc
     envelope = _exact_keys(envelope, TOP_LEVEL_KEYS, "envelope")
     payload = _exact_keys(envelope["payload"], PAYLOAD_KEYS, "payload")

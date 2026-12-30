@@ -32,6 +32,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from http.client import HTTPException
@@ -41,6 +42,7 @@ _LIMITS = runpy.run_path(str(Path(__file__).resolve().with_name("constants.py"))
 
 CHUNK = 1 << 20
 MAX_SUMS_BYTES = _LIMITS["MAX_SUMS_BYTES"]
+MAX_ARTIFACT_BYTES = _LIMITS["DESKTOP_PACKAGE_MAX_BYTES"]
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 BUILDER_REPOSITORY = "onesyue/yuelink-ci"
 BUILD_MATRIX_SIGNER_WORKFLOW = f"{BUILDER_REPOSITORY}/.github/workflows/build-matrix.yml"
@@ -69,25 +71,49 @@ def _open(url: str, *, timeout: float | None = None):
     return urllib.request.urlopen(req, timeout=effective_timeout)
 
 
+def _require_asset_response(resp) -> None:
+    geturl = getattr(resp, "geturl", None)
+    if not callable(geturl):
+        return
+    final_url = geturl()
+    if not isinstance(final_url, str):
+        raise ValueError("untrusted redirect target")
+    parsed = urllib.parse.urlsplit(final_url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != manifest_verifier.ASSET_HOST
+        or parsed.username
+        or parsed.password
+        or parsed.port is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("response redirected outside the reviewed CDN origin")
+
+
 def _read_url(url: str) -> bytes:
     with _open(url) as resp:
+        _require_asset_response(resp)
         body = resp.read(MAX_SUMS_BYTES + 1)
         if len(body) > MAX_SUMS_BYTES:
             raise ValueError("SHA256SUMS exceeds 64 KiB")
         return body
 
 
-def _sha256_of_stream(stream) -> tuple[str, int]:
+def _sha256_of_stream(stream, *, byte_cap: int = MAX_ARTIFACT_BYTES) -> tuple[str, int]:
     digest = hashlib.sha256()
     total = 0
     while block := stream.read(CHUNK):
-        digest.update(block)
         total += len(block)
+        if total > byte_cap:
+            raise ValueError("artifact exceeds size limit")
+        digest.update(block)
     return digest.hexdigest(), total
 
 
 def _sha256_of_url(url: str) -> tuple[str, int]:
     with _open(url) as resp:
+        _require_asset_response(resp)
         return _sha256_of_stream(resp)
 
 
@@ -170,10 +196,13 @@ def _stream_url_to_path(url: str, destination: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
     total = 0
     with _open(url) as resp, destination.open("wb") as out:
+        _require_asset_response(resp)
         while block := resp.read(CHUNK):
+            total += len(block)
+            if total > MAX_ARTIFACT_BYTES:
+                raise ValueError("artifact exceeds size limit")
             out.write(block)
             digest.update(block)
-            total += len(block)
     return digest.hexdigest(), total
 
 

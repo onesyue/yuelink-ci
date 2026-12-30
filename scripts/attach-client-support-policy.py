@@ -77,9 +77,14 @@ def attach(candidate, source, previous, verifier):
     if candidate.get('channel', 'stable') != 'stable':
         raise ValueError('candidate channel must be stable')
     # Authenticity comes from the existing updater trust root, never an input key.
-    old = verifier._verify_signed_manifest(previous)
-    floor = verifier._verify_signed_manifest(verifier.MINIMUM_MANIFEST.read_bytes())
+    old = verifier.verify_historical_archive(previous)
+    floor = verifier._verify_signed_manifest(read_input(verifier.MINIMUM_MANIFEST))
     verifier._enforce_minimum(old, floor)
+    if verifier._stable_version(candidate.get('version')) < verifier._stable_version(old.get('version')):
+        raise ValueError('candidate version is below previous manifest version')
+    candidate_published = policy.timestamp(candidate.get('publishedAt'))
+    if candidate_published < verifier._published_at(old.get('publishedAt')):
+        raise ValueError('candidate publishedAt is below previous manifest publishedAt')
     if 'generation' in candidate:
         verifier._generation(candidate['generation'], 'generation')
     if 'generation' in old:

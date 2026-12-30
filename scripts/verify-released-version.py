@@ -573,14 +573,10 @@ def _version_text(manifest: dict[str, Any]) -> str:
 def floor_did_not_regress(floor: dict[str, Any], previous: dict[str, Any]) -> None:
     """The reviewed floor may stay or move forward. It may not move backward."""
 
-    if manifest_verifier._stable_version(floor.get("version")) < manifest_verifier._stable_version(
-        previous.get("version")
-    ):
-        raise ReleaseVerificationError("floor_regressed")
-    if manifest_verifier._published_at(floor.get("publishedAt")) < manifest_verifier._published_at(
-        previous.get("publishedAt")
-    ):
-        raise ReleaseVerificationError("floor_regressed")
+    try:
+        manifest_verifier._enforce_minimum(floor, previous)
+    except manifest_verifier.ManifestError as exc:
+        raise ReleaseVerificationError("floor_regressed") from exc
 
 
 def floor_ahead_of_archives(floor: dict[str, Any], fixtures: Path) -> dict[str, Any]:
@@ -590,17 +586,19 @@ def floor_ahead_of_archives(floor: dict[str, Any], fixtures: Path) -> dict[str, 
         archive_path = floor_tool.newest_archive(fixtures)
     except SystemExit as exc:
         raise ReleaseVerificationError("missing_input") from exc
-    if archive_path.is_symlink() or not archive_path.is_file():
-        raise ReleaseVerificationError("missing_input")
-    archive = manifest_verifier.verify_historical_archive(archive_path.read_bytes())
+    archive_raw = read_manifest_file(archive_path)
+    archive = manifest_verifier.verify_historical_archive(archive_raw)
+    match = floor_tool.ARCHIVE_RE.fullmatch(archive_path.name)
+    if match is None or archive.get("version") != ".".join(match.groups()):
+        raise ReleaseVerificationError("floor_regressed")
     if manifest_verifier._stable_version(floor.get("version")) <= manifest_verifier._stable_version(
         archive.get("version")
     ):
         raise ReleaseVerificationError("floor_regressed")
-    if manifest_verifier._published_at(floor.get("publishedAt")) < manifest_verifier._published_at(
-        archive.get("publishedAt")
-    ):
-        raise ReleaseVerificationError("floor_regressed")
+    try:
+        manifest_verifier._enforce_minimum(floor, archive)
+    except manifest_verifier.ManifestError as exc:
+        raise ReleaseVerificationError("floor_regressed") from exc
     return archive
 
 
@@ -618,7 +616,7 @@ def verify_signatures(
     manifest = manifest_verifier.verify(manifest_raw, minimum_raw=floor_raw, valid_at=valid_at)
     if manifest.get("version") != requested:
         raise ReleaseVerificationError("version_mismatch")
-    floor = manifest_verifier._verify_signed_manifest(floor_raw)
+    floor = manifest_verifier.verify_historical_archive(floor_raw)
     previous = manifest_verifier.verify_historical_archive(previous_raw)
     floor_did_not_regress(floor, previous)
     archive = floor_ahead_of_archives(floor, archive_fixtures)

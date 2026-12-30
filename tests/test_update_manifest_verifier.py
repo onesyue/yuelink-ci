@@ -903,6 +903,69 @@ class UpdateManifestVerifierTests(unittest.TestCase):
                         ):
                             self.assertEqual(verifier.main(), expected_rc)
 
+    def test_utc_timestamp_rejects_noncanonical_iso8601_variants(self) -> None:
+        published = self.manifest["publishedAt"]
+        expires = self.manifest["expiresAt"]
+        for bad in (
+            "2026-W52-3T00:00:00Z",
+            "20261230T182527Z",
+            "2026-12-30 18:25:27Z",
+            "2026-12-30t18:25:27Z",
+            "2026-12-30T18:25Z",
+            "２０２６-12-30T18:25:27Z",
+            "2026-12-30T18:25:27.1234567Z",
+        ):
+            for field in ("publishedAt", "expiresAt", "expires_at"):
+                with self.subTest(field=field, bad=bad):
+                    candidate = json.loads(self.raw)
+                    candidate.pop("compatibility", None)
+                    candidate[field] = bad
+                    with self.assertRaisesRegex(
+                        verifier.ManifestError,
+                        f"{field} must be an ISO-8601 UTC timestamp",
+                    ):
+                        verifier._validate_manifest_policy(candidate)
+        # Canonical fractional UTC seconds up to microseconds remain valid.
+        candidate = json.loads(self.raw)
+        candidate["expires_at"] = expires[:-1] + ".123456Z"
+        verifier._validate_manifest_policy(
+            candidate,
+            now=datetime.fromisoformat(published.replace("Z", "+00:00")),
+        )
+
+    def test_enforce_minimum_prevents_evidence_stripping_and_same_version_substitution(self) -> None:
+        floor = json.loads(self.raw)
+        # Removing the release-evidence bundle on a newer version fails once established by the floor.
+        stripped = json.loads(self.raw)
+        stripped["version"] = "9.9.9"
+        for key in ("sourceCommit", "sha256SumsSha256", "promotionEvidence"):
+            stripped.pop(key, None)
+        with self.assertRaisesRegex(verifier.ManifestError, "cannot omit release evidence"):
+            verifier._enforce_minimum(stripped, floor)
+
+        # Same-version manifest cannot substitute platform digests or release evidence.
+        swapped_asset = json.loads(self.raw)
+        swapped_asset["platforms"]["ios"]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(verifier.ManifestError, "same-version manifest cannot alter reviewed platform"):
+            verifier._enforce_minimum(swapped_asset, floor)
+
+        swapped_source = json.loads(self.raw)
+        swapped_source["sourceCommit"] = "0" * 40
+        with self.assertRaisesRegex(verifier.ManifestError, "same-version manifest cannot alter reviewed release evidence"):
+            verifier._enforce_minimum(swapped_source, floor)
+
+        # Same-version rollout or expiry re-stamp with unchanged artifacts/evidence remains valid.
+        restamped = json.loads(self.raw)
+        restamped["rollout"] = {"salt": "cohort-1", "percent": 25}
+        restamped["generation"] = 2
+        restamped["expiresAt"] = _days_after(restamped["publishedAt"], 35)
+        verifier._enforce_minimum(restamped, floor)
+
+    def test_manifest_health_checks_tuf_lite_expires_at_freshness_window(self) -> None:
+        workflow = MANIFEST_HEALTH.read_text(encoding="utf-8")
+        self.assertIn('tuf_expires="$(jq -r \'.expires_at // empty\' "$tmp")"', workflow)
+        self.assertIn('if [ "$tuf_days_left" -lt 7 ]; then', workflow)
+
 
 if __name__ == "__main__":
     unittest.main()

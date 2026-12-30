@@ -899,6 +899,40 @@ class ReleasedVersionTests(unittest.TestCase):
                 code = 1
         return code, errors.getvalue().strip()
 
+    def test_floor_checks_reject_generation_compatibility_and_misnamed_archive_regressions(
+        self,
+    ) -> None:
+        base = json.loads(self.raw)
+        # floor_did_not_regress must reject generation rollback/omission and compatibility removal.
+        prev_gen = {**copy.deepcopy(base), "generation": 5}
+        for bad_floor in (
+            {**copy.deepcopy(base), "generation": 4},
+            copy.deepcopy(base),
+        ):
+            with self.subTest(floor_gen=bad_floor.get("generation")):
+                with self.assertRaises(released.ReleaseVerificationError) as caught:
+                    released.floor_did_not_regress(bad_floor, prev_gen)
+                self.assertEqual(caught.exception.code, "floor_regressed")
+
+        stripped_compat = copy.deepcopy(base)
+        stripped_compat.pop("compatibility", None)
+        with self.assertRaises(released.ReleaseVerificationError) as caught:
+            released.floor_did_not_regress(stripped_compat, base)
+        self.assertEqual(caught.exception.code, "floor_regressed")
+
+        # Misnamed archive (filename claims 1.3.285 while signed version is 1.3.284) must fail closed.
+        with self._temporary() as made:
+            fixtures = Path(made["fixtures"])
+            misnamed = fixtures / "update-manifest-v1.3.285.json"
+            misnamed.write_bytes(Path(made["previous"]).read_bytes())
+            with mock.patch.object(verifier, "CURRENT_PUBLIC_KEY_B64", made["public"]):
+                with self.assertRaises(released.ReleaseVerificationError) as caught:
+                    released.floor_ahead_of_archives(
+                        json.loads(Path(made["floor"]).read_bytes()),
+                        fixtures,
+                    )
+                self.assertEqual(caught.exception.code, "floor_regressed")
+
     def _temporary(self):
         return _Materialized(self)
 

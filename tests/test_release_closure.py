@@ -338,6 +338,50 @@ class ReleaseClosureTests(unittest.TestCase):
             ):
                 self.assertEqual(closure.main(), 1)
 
+    def test_off_host_redirect_and_oversize_stream_fail_closed(self):
+        class _RedirectResponse(io.BytesIO):
+            def __init__(self, body: bytes, final_url: str) -> None:
+                super().__init__(body)
+                self._final_url = final_url
+
+            def geturl(self) -> str:
+                return self._final_url
+
+        for bad_url in (
+            "https://evil.example/v1.3.286/YueLink-1.3.286-ios.ipa",
+            f"http://{closure.manifest_verifier.ASSET_HOST}/v1.3.286/YueLink-1.3.286-ios.ipa",
+            f"https://{closure.manifest_verifier.ASSET_HOST}:8443/v1.3.286/YueLink-1.3.286-ios.ipa",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with mock.patch.object(
+                    closure, "_open", return_value=_RedirectResponse(b"data", bad_url)
+                ):
+                    with self.assertRaisesRegex(ValueError, "redirected outside"):
+                        closure._read_url("https://example.invalid/sums")
+                with mock.patch.object(
+                    closure, "_open", return_value=_RedirectResponse(b"data", bad_url)
+                ):
+                    with self.assertRaisesRegex(ValueError, "redirected outside"):
+                        closure._sha256_of_url("https://example.invalid/asset")
+                with tempfile.TemporaryDirectory() as directory:
+                    dest = Path(directory) / "artifact.bin"
+                    with mock.patch.object(
+                        closure, "_open", return_value=_RedirectResponse(b"data", bad_url)
+                    ):
+                        with self.assertRaisesRegex(ValueError, "redirected outside"):
+                            closure._stream_url_to_path("https://example.invalid/asset", dest)
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / "artifact.bin"
+            with (
+                mock.patch.object(closure, "MAX_ARTIFACT_BYTES", 8),
+                mock.patch.object(closure, "_open", return_value=io.BytesIO(b"x" * 9)),
+            ):
+                with self.assertRaisesRegex(ValueError, "size limit"):
+                    closure._stream_url_to_path("https://example.invalid/asset", dest)
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                closure._sha256_of_stream(io.BytesIO(b"x" * 9), byte_cap=8)
+
 
 if __name__ == "__main__":
     unittest.main()

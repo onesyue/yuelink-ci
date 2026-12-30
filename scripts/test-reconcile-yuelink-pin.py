@@ -173,6 +173,33 @@ class PinPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expired"):
             pin.plan(self.raw, self.checkout)
 
+    def test_expired_tuf_lite_expires_at_fails_even_when_expires_at_camel_is_fresh(self):
+        manifest = {
+            "version": self.version,
+            "sourceCommit": self.source,
+            "publishedAt": self.manifest["publishedAt"],
+            "expiresAt": "2099-01-01T00:00:00Z",
+            "expires_at": self.manifest["publishedAt"],
+        }
+        with (
+            mock.patch.object(pin.verifier, "verify", return_value=manifest),
+            self.assertRaisesRegex(ValueError, "expires_at has expired"),
+        ):
+            pin.plan(self.raw, self.checkout)
+
+    def test_cli_rejects_symlink_manifest_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real.json"
+            real.write_bytes(self.raw)
+            link = root / "link.json"
+            link.symlink_to(real)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                code = pin.main([str(link), "--checkout", str(self.checkout)])
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout.getvalue(), "")
+
     def test_future_signed_manifest_fails(self):
         pin.datetime.now.return_value = datetime(2020, 1, 1, tzinfo=timezone.utc)
         with self.assertRaisesRegex(ValueError, "future"):

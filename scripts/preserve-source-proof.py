@@ -114,12 +114,19 @@ def acquire(binding: dict, release_id: int, directory: Path) -> str:
         origin = "release-assets"
     else:
         archive = ARCHIVE / binding["tag"]
-        if archive.exists():
+        if archive.is_symlink() or archive.exists():
+            if archive.is_symlink() or not archive.is_dir():
+                raise ValueError("incomplete migration proof")
+            byte_cap = _LIMITS["MAX_UPDATE_MANIFEST_BYTES"]
             for name in (PROOF, BUNDLE):
                 source = archive / name
                 if not source.is_file() or source.is_symlink():
                     raise ValueError("incomplete migration proof")
-                (directory / name).write_bytes(source.read_bytes())
+                with source.open("rb") as stream:
+                    raw = stream.read(byte_cap + 1)
+                if len(raw) > byte_cap:
+                    raise ValueError("migration proof exceeds size limit")
+                (directory / name).write_bytes(raw)
             origin = "signed-migration-archive"
         else:
             verify(binding, export=proof)

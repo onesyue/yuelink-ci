@@ -339,6 +339,24 @@ class ReleasePageHealthTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             self.assert_workflow_contract(unbounded_extra)
 
+    def test_deeply_nested_nonstandard_json_and_symlinks_fail_as_health_error(self) -> None:
+        deep = self.temp / "deep.json"
+        deep.write_bytes(b"[" * 10000 + b"]" * 10000)
+        with self.assertRaisesRegex(verifier.ReleaseHealthError, "valid JSON"):
+            verifier.verify(deep, public_key=self.public_key, now_unix=self.now)
+
+        nan_path = self.temp / "nan.json"
+        nan_path.write_bytes(b'{"latencyMs":NaN}')
+        with self.assertRaisesRegex(verifier.ReleaseHealthError, "non-standard JSON"):
+            verifier.verify(nan_path, public_key=self.public_key, now_unix=self.now)
+
+        target = self._write(self._signed_envelope(), name="real-envelope.json")
+        link = self.temp / "link-envelope.json"
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+        with self.assertRaisesRegex(verifier.ReleaseHealthError, "regular file"):
+            verifier.verify(link, public_key=self.public_key, now_unix=self.now)
+
 
 if __name__ == "__main__":
     unittest.main()

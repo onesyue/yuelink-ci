@@ -40,19 +40,25 @@ import shutil
 import sys
 import tempfile
 from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Final
 
 if __name__ == "__main__":
+    import constants as ci_constants
     import release_drift
 else:
+    from scripts import constants as ci_constants
     from scripts import release_drift
 
 
 ROLLOUT_SALT_DEFAULT: Final = None
 ROLLOUT_PERCENT_DEFAULT: Final = None
 FORCE_PLATFORMS_DEFAULT: Final = ""
+_UTC_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z"
+)
+_MAX_MANIFEST_LIFETIME = timedelta(seconds=ci_constants.MAX_MANIFEST_LIFETIME_SECONDS)
 
 
 def load_verifier(path: Path):
@@ -178,7 +184,7 @@ def validate_candidate(manifest: dict) -> None:
             raise ValueError("candidate generation must be a positive integer")
     if "expires_at" in manifest:
         expires_raw = manifest["expires_at"]
-        if not isinstance(expires_raw, str) or not expires_raw.endswith("Z"):
+        if not isinstance(expires_raw, str) or _UTC_TIMESTAMP.fullmatch(expires_raw) is None:
             raise ValueError("candidate expires_at must be an ISO-8601 UTC timestamp")
         try:
             expires_dt = datetime.fromisoformat(expires_raw[:-1] + "+00:00")
@@ -187,13 +193,17 @@ def validate_candidate(manifest: dict) -> None:
         if expires_dt.tzinfo != timezone.utc:
             raise ValueError("candidate expires_at must use UTC")
         published_raw = manifest.get("publishedAt")
-        if isinstance(published_raw, str) and published_raw.endswith("Z"):
+        if published_raw is not None:
+            if not isinstance(published_raw, str) or _UTC_TIMESTAMP.fullmatch(published_raw) is None:
+                raise ValueError("candidate publishedAt must be an ISO-8601 UTC timestamp")
             try:
                 published_dt = datetime.fromisoformat(published_raw[:-1] + "+00:00")
             except ValueError as exc:
                 raise ValueError("candidate publishedAt is not a valid timestamp") from exc
             if expires_dt <= published_dt:
                 raise ValueError("candidate expires_at must be later than publishedAt")
+            if expires_dt - published_dt > _MAX_MANIFEST_LIFETIME:
+                raise ValueError("candidate expires_at lifetime exceeds 45 days")
     version = manifest.get("version")
     if not isinstance(version, str) or not release_drift.STABLE_VERSION.fullmatch(version):
         raise ValueError("candidate version must be canonical X.Y.Z")

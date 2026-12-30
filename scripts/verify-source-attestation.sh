@@ -82,7 +82,7 @@ if [ "${1:-}" = "--same-source" ]; then
     echo "::error::invalid source-attestation source identity" >&2
     exit 2
   }
-  for command_name in gh jq python3 mktemp find; do
+  for command_name in gh jq python3 mktemp find wc tr; do
     command -v "$command_name" >/dev/null 2>&1 || {
       echo "::error::missing source-attestation verifier command: $command_name" >&2
       exit 1
@@ -145,12 +145,20 @@ if [ "${1:-}" = "--same-source" ]; then
   proof_dir="$lookup_root/proof"
   mkdir -p "$proof_dir"
   download_attestation_proof "$proof_dir"
-  release_tag="$(jq -er --arg source "$SOURCE_COMMIT" --arg pattern "$stable_tag" '
+  same_proof="$proof_dir/source-attestation.json"
+  [ -f "$same_proof" ] && [ ! -L "$same_proof" ] &&
+    [ "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d '[:space:]')" = 1 ] &&
+    [ -z "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ] || {
+    echo "::error::same-source attestation proof directory is invalid" >&2
+    exit 1
+  }
+  release_tag="$(jq -ers --arg source "$SOURCE_COMMIT" --arg pattern "$stable_tag" '
+    select(length == 1) | .[0] |
     select(.sourceSha == $source
            and (.releaseTag | test("\\A" + $pattern + "\\z"))
            and (.workflowSha | test("^[0-9a-f]{40}$")))
     | .releaseTag
-  ' "$proof_dir/source-attestation.json")" || {
+  ' "$same_proof")" || {
     echo "::error::same-source attestation proof does not name this source" >&2
     exit 1
   }
@@ -279,6 +287,10 @@ fi
   [ "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 -type f | wc -l | tr -d '[:space:]')" = 1 ] &&
   [ -z "$(find -P "$proof_dir" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" ] || {
   echo "::error::source-attestation artifact must contain exactly one regular proof file" >&2
+  exit 1
+}
+jq -es 'length == 1' "$proof" >/dev/null || {
+  echo "::error::source-attestation proof must be a single JSON document" >&2
   exit 1
 }
 
