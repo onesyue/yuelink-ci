@@ -1132,7 +1132,10 @@ jobs:
           if [ $DMG_EXIT -ne 0 ] && [ $DMG_EXIT -ne 2 ]; then
             echo "ERROR: create-dmg failed ($DMG_EXIT)"; exit 1
           fi
-          [ -f "dist/$DMG_NAME" ] && [ -s "dist/$DMG_NAME" ] && [ ! -L "dist/$DMG_NAME" ] || { echo "ERROR: DMG missing or empty"; exit 1; }
+          if ! { [ -f "dist/$DMG_NAME" ] && [ -s "dist/$DMG_NAME" ] && [ ! -L "dist/$DMG_NAME" ]; }; then
+            echo "ERROR: DMG missing or empty"
+            exit 1
+          fi
           ls -lh "dist/$DMG_NAME"
 
       - name: Sign and verify macOS DMG
@@ -1598,7 +1601,10 @@ jobs:
 
           APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 \
             appimagetool "$APPDIR" "$OUTPUT"
-          [ -f "$OUTPUT" ] && [ -s "$OUTPUT" ] && [ ! -L "$OUTPUT" ] || { echo "::error::AppImage missing or empty"; exit 1; }
+          if ! { [ -f "$OUTPUT" ] && [ -s "$OUTPUT" ] && [ ! -L "$OUTPUT" ]; }; then
+            echo "::error::AppImage missing or empty"
+            exit 1
+          fi
           ls -lh "$OUTPUT"
 
       - name: Verify packaged Android media and 16 KB alignment
