@@ -9,8 +9,8 @@ composite action:
    reusable workflow jobs and digest-pinned ``docker://...@sha256:<64hex>``);
 2. ``persist-credentials: false`` on every ``actions/checkout`` step;
 3. ``digest-mismatch: error`` on every ``actions/download-artifact`` step (and
-   no ignored download failure outside the reviewed optional coverage-shard
-   compatibility step);
+   no step- or job-level ``continue-on-error`` that ignores that failure
+   outside the reviewed optional coverage-shard compatibility step);
 4. Explicit positive integer ``retention-days`` on every
    ``actions/upload-artifact`` step;
 5. Zero ``${{ }}`` expression interpolation inside ``run:`` shell blocks.
@@ -106,6 +106,94 @@ def _parse_pinned_action(
     if {".", ".."}.intersection(slug.split("/")):
         return False, None
     return True, slug.lower()
+
+def _download_step_context(
+    step: dict[str, yaml.Node],
+    file_name: str,
+    job_id: str,
+) -> tuple[str, str, str] | None:
+    uses_node = step.get("uses")
+    if not isinstance(uses_node, yaml.ScalarNode):
+        return None
+    _, slug = _parse_pinned_action(
+        uses_node.value,
+        Path("."),
+        allow_local_workflow=False,
+    )
+    if slug != "actions/download-artifact":
+        return None
+    name_node = step.get("name")
+    step_name = name_node.value if isinstance(name_node, yaml.ScalarNode) else ""
+    return (file_name, job_id, step_name)
+
+
+def _sequence_has_required_download(
+    steps_node: yaml.Node | None,
+    file_name: str,
+    job_id: str,
+) -> bool:
+    if not isinstance(steps_node, yaml.SequenceNode):
+        return False
+    for step_node in steps_node.value:
+        try:
+            step = _mapping_nodes(step_node)
+        except ValueError:
+            continue
+        context = _download_step_context(step, file_name, job_id)
+        if context is not None and context not in OPTIONAL_DOWNLOAD_STEPS:
+            return True
+    return False
+
+
+def _workflow_text_has_required_download(file_name: str, raw_text: str) -> bool:
+    try:
+        root_node = yaml.compose(raw_text, Loader=_WorkflowAstLoader)
+        if root_node is None:
+            return False
+        top = _mapping_nodes(root_node)
+        jobs_node = top.get("jobs")
+        if not isinstance(jobs_node, yaml.MappingNode):
+            return False
+        jobs_map = _mapping_nodes(jobs_node)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        return False
+    for job_id, job_node in jobs_map.items():
+        try:
+            job = _mapping_nodes(job_node)
+        except ValueError:
+            continue
+        if _sequence_has_required_download(job.get("steps"), file_name, job_id):
+            return True
+    return False
+
+
+def _local_workflow_has_required_download(workflow_dir: Path, uses_value: str) -> bool:
+    match = LOCAL_REUSABLE_WORKFLOW.fullmatch(uses_value)
+    if match is None:
+        return False
+    target = workflow_dir / match.group(1)
+    try:
+        if target.is_symlink() or not target.is_file():
+            return False
+        raw_text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return _workflow_text_has_required_download(target.name, raw_text)
+
+
+def _reject_job_continue_on_error(
+    job: dict[str, yaml.Node],
+    where: dict[str, Any],
+    errors: list[dict[str, Any]],
+    *,
+    swallows: bool,
+) -> None:
+    """Job continue-on-error lets the workflow pass after a failed download."""
+    if not swallows:
+        return
+    coe_node = job.get("continue-on-error")
+    if coe_node is not None and not _is_unquoted_bool_false(coe_node):
+        errors.append({**where, "code": "download_continue_on_error"})
 
 
 def _check_action_inputs(
@@ -244,12 +332,31 @@ def _check_workflow_ast(
             )
             if not pinned:
                 errors.append({**where_job, "code": "unpinned_action"})
+            _reject_job_continue_on_error(
+                job,
+                where_job,
+                errors,
+                swallows=_local_workflow_has_required_download(
+                    path.parent,
+                    uses_node.value,
+                ),
+            )
             continue
 
         steps_node = job.get("steps")
         if not isinstance(steps_node, yaml.SequenceNode) or not steps_node.value:
             errors.append({**where_job, "code": "invalid_job_steps"})
             continue
+        _reject_job_continue_on_error(
+            job,
+            where_job,
+            errors,
+            swallows=_sequence_has_required_download(
+                steps_node,
+                path.name,
+                job_key,
+            ),
+        )
         for step_idx, step_node in enumerate(steps_node.value, 1):
             _check_step_node(
                 step_node,

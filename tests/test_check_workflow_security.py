@@ -174,6 +174,119 @@ class WorkflowSecurityPolicyTests(unittest.TestCase):
                 self.assertFalse(report["ok"])
                 self.assertIn(expected_code, {err["code"] for err in report["errors"]})
 
+    def test_job_continue_on_error_cannot_ignore_required_download(self) -> None:
+        def with_job_coe(value: str) -> str:
+            return VALID_WORKFLOW.replace(
+                "    timeout-minutes: 10\n",
+                f"    timeout-minutes: 10\n    continue-on-error: {value}\n",
+                1,
+            )
+
+        for value in ("true", "'true'", "'false'", "${{ true }}"):
+            with self.subTest(value=value):
+                report = self._run_fixture({"sample.yml": with_job_coe(value)})
+                self.assertFalse(report["ok"])
+                self.assertIn(
+                    "download_continue_on_error",
+                    {err["code"] for err in report["errors"]},
+                )
+
+        explicit_false = self._run_fixture({"sample.yml": with_job_coe("false")})
+        self.assertTrue(explicit_false["ok"], explicit_false["errors"])
+
+        no_download = with_job_coe("true").replace(
+            "      - name: Download receipt\n"
+            "        continue-on-error: false\n"
+            f"        uses: actions/download-artifact@{SHA_B}\n"
+            "        with:\n"
+            "          name: gate-receipt\n"
+            "          path: receipts\n"
+            "          digest-mismatch: error\n",
+            "",
+            1,
+        )
+        untouched = self._run_fixture({"sample.yml": no_download})
+        self.assertTrue(untouched["ok"], untouched["errors"])
+
+        optional = (
+            "name: Validate\n"
+            "on: {workflow_dispatch: {}}\n"
+            "jobs:\n"
+            "  coverage_join:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    continue-on-error: true\n"
+            "    steps:\n"
+            "      - name: Download coverage shards\n"
+            "        continue-on-error: true\n"
+            f"        uses: actions/download-artifact@{SHA_B}\n"
+            "        with:\n"
+            "          digest-mismatch: error\n"
+        )
+        optional_report = self._run_fixture({"validate.yml": optional})
+        self.assertTrue(optional_report["ok"], optional_report["errors"])
+
+        inner = (
+            "name: Inner\n"
+            "on: {workflow_call: {}}\n"
+            "jobs:\n"
+            "  fetch:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "      - name: Download receipt\n"
+            f"        uses: actions/download-artifact@{SHA_B}\n"
+            "        with:\n"
+            "          digest-mismatch: error\n"
+        )
+        caller = (
+            "name: Caller\n"
+            "on: {workflow_dispatch: {}}\n"
+            "jobs:\n"
+            "  call:\n"
+            "    continue-on-error: true\n"
+            "    uses: ./.github/workflows/inner.yml\n"
+        )
+        called = self._run_fixture({"inner.yml": inner, "caller.yml": caller})
+        self.assertFalse(called["ok"])
+        self.assertEqual(
+            [err for err in called["errors"] if err.get("name") == "inner.yml"],
+            [],
+        )
+        self.assertIn(
+            "download_continue_on_error",
+            {err["code"] for err in called["errors"] if err.get("name") == "caller.yml"},
+        )
+
+        optional_caller = (
+            "name: Caller\n"
+            "on: {workflow_dispatch: {}}\n"
+            "jobs:\n"
+            "  call:\n"
+            "    continue-on-error: true\n"
+            "    uses: ./.github/workflows/validate.yml\n"
+        )
+        optional_called = self._run_fixture(
+            {"validate.yml": optional, "caller.yml": optional_caller},
+        )
+        self.assertTrue(optional_called["ok"], optional_called["errors"])
+
+        plan = (
+            "name: Plan\n"
+            "on: {workflow_call: {}}\n"
+            "jobs:\n"
+            "  plan:\n"
+            "    runs-on: ubuntu-24.04\n"
+            "    steps:\n"
+            "      - name: Show ref\n"
+            "        run: echo ok\n"
+        )
+        plan_caller = caller.replace(
+            "./.github/workflows/inner.yml",
+            "./.github/workflows/plan.yml",
+            1,
+        )
+        allowed = self._run_fixture({"plan.yml": plan, "caller.yml": plan_caller})
+        self.assertTrue(allowed["ok"], allowed["errors"])
+
     def test_upload_artifact_requires_explicit_positive_integer_retention_days(self) -> None:
         mutations = (
             VALID_WORKFLOW.replace("          retention-days: 14\n", "", 1),
