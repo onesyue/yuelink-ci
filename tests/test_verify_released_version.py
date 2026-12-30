@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import socket
 import subprocess
 import sys
 import unittest
@@ -320,9 +321,10 @@ class ReleasedVersionTests(unittest.TestCase):
             closure,
             "_open",
             side_effect=urllib.error.HTTPError(url, 404, "missing", hdrs=None, fp=io.BytesIO(b"")),
-        ):
+        ) as opener:
             with self.assertRaises(released.ReleaseVerificationError) as missing:
                 released.live_observe(url, expected_host=host, max_bytes=100, keep_body=True)
+        self.assertEqual(opener.call_count, 1)
         self.assertEqual(missing.exception.code, "http_status")
 
         body = b"{}"
@@ -346,6 +348,44 @@ class ReleasedVersionTests(unittest.TestCase):
                 max_size=100,
             )
         self.assertEqual(mismatch.exception.code, "size_mismatch")
+
+    def test_fast_transport_errors_retry_and_timeouts_do_not(self) -> None:
+        url = released.feed_url()
+        host = verifier.ASSET_HOST
+        dns = urllib.error.URLError(socket.gaierror(8, "dns"))
+        with mock.patch.object(released.time, "sleep") as sleeper:
+            with mock.patch.object(
+                closure,
+                "_open",
+                side_effect=[dns, dns, _FakeResponse(b"{}")],
+            ) as opener:
+                observed = released.live_observe(
+                    url, expected_host=host, max_bytes=100, keep_body=True
+                )
+        self.assertEqual(opener.call_count, 3)
+        self.assertEqual(sleeper.call_count, 2)
+        self.assertEqual(observed.status, 200)
+        self.assertEqual(observed.size, 2)
+
+        with mock.patch.object(released.time, "sleep") as sleeper:
+            with mock.patch.object(
+                closure,
+                "_open",
+                side_effect=urllib.error.URLError(TimeoutError("slow")),
+            ) as opener:
+                with self.assertRaises(released.ReleaseVerificationError) as timed_out:
+                    released.live_observe(url, expected_host=host, max_bytes=100, keep_body=True)
+        self.assertEqual(opener.call_count, 1)
+        self.assertEqual(sleeper.call_count, 0)
+        self.assertEqual(timed_out.exception.code, "verification_failed")
+
+        with mock.patch.object(released.time, "sleep") as sleeper:
+            with mock.patch.object(closure, "_open", side_effect=dns) as opener:
+                with self.assertRaises(released.ReleaseVerificationError) as exhausted:
+                    released.live_observe(url, expected_host=host, max_bytes=100, keep_body=True)
+        self.assertEqual(opener.call_count, released.OPEN_ATTEMPTS)
+        self.assertEqual(sleeper.call_count, released.OPEN_ATTEMPTS - 1)
+        self.assertEqual(exhausted.exception.code, "verification_failed")
 
     def test_untrusted_download_url_does_not_read_a_fixture(self) -> None:
         with self._temporary() as made:

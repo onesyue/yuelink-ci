@@ -27,6 +27,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ from typing import Any, Callable
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "fixtures"
 OK_STATUS = 200
+OPEN_ATTEMPTS = 8
 PAYLOAD_COUNT = 19
 STATUS_FILE_BYTES = 64
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -191,38 +193,65 @@ class LocalReleaseStore:
         )
 
 
+def _transient_transport(exc: BaseException) -> bool:
+    """A fast resolver or handshake failure can be repeated. A timeout already waited."""
+
+    if not isinstance(exc, urllib.error.URLError):
+        return False
+    reason = exc.reason
+    if isinstance(reason, TimeoutError):
+        return False
+    return isinstance(reason, OSError)
+
+
 def live_observe(
     url: str, *, expected_host: str, max_bytes: int, keep_body: bool
 ) -> Observation:
     """GET through the closure opener. The request has no body and no method override."""
 
     _require_reviewed_url(url, expected_host)
-    try:
-        response = closure._open(url)
-    except urllib.error.HTTPError as exc:
-        exc.close()
-        raise ReleaseVerificationError("http_status") from exc
-    except urllib.error.URLError as exc:
-        raise ReleaseVerificationError("verification_failed") from exc
-    with response:
-        _require_reviewed_url(response.geturl(), expected_host)
-        status = response.status
-        if type(status) is not int:
-            raise ReleaseVerificationError("http_status")
-        header = response.headers.get("Content-Length")
-        declared = _declared_length(
-            header.strip() if isinstance(header, str) else None, required=False
-        )
-        if declared is not None and declared > max_bytes:
-            raise ReleaseVerificationError("size_mismatch")
-        digest, size, body = _consume(response, max_bytes, keep_body)
-    return Observation(
-        status=status,
-        size=size,
-        sha256=digest,
-        declared_length=declared,
-        body=body,
-    )
+    last_transport: BaseException | None = None
+    for attempt in range(OPEN_ATTEMPTS):
+        try:
+            response = closure._open(url)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ReleaseVerificationError("http_status") from exc
+        except urllib.error.URLError as exc:
+            if not _transient_transport(exc):
+                raise ReleaseVerificationError("verification_failed") from exc
+            last_transport = exc
+        else:
+            try:
+                with response:
+                    _require_reviewed_url(response.geturl(), expected_host)
+                    status = response.status
+                    if type(status) is not int:
+                        raise ReleaseVerificationError("http_status")
+                    header = response.headers.get("Content-Length")
+                    declared = _declared_length(
+                        header.strip() if isinstance(header, str) else None, required=False
+                    )
+                    if declared is not None and declared > max_bytes:
+                        raise ReleaseVerificationError("size_mismatch")
+                    digest, size, body = _consume(response, max_bytes, keep_body)
+                return Observation(
+                    status=status,
+                    size=size,
+                    sha256=digest,
+                    declared_length=declared,
+                    body=body,
+                )
+            except ReleaseVerificationError:
+                raise
+            except OSError as exc:
+                if isinstance(exc, TimeoutError):
+                    raise ReleaseVerificationError("verification_failed") from exc
+                last_transport = exc
+        if attempt + 1 == OPEN_ATTEMPTS:
+            break
+        time.sleep(1)
+    raise ReleaseVerificationError("verification_failed") from last_transport
 
 
 def _accept(
