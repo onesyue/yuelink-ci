@@ -354,6 +354,74 @@ class WarmUpWorkflowBoundary(unittest.TestCase):
             self.assertIn(command, BUILD_MATRIX)
             self.assertIn(command, WARM)
 
+    def test_steps_stops_at_job_and_top_level_boundaries(self) -> None:
+        nightly_steps = dict(plan.steps(NIGHTLY))
+        report = nightly_steps["Report manifest failure"]
+        self.assertNotIn("\n  audit:\n", report)
+        self.assertNotIn("timeout-minutes:", report)
+        derive = nightly_steps["Derive source, platform matrix and toolchains from canonical workflows"]
+        self.assertNotIn("\n  warm:\n", derive)
+        self.assertNotIn("WARM_CORE:", derive)
+
+    def test_evaluate_rejects_hashfiles_traversal_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "workspace"
+            root.mkdir()
+            outside = Path(tmp) / "outside.txt"
+            outside.write_text("secret\n", encoding="utf-8")
+            link_file = root / "pubspec.lock"
+            link_file.symlink_to(outside)
+            link_dir = root / "linked"
+            link_dir.symlink_to(Path(tmp), target_is_directory=True)
+            ctx = context("linux", "Linux", "X64")
+            for expr in (
+                "${{ hashFiles('/etc/passwd') }}",
+                "${{ hashFiles('../outside.txt') }}",
+                "${{ hashFiles('pubspec.lock') }}",
+                "${{ hashFiles('linked/outside.txt') }}",
+            ):
+                with self.subTest(expr=expr), self.assertRaises(plan.PlanError):
+                    plan.evaluate(expr, ctx, root)
+
+    def test_canonical_inputs_reject_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.txt"
+            real.write_text("content\n", encoding="utf-8")
+            link = Path(tmp) / "link.txt"
+            link.symlink_to(real)
+            with self.assertRaises(plan.PlanError):
+                plan._read_regular_text(link, "fixture")
+
+    def test_linux_deps_recipe_strict_mode_and_cache_tools_rotation(self) -> None:
+        recipe = plan.identity_script(BUILD_MATRIX, "Install Linux build dependencies")
+        self.assertTrue(recipe.startswith("set -euo pipefail\n"))
+        function = recipe.split("\napt_bounded update", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            selector = work / ".cache-tools/scripts/select-ubuntu-https-mirror.py"
+            selector.parent.mkdir(parents=True)
+            selector.write_text("# stub\n", encoding="utf-8")
+            harness = (
+                "count=0\n"
+                "sudo() { count=$((count + 1)); [ \"$count\" -eq 2 ]; }\n"
+                "python3() { printf 'py:%s\\n' \"$*\"; return 0; }\n"
+                + function
+                + "\napt_bounded update -q\n"
+            )
+            result = subprocess.run(
+                ["bash", "-c", harness],
+                cwd=work,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(
+                "py:.cache-tools/scripts/select-ubuntu-https-mirror.py --rotate",
+                result.stdout,
+            )
+            self.assertNotIn(".ubuntu-mirror-tools", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

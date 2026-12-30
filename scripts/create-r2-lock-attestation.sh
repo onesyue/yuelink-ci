@@ -15,6 +15,7 @@ REPOSITORY=onesyue/yuelink-ci
 BUCKET=yuelink-dist
 R2_ACCOUNT_ID=1e192a89cfaab399d211bb1dfe77a5cd
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+STABLE_VERSION_PATTERN="$(command -p python3 "$SCRIPT_DIR/constants.py" STABLE_VERSION_PATTERN)"
 PROOF_LIFETIME_SECONDS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_PROOF_LIFETIME_SECONDS)"
 CURL_CONNECT_TIMEOUT_SECONDS="$(command -p python3 "$SCRIPT_DIR/constants.py" CURL_CONNECT_TIMEOUT_SECONDS)"
 CLOUDFLARE_API_ORIGIN="$(command -p python3 "$SCRIPT_DIR/constants.py" CLOUDFLARE_API_ORIGIN)"
@@ -32,7 +33,7 @@ R2_PROOF_MAX_RESPONSE_BYTES="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_
 : "${GITHUB_RUN_ATTEMPT:?GitHub run attempt is required}"
 
 TAG="v$VERSION"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+[[ "$VERSION" =~ ^${STABLE_VERSION_PATTERN}$ ]] &&
   [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
   [[ "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]] &&
   [[ "$BUILDER_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
@@ -71,7 +72,7 @@ esac
 }
 
 for command_name in \
-  curl jq gh sha256sum mktemp chmod date dirname rm find rmdir awk ln python3 sleep; do
+  curl jq gh sha256sum mktemp chmod date dirname rm find rmdir awk ln python3 sleep wc; do
   command -v "$command_name" >/dev/null 2>&1 || {
     echo "::error::missing R2 lock proof command: $command_name" >&2
     exit 1
@@ -124,6 +125,12 @@ fetch_with_budget() {
     fi
     status=${metadata%% *}
     if ((rc == 0)) && [[ "$status" =~ ^2[0-9][0-9]$ ]]; then
+      local response_bytes
+      response_bytes=$(wc -c < "$output" | awk '{print $1}') || return 1
+      if ((response_bytes > R2_PROOF_MAX_RESPONSE_BYTES)); then
+        echo "::error::R2 lock proof response exceeded size limit" >&2
+        return 1
+      fi
       printf '%s' "${metadata#* }"
       return 0
     fi
@@ -221,17 +228,24 @@ jq -e \
 # The scoped token is not used until every public release coordinate above has
 # been authenticated; its value is never copied into the proof or logs.
 lock_response="$work_dir/lock-response.json"
-fetch_with_budget \
-  "$R2_LOCK_FETCH_BUDGET_SECONDS" \
-  "$R2_LOCK_FETCH_ATTEMPTS" \
-  "$R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS" \
-  "$lock_response" \
-  --proto '=https' --tlsv1.2 \
-  -H "Authorization: Bearer $CLOUDFLARE_R2_CONFIG_TOKEN" \
-  "${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/$R2_ACCOUNT_ID/r2/buckets/$BUCKET/lock" \
-  > /dev/null
+lock_url="${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/$R2_ACCOUNT_ID/r2/buckets/$BUCKET/lock"
+lock_effective_url="$(
+  fetch_with_budget \
+    "$R2_LOCK_FETCH_BUDGET_SECONDS" \
+    "$R2_LOCK_FETCH_ATTEMPTS" \
+    "$R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS" \
+    "$lock_response" \
+    --proto '=https' --tlsv1.2 \
+    -H "Authorization: Bearer $CLOUDFLARE_R2_CONFIG_TOKEN" \
+    "$lock_url"
+)"
+[ "$lock_effective_url" = "$lock_url" ] && [ -s "$lock_response" ] || {
+  echo "::error::live R2 lock fetch redirected or returned no bytes" >&2
+  exit 1
+}
 jq -e '
-  .success == true and (.errors | length) == 0 and
+  type == "object" and
+  .success == true and (.errors | type == "array" and length == 0) and
   ([.result.rules[]? | select(
     .id == "yuelink-release-versioned-indefinite" and
     .enabled == true and .prefix == "v" and

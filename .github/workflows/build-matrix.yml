@@ -276,6 +276,7 @@ jobs:
       - name: Install Linux build dependencies
         if: matrix.platform == 'linux'
         run: |
+          set -euo pipefail
           apt_bounded() {
             local attempt=1
             local status=0
@@ -300,7 +301,11 @@ jobs:
               # Retry once on the other official HTTPS archive; debs already
               # downloaded stay in the apt cache.
               if [ "$attempt" -lt 2 ]; then
-                python3 .ubuntu-mirror-tools/scripts/select-ubuntu-https-mirror.py --rotate || true
+                local mirror_dir=.ubuntu-mirror-tools
+                if [ ! -f "$mirror_dir/scripts/select-ubuntu-https-mirror.py" ] && [ -f .cache-tools/scripts/select-ubuntu-https-mirror.py ]; then
+                  mirror_dir=.cache-tools
+                fi
+                python3 "${mirror_dir}"/scripts/select-ubuntu-https-mirror.py --rotate || true
               fi
               if [ "$attempt" -eq 2 ]; then
                 return "$status"

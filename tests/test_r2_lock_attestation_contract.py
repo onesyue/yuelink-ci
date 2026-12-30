@@ -200,7 +200,7 @@ esac
         args = [
             "bash",
             str(GENERATOR),
-            "1.3.14",
+            kwargs.get("version", "1.3.14"),
             SOURCE,
             kwargs.get("digest", candidate_digest),
             BUILDER,
@@ -337,6 +337,48 @@ esac
         self.assertEqual(result.returncode, 2)
         self.assertFalse(output.exists())
         self.assertFalse(call_log.exists())
+
+    def test_non_canonical_leading_zero_version_is_rejected_before_network(self) -> None:
+        stack, root, digest, env, call_log = self._fixture()
+        self.addCleanup(stack.cleanup)
+        result, output = self._run(root, digest, env, version="01.3.14")
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(output.exists())
+        self.assertFalse(call_log.exists())
+
+    def test_lock_api_null_errors_and_redirect_are_rejected(self) -> None:
+        stack, root, digest, env, _ = self._fixture()
+        self.addCleanup(stack.cleanup)
+        lock = json.loads(env["FAKE_LOCK_JSON"])
+        lock["errors"] = None
+        env["FAKE_LOCK_JSON"] = json.dumps(lock)
+        result, output = self._run(root, digest, env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(output.exists())
+
+        stack2, root2, digest2, env2, _ = self._fixture()
+        self.addCleanup(stack2.cleanup)
+        curl_path = root2 / "bin" / "curl"
+        curl_path.write_text(
+            curl_path.read_text().replace(
+                'print(status + " " + args[-1], end="")',
+                'effective = "https://other.example/lock" if kind == "lock" else args[-1]\n'
+                'print(status + " " + effective, end="")',
+            )
+        )
+        result2, output2 = self._run(root2, digest2, env2)
+        self.assertNotEqual(result2.returncode, 0)
+        self.assertIn("redirected", result2.stderr)
+        self.assertFalse(output2.exists())
+
+    def test_chunked_oversize_response_without_curl_error_is_rejected(self) -> None:
+        stack, root, digest, env, _ = self._fixture()
+        self.addCleanup(stack.cleanup)
+        env["FAKE_LOCK_JSON"] = "x" * (256 * 1024 + 1)
+        result, output = self._run(root, digest, env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exceeded size limit", result.stderr)
+        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

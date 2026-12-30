@@ -67,7 +67,7 @@ def steps(text: str) -> list[tuple[str, str]]:
     for i, match in enumerate(found):
         end = found[i + 1].start() if i + 1 < len(found) else len(text)
         block = text[match.start():end]
-        nxt = re.search(r"(?m)^      - (?!name:)", block[1:])
+        nxt = re.search(r"(?m)^(?:      - (?!name:)|  [A-Za-z0-9_-]+:|\S)", block[1:])
         if nxt:
             block = block[: nxt.start() + 1]
         out.append((match.group(1).strip(), block))
@@ -103,6 +103,26 @@ def hash_files(path: Path) -> str:
     return outer.hexdigest()
 
 
+def _read_regular_text(path: Path, label: str) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise PlanError(f"missing or unsafe {label}")
+    return path.read_text(encoding="utf-8")
+
+
+def _workspace_hash_target(workspace: Path, raw_rel: str) -> Path:
+    rel = Path(raw_rel)
+    if rel.is_absolute() or ".." in rel.parts or raw_rel.startswith(("/", "\\")):
+        raise PlanError(f"hashFiles path escapes workspace: {raw_rel!r}")
+    root = workspace.resolve()
+    candidate = root / rel
+    if candidate.is_symlink():
+        raise PlanError(f"hashFiles target must not be a symlink: {raw_rel!r}")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise PlanError(f"hashFiles path escapes workspace: {raw_rel!r}")
+    return candidate
+
+
 def evaluate(text: str, ctx: dict[str, str], workspace: Path) -> str:
     def one(match: re.Match[str]) -> str:
         expr = match.group(1)
@@ -110,7 +130,7 @@ def evaluate(text: str, ctx: dict[str, str], workspace: Path) -> str:
             return ctx[expr]
         hashed = re.fullmatch(r"hashFiles\('([^'*?]+)'\)", expr)
         if hashed:
-            return hash_files(workspace / hashed.group(1))
+            return hash_files(_workspace_hash_target(workspace, hashed.group(1)))
         ternary = re.fullmatch(r"runner\.os == '(\w+)' && '([^']*)' \|\| '([^']*)'", expr)
         if ternary:
             return ternary.group(2) if ctx["runner.os"] == ternary.group(1) else ternary.group(3)
@@ -180,9 +200,7 @@ def linux_media_tools(lock_text: str) -> dict[str, str]:
 
 def verify_linux_media_lock(text: str, lock_text: str | None = None) -> dict[str, str]:
     if lock_text is None:
-        if not LINUX_MEDIA_LOCK.is_file():
-            raise PlanError("missing policy/requirements-linux-media.txt")
-        lock_text = LINUX_MEDIA_LOCK.read_text(encoding="utf-8")
+        lock_text = _read_regular_text(LINUX_MEDIA_LOCK, "policy/requirements-linux-media.txt")
     tools = linux_media_tools(lock_text)
     recipe = identity_script(text, "Build source-locked Linux native media")
     for required in ("--require-hashes", "--only-binary=:all:", "policy/requirements-linux-media.txt"):
@@ -233,7 +251,7 @@ def platform_matrix(plan_text: str) -> list[dict[str, str]]:
 
 
 def selected_matrix(platform: str | None) -> list[dict[str, str]]:
-    rows = platform_matrix(PLAN.read_text(encoding="utf-8"))
+    rows = platform_matrix(_read_regular_text(PLAN, ".github/workflows/plan.yml"))
     if platform is not None:
         rows = [row for row in rows if row["platform"] == platform]
         if len(rows) != 1:
@@ -356,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"command": args.command, **result}, sort_keys=True))
 
     try:
-        text = BUILD_MATRIX.read_text(encoding="utf-8")
+        text = _read_regular_text(BUILD_MATRIX, ".github/workflows/build-matrix.yml")
         if not text.strip() or "\0" in text:
             raise PlanError("build-matrix.yml is empty or malformed")
         if args.command == "plan":

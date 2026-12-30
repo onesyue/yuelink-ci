@@ -129,16 +129,17 @@ jobs:
             echo "detail=plaintext update endpoint must 301 to the exact HTTPS URL" >> "$GITHUB_OUTPUT"
             exit 1
           fi
-          if curl --fail --silent --show-error \
+          if curl --silent --show-error \
+            --proto '=https' --max-redirs 0 \
             --tlsv1.1 --tls-max 1.1 \
             --connect-timeout "$HEALTH_CONNECT_SECONDS" --max-time "$HEALTH_PROBE_SECONDS" \
             --output /dev/null "$manifest_url"; then
             echo "detail=yuetong.app still accepts obsolete TLS 1.1" >> "$GITHUB_OUTPUT"
             exit 1
           fi
-          if ! code="$(curl --fail --location --silent --show-error \
-            --proto '=https' --proto-redir '=https' --tlsv1.2 \
-            --tls-max 1.2 \
+          if ! code="$(curl --fail --silent --show-error \
+            --proto '=https' --tlsv1.2 \
+            --tls-max 1.2 --max-redirs 0 --max-filesize 1048576 \
             --connect-timeout "$HEALTH_CONNECT_SECONDS" --max-time "$MANIFEST_FETCH_SECONDS" --retry "$HEALTH_FETCH_RETRIES" --retry-all-errors \
             --dump-header "$https_headers" \
             --output "$tmp" --write-out '%{http_code}' \
@@ -184,8 +185,8 @@ jobs:
           # runner pins its public key and rejects replays, URL substitution,
           # failed identity checks, and unknown fields. It has no probe secret.
           health_url="https://yuetong.app/health/yue-to-download.json"
-          if ! health_code="$(curl --fail --location --silent --show-error \
-            --proto '=https' --proto-redir '=https' --tlsv1.2 \
+          if ! health_code="$(curl --fail --silent --show-error \
+            --proto '=https' --tlsv1.2 --max-redirs 0 \
             --connect-timeout "$HEALTH_CONNECT_SECONDS" --max-time "$HEALTH_PROBE_SECONDS" --retry "$HEALTH_FETCH_RETRIES" --retry-all-errors \
             --max-filesize 65536 \
             --output "$release_health" --write-out '%{http_code}' "$health_url")"; then
@@ -209,8 +210,8 @@ jobs:
           while IFS= read -r url; do
             # R2 honors Range and returns one byte (206), avoiding downloads
             # of the nine large installer payloads.
-            if ! asset_code="$(curl --fail --location --silent --show-error \
-              --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            if ! asset_code="$(curl --fail --silent --show-error \
+              --proto '=https' --tlsv1.2 --max-redirs 0 \
               --connect-timeout "$HEALTH_CONNECT_SECONDS" --max-time "$HEALTH_PROBE_SECONDS" --retry "$HEALTH_FETCH_RETRIES" --retry-all-errors \
               --range 0-0 --output /dev/null --write-out '%{http_code}' "$url")"; then
               detail="manifest references an unreachable release URL: $url (HTTP ${asset_code:-000})"
@@ -230,8 +231,8 @@ jobs:
             echo "release asset probe: $url HTTP $asset_code"
           done < <(jq -r '.platforms[].url' "$tmp")
           while IFS=$'\t' read -r url expected; do
-            sidecar="$(curl --fail --location --silent --show-error \
-              --proto '=https' --proto-redir '=https' --tlsv1.2 \
+            sidecar="$(curl --fail --silent --show-error \
+              --proto '=https' --tlsv1.2 --max-redirs 0 --max-filesize 1024 \
               --connect-timeout "$HEALTH_CONNECT_SECONDS" --max-time "$HEALTH_PROBE_SECONDS" --retry "$HEALTH_FETCH_RETRIES" --retry-all-errors \
               "${url}.sha256")" || {
                 echo "detail=manifest checksum sidecar is unreachable: ${url}.sha256" >> "$GITHUB_OUTPUT"
