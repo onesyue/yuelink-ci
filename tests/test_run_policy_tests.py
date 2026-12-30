@@ -107,6 +107,48 @@ class ParallelPolicyRunnerTests(unittest.TestCase):
             self.assertIn("FAIL test_bad", out.getvalue())
             self.assertIn("policy tests failed: 1 of 2 modules", err.getvalue())
 
+    def test_parallel_runner_does_not_drop_subclass_or_mixin_tests_when_sharding(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            tests_dir = root / "tests"
+            tests_dir.mkdir()
+            (tests_dir / "test_subclass.py").write_text(
+                "import unittest\n"
+                "class Base(unittest.TestCase):\n"
+                "    def test_a(self): self.assertTrue(True)\n"
+                "    def test_b(self): self.assertTrue(True)\n"
+                "class Child(Base):\n"
+                "    def test_child_failure(self): self.fail('subclass ran')\n",
+                encoding="utf-8",
+            )
+            (tests_dir / "test_mixin.py").write_text(
+                "import unittest\n"
+                "class Mixin:\n"
+                "    def test_from_mixin(self): self.fail('mixin ran')\n"
+                "class Combined(Mixin, unittest.TestCase):\n"
+                "    def test_a(self): self.assertTrue(True)\n"
+                "    def test_b(self): self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(RUNNER._shardable_targets(tests_dir / "test_subclass.py", split_from=2))
+            self.assertIsNone(RUNNER._shardable_targets(tests_dir / "test_mixin.py", split_from=2))
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = RUNNER.run_policy_tests(
+                    tests_dir,
+                    cwd=root,
+                    workers=2,
+                    python_exe=sys.executable,
+                    shard_from=2,
+                    shard_size=1,
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("FAIL test_subclass", out.getvalue())
+            self.assertIn("FAIL test_mixin", out.getvalue())
+            self.assertIn("subclass ran", out.getvalue())
+            self.assertIn("mixin ran", out.getvalue())
+
 
 class PolicyCiSupplyChainAndLaneGatingTests(unittest.TestCase):
     def test_policy_ci_uses_hashed_lockfile_without_duplicate_flag_step(self) -> None:

@@ -34,6 +34,12 @@ def _python_command() -> str:
     return shutil.which("python3") or sys.executable
 
 
+def _is_direct_testcase_base(base: ast.expr) -> bool:
+    return (isinstance(base, ast.Name) and base.id == _UNITTEST_BASE) or (
+        isinstance(base, ast.Attribute) and base.attr == _UNITTEST_BASE
+    )
+
+
 def _shardable_targets(path: Path, *, split_from: int = POLICY_SHARD_THRESHOLD) -> list[str] | None:
     """Return dotted unittest targets if a large module has no module/class fixtures."""
     try:
@@ -41,24 +47,37 @@ def _shardable_targets(path: Path, *, split_from: int = POLICY_SHARD_THRESHOLD) 
     except (OSError, SyntaxError, UnicodeDecodeError):
         return None
     targets: list[str] = []
+    testcase_classes: set[str] = set()
+    other_classes: list[ast.ClassDef] = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             if node.name in ("setUpModule", "tearDownModule", "load_tests"):
                 return None
         elif isinstance(node, ast.ClassDef):
-            is_testcase = any(
-                (isinstance(base, ast.Name) and base.id == _UNITTEST_BASE)
-                or (isinstance(base, ast.Attribute) and base.attr == _UNITTEST_BASE)
-                for base in node.bases
-            )
-            if not is_testcase:
-                continue
-            for child in node.body:
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if child.name in ("setUpClass", "tearDownClass"):
-                        return None
-                    if child.name.startswith("test_"):
-                        targets.append(f"{path.stem}.{node.name}.{child.name}")
+            direct_bases = [_is_direct_testcase_base(base) for base in node.bases]
+            if any(direct_bases):
+                # Multiple bases (mixins) may inherit test_* methods or class fixtures.
+                if len(node.bases) != 1:
+                    return None
+                testcase_classes.add(node.name)
+                for child in node.body:
+                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if child.name in ("setUpClass", "tearDownClass"):
+                            return None
+                        if child.name.startswith("test_"):
+                            targets.append(f"{path.stem}.{node.name}.{child.name}")
+            else:
+                other_classes.append(node)
+    for node in other_classes:
+        for child in node.body:
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if child.name in ("setUpClass", "tearDownClass") or child.name.startswith("test_"):
+                    return None
+        for base in node.bases:
+            if isinstance(base, ast.Name) and base.id in testcase_classes:
+                return None
+            if isinstance(base, ast.Attribute) and base.attr in testcase_classes:
+                return None
     if len(targets) < split_from:
         return None
     return targets

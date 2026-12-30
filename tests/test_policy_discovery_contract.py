@@ -73,3 +73,29 @@ class PolicyDiscoveryContractTests(unittest.TestCase):
                 "    def test_visible(self):\n        pass\n"
             )
             self.assertEqual(undiscovered_cases(directory), [])
+
+    def test_reconcile_wrapper_exports_every_standalone_testcase_class(self) -> None:
+        import importlib
+
+        standalone = ROOT / "scripts/test-reconcile-yuelink-pin.py"
+        tree = ast.parse(standalone.read_text(encoding="utf-8"), filename=str(standalone))
+        expected = {
+            node.name
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and any(
+                isinstance(base, ast.Attribute)
+                and isinstance(base.value, ast.Name)
+                and base.value.id == "unittest"
+                and base.attr == "TestCase"
+                for base in node.bases
+            )
+        }
+        self.assertGreaterEqual(len(expected), 2)
+        wrapper = importlib.import_module("tests.test_reconcile_yuelink_pin")
+        exported = {
+            name
+            for name, value in vars(wrapper).items()
+            if isinstance(value, type) and issubclass(value, unittest.TestCase)
+        }
+        self.assertEqual(exported, expected)
