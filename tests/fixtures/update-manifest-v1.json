@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-03T01:57:15Z",
+  "expiresAt": "2027-02-03T08:09:06Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "离线帮助文档同步与平台兼容说明校准\n\n- **内置离线帮助中心事实对齐**：同步最新跨平台客户端协议能力与兼容说明，确保应用内离线帮助中心与面板、官网及智能客服指引完全一致。\n- **继承内核零拷贝缓存与深度休眠省电升级**：包含 `v1.3.283` 全量升级（内置 `mihomo v1.19.35-150` 只读内存映射 `.mrs` 分流缓存、合并后写 Fake-IP 持久化、移动端深度休眠 `0 Hz` 零后台唤醒，以及 Windows 特权服务无感升级与作业对象守护）。\n",
-  "notesEn": "Offline help center sync and client compatibility alignment.\n\n- **Bundled offline help center synchronization**: Updates the built-in offline help catalog (`assets/help/articles.g.json`) to match the verified cross-platform client capability ledger across the panel, website, and support assistant.\n- **Includes zero-copy ruleset cache and mobile sleep power savings**: Carries forward all `v1.3.283` runtime upgrades (`mihomo v1.19.35-150` read-only memory-mapped `.mrs` ruleset caches, coalesced write-behind Fake-IP persistence, `0 Hz` mobile sleep health-check suspension, and Windows privileged service auto-refresh with kill-on-close Job Object protection).\n",
+  "notes": "桌面弹窗修复、托盘快捷切换、弱网恢复与 Windows 启动诊断升级\n\n- **桌面端非预期弹窗修复**：窗口激活统一由 `WindowPresenter` 管理，后台重连、静默启动、单实例唤起等场景不再把主窗口弹到前台。\n- **桌面托盘快捷切换**：新增代理组/节点 Top 8 快捷切换子菜单，并加入 500ms 防抖，切换更顺手。\n- **弱网自动恢复加固**：过期的延迟探测会自动故障切换，唤醒与轮询间隔按稳定步长推导，弱网下恢复更快。\n- **Windows 启动失败诊断**：修复服务模式 E008 误判，区分安全软件拦截、端口占用、权限拒绝等原因并给出对应处理提示。\n- **Android TV 大屏适配**：支持 D-pad 方向键导航，以及扫码登录与订阅导入。\n- **诊断增强**：新增 STUN NAT 类型与分流 DNS 追踪，便于排查网络问题。\n",
+  "notesEn": "Desktop popup fix, tray quick switch, weak-network recovery and Windows startup diagnostics\n\n- **Desktop unexpected popup fix**: Window activation is now centralized in `WindowPresenter`, so background reconnects, silent starts and single-instance activation no longer bring the main window to the front.\n- **Desktop tray quick switch**: Adds a Top 8 proxy group/node quick-switch submenu with a 500 ms debounce.\n- **Weak-network recovery**: Stale delay probes now fail over automatically, and wake and poll intervals are derived from the settle step, so recovery on weak networks is faster.\n- **Windows startup diagnostics**: Fixes false E008 reports in service mode and distinguishes security-software blocks, ports in use and access denials, with matching guidance.\n- **Android TV support**: Adds D-pad navigation and QR-code login and subscription import.\n- **Diagnostics**: Adds STUN NAT type and split-DNS traces to help investigate network issues.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "ea88e766e88dfd534a6faa01350480d5ebd68cb8ca40588ec0d0a5d274ebffea",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-android-arm64-v8a.apk"
+      "sha256": "3670c93017e597fa26814a59dad42c6c7032df6fdbd648ac55d2a7c4fd71b86f",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "76f96e8432e99bc5ee6cf82db63b1038089c00340c7f44c650636aea6fe77b72",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-android-armeabi-v7a.apk"
+      "sha256": "752580d78ce0b17b37c029dfe4629c11a79907fc07ecc4577238d33b3522ce85",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "a9bead537e9e7d0814425fc75d22f43f15dfc65df52c6c5d1ce24241147f3a5a",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-android-universal.apk"
+      "sha256": "5686ee09c6bca74e5ec3e3669f481ed3c1d0e261595d8c5da4019313ea27fa55",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "4fd404a7f00d99cabb3ea5944fbe4887eda9454173b388e542e9ab98d2ab1fc3",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-android-x86_64.apk"
+      "sha256": "497c39d4dbab450231480acd330ed4f442e739a4efe4f7440e37970cee12ace3",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "b7b0fc4f94621c1b1187c43fe16c9a9cc9fd627896a1940c5cfd0c1b6a1b3452",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-ios.ipa"
+      "sha256": "7cfedcfcd31380c853a1728d885c88ce01028762297f3ef91742f4715dc9b81b",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "616d3eb2dc7f65201946e3a2c7eca7666be78d03fe3964bc3c35dc4cc09f2e1b",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-linux-amd64.AppImage"
+      "sha256": "351e2767f18c1410417a0f4323c328174f11c253d9e405099172f65c2d1bbd5b",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "47cde081ab15bd6571891db4b77523c0ffdae4ade03bd889c0f8b68eb5536b2e",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-macos-universal.dmg"
+      "sha256": "8ccff69aef0ca6ab62b341a61789a41c7b8b96194051bbd08064dab4afb5a647",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "62768f9a3132616e4e85bd88924a58570c1862a88268c0d2d641912db6c94b69",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-windows-amd64-portable.zip"
+      "sha256": "233f8ee236f9e634a08d56c069e4fc6d288486f961d20711f925475ee928976b",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "78af6fbc2a90db7d81cc1f0d88f159956f07d3ce9092b73cc8ec7f429ad9e0c4",
-      "url": "https://yuetong.app/v1.3.284/YueLink-1.3.284-windows-amd64-setup.exe"
+      "sha256": "aa053a26c84a5d04e8f3356f9a3dcb8d0a951418c485c5446158ca6878a7ea71",
+      "url": "https://yuetong.app/v1.3.285/YueLink-1.3.285-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-30T01:57:15Z",
+  "publishedAt": "2026-12-30T08:09:06Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "7a6be93cbfda52546ae29405cb9afb2303e8c05840a1b419fce597e509fd84ce",
-  "sourceCommit": "2caeda0a83e2dac50b74ef00a5478e96d1e28aa6",
-  "version": "1.3.284",
+  "sha256SumsSha256": "3037d937a4457c029499de60d80447a119edabd304616a20b8f055f0c58b4007",
+  "sourceCommit": "f6733c7178cb08220eaca6ce6448cc1f3f0d62c0",
+  "version": "1.3.285",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "1ab879f048983c2ade38b1c6242d92cac6e4f51dcc82e1e17a38be4a4f3df2ca",
-    "sha256SumsSha256": "7a6be93cbfda52546ae29405cb9afb2303e8c05840a1b419fce597e509fd84ce",
-    "payloadBundleSha256": "89dc45567824110138c9ba7d803824e1fa7b4680a6bdf1a3103cff26e2380019",
+    "candidateSha256": "feb8348f00950a3046136a139f8014c758a9d048015088a6e719acacbaed68fb",
+    "sha256SumsSha256": "3037d937a4457c029499de60d80447a119edabd304616a20b8f055f0c58b4007",
+    "payloadBundleSha256": "e8581188460139dad1adb7e1ea1e69efb8ac8ce49765ef9fd4f000cbe0ba0490",
     "payloadCount": 19
   },
-  "sig": "ed25519:Zo9isSArF6BoHPjBywXxXuCP5cn6cmtdtx5SlXyK/zW4zXWyK9o+2rWDBczX4oMVEhC3cegFKPZzM+A55kuXAQ=="
+  "sig": "ed25519:s8glZStdYpzkENep95kWPavpp2w0dorYZZ7hpUEBCzSflQ2SxWWj6BavbEf8FUsbFs4q6jrCUeuCOCYjZX1oCw=="
 }
