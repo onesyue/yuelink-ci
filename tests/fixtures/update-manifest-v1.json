@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-02T10:42:51Z",
+  "expiresAt": "2027-02-03T00:00:55Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "全端省电省内存与连接洞察升级\n\n- **移动端息屏零唤醒与三端托盘内存回收**：Android 端息屏后自动暂停通知栏实时网速刷新（`0 Hz` 零后台唤醒），并在后台系统内存紧张时主动触发网络内核释放空闲内存；Windows、macOS 与 Linux 桌面端隐藏到系统托盘后自动清理图形与服务内核缓存，显著降低长驻内存占用。\n- **Android 应用归因与分流规则一键核验**：Android 10 及以上系统在连接列表中直接显示每条网络连接所属的应用包名；连接详情支持一键复制目标域名/IP、一键跳转「分流规则与命中查询」实时验证该域名的分流走向，以及一键断开该主机的全部活动连接。\n- **Windows 便携版更新、商店回环与解锁检测优化**：加固 Windows 便携版后台替换更新与一键清理脚本的可靠性；微软商店（UWP）回环修复兼容所有系统显示语言且仅处理已安装应用，不再重复请求管理员授权；提升 Gemini 解锁重定向识别准确度与大陆直连模式下的公网 IP 检测速度。\n- **地理规则原子自愈与待机网络省电**：升级内置网络内核至 `v1.19.35-149`，地理规则下载采用临时文件原子校验替换并在异常时自动回退内置规则种子，同时在高速协议空闲 `90` 秒后自动休眠底层连接以节省移动数据待机耗电。\n",
-  "notesEn": "Lower battery and memory use, plus per-app and rule diagnostics.\n\n- **Zero-wakeup screen-off mode and cross-platform tray memory trimming**: Android automatically pauses live notification speed polling (`0 Hz`) while the screen is off and triggers native core memory reclamation under background system memory pressure; Windows, macOS, and Linux automatically trim image caches and invoke helper-service or embedded core heap scavenging while minimized to the tray.\n- **Android 10+ per-app connection attribution and one-tap rule check**: Displays the owning Android app package for active TUN connections via `VpnService` socket-owner lookup without `/proc` scanning, completes English/Chinese localization across connection dialogs, and adds one-tap host copying, live rule-match verification, and per-host connection closing.\n- **Windows Portable updater, locale-agnostic UWP repair, and Gemini unlock accuracy**: Hardens detached Windows Portable self-update staging and `clean.bat` folder-scoped process shutdown, makes UWP loopback detection locale-independent and scoped strictly to installed packages, improves Gemini redirect unlock classification, and adds domestic IP echo fallbacks in direct mode.\n- **Atomic geodata self-healing and idle QUIC power saving**: Updates the embedded network core to `v1.19.35-149` with bounded atomic `.tmp` geodata verification and corrupt-file fallback onto built-in seeds, plus automatic `0 Hz` teardown of Hysteria2 QUIC sessions after `90` seconds of inactivity.\n",
+  "notes": "极速分流省内存，深度待机更省电\n\n- **零拷贝分流缓存与毫秒级 DNS 持久化**：升级内置网络内核至 `v1.19.35-150`，分流规则集采用只读内存映射缓存与编译态快速匹配，大幅降低冷热启动耗时与 iOS 隧道扩展内存占用；Fake-IP 缓存升级为内存直读与单事务合并刷盘，显著提升冷域名首包解析响应速度。\n- **移动端深度休眠零唤醒与连接切换提速**：Android 深度省电（Doze）与 iOS 系统休眠期间自动挂起后台节点健康检查定时器（`0 Hz` 零后台网络唤醒），唤醒即刻恢复；快速连续切换节点、模式或重连时自动合并排队中的冗余操作，连接状态响应更干脆。\n- **Windows 服务无感升级、进程守护与便携版加固**：安装版覆盖升级时自动刷新已授权的系统服务组件，升级后开启 TUN 零二次弹窗；服务守护进程绑定系统级作业对象（Job Object）杜绝残留后台内核；全面修复非服务/便携模式管理员自提权启动竞态与便携版连续自更新目录占用问题。\n",
+  "notesEn": "Faster rule loading, lower memory use, and cleaner Windows upgrades.\n\n- **Zero-copy ruleset mapping and write-behind Fake-IP persistence**: Updates the embedded network core to `v1.19.35-150` with read-only memory-mapped `.mrs` ruleset caches, compiled `O(1)` classical rule segments, immediate post-sniff reader buffer release, adaptive two-tier TCP relay buffers, and coalesced write-behind Fake-IP persistence for faster cold-domain lookups and significantly lower iOS extension memory use.\n- **Zero-wakeup mobile sleep suspension and lifecycle coalescing**: Automatically suspends background provider health-check timers (`0 Hz`) during Android Deep Doze and iOS system sleep while resuming immediately on wake, and coalesces superseded queued start/restart/reload intents during rapid mode or profile switches.\n- **Seamless Windows service refresh, orphan protection, and UAC stability**: Refreshes installed Windows privileged service binaries automatically during Setup upgrades without a second UAC prompt, binds helper-spawned core processes to a Win32 kill-on-close Job Object, and resolves non-service UAC self-elevation window handoff races and Portable self-update temp-directory locks.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "e7775aebbe476389729c086fccb26309bbb9575018f1884ad9d5292ffafafa22",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-arm64-v8a.apk"
+      "sha256": "7c64d98b9a79b1b48e1ce0fa93ae1985067569f80e17d738e89bde8dc4275e0d",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "9e0c5455e9a50dece5f0b1f05b55ff2c2d4658c806732011c710f90ef22c4605",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-armeabi-v7a.apk"
+      "sha256": "7708e44a9e69829841cefdb8cbdcffe27170be93a0f1aa1993545e3cb689365b",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "54dbe2db0cd1b9cc8c7a8c6612900420b795ff564e42c75420ef5d5bf44cf51b",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-universal.apk"
+      "sha256": "0c0f3f49af49c26df86c54ecd84e5a11b7e41403d7733ad2716357b1949076a1",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "dcb34476ab04670c87736aae2535d437a89fc58bf1fe2c43853e7a9d435b0c5c",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-android-x86_64.apk"
+      "sha256": "833145b5a026ddfd7b888d2c803c4520542b6df396206c8de8a3765fcedbfc7a",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "4746ffc5fcaeba25443be835770d0cbdcb4f61fcb638fb30dd47b9037bfde8cf",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-ios.ipa"
+      "sha256": "407d46805dcf6dc0cd7699eff133d50526033709595f85b2dcf0306561de03f3",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "0af92b78d4d78c390ca0a24da5865131d5b2bdf5807b9ab89d10e96a36275e2c",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-linux-amd64.AppImage"
+      "sha256": "8341311a75d327d1951f7a0569519b51120575b95477b00dec6c64f6ed6a0ef3",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "c14be5a1dc278e9b0cca531a056892e129d6dc80731cadb07b1528d0f4eab4a8",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-macos-universal.dmg"
+      "sha256": "963927193b370eb68cc46f4d695ad8251b60a77e91a2dc03b5d82a5d656bf909",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "569c004727e229286c26181261c629ca9540e24964f83f26c5c62382d4e9ef52",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-windows-amd64-portable.zip"
+      "sha256": "d2e5de31f7206f9afa514906515d20dba26af0032b9ccbb61a4aea9dcee4e427",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "3457f971e01a936468b820d4dfba20cd212d2d2659d55d2501983acbdd353b94",
-      "url": "https://yuetong.app/v1.3.281/YueLink-1.3.281-windows-amd64-setup.exe"
+      "sha256": "5c0e3f0f2140650ac6cf7313ce8e811dd11029ba61b9fa1b716e1e68499b3522",
+      "url": "https://yuetong.app/v1.3.283/YueLink-1.3.283-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-29T10:42:51Z",
+  "publishedAt": "2026-12-30T00:00:55Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "0698092d4425c1685a0f72a535917ed6e5933f23a043c57e20a00c007b78de39",
-  "sourceCommit": "9386806f80b747baa53b5aa309c6a886d0ba6bf5",
-  "version": "1.3.281",
+  "sha256SumsSha256": "a8dc6f16ccb3d3883d16dab322fb255362d7fe7923a3182250ebc33cb903337e",
+  "sourceCommit": "f3731ba211460ba7f26f2b8aa078ebee82caabbc",
+  "version": "1.3.283",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "534e74e4ae2e0e860a0057ccf1925566c8f2201f4babe71de8abd03785250fb0",
-    "sha256SumsSha256": "0698092d4425c1685a0f72a535917ed6e5933f23a043c57e20a00c007b78de39",
-    "payloadBundleSha256": "7df6c0fbfa93dc02088c3e9294dc891d7ad18305a3b2c2aeaf7a543af136e7aa",
+    "candidateSha256": "218c5a8ccc36b68740b5fd4f9ffbdb499aa8fffa2f22d59a7786357eafa11142",
+    "sha256SumsSha256": "a8dc6f16ccb3d3883d16dab322fb255362d7fe7923a3182250ebc33cb903337e",
+    "payloadBundleSha256": "2ca53ada9e414b76671af175428fd0d756005fb54bb590991c9d1953360d4371",
     "payloadCount": 19
   },
-  "sig": "ed25519:oH1CpVC8yAUn5LKdytdwYNnr3qe+g5Kmdq+8GJRte9XgDUnF7TtNvUAMHJwhln/Xwkb1P6CHckU3yIdlXWC7Dw=="
+  "sig": "ed25519:8QfjoI75Tk+CXzzKDRrd1bfqchliO+IUD13EQC3Z0yMGPWAD64pRcAZMubHzvCHMZK3xuODUl6pSqyFTDtwcCw=="
 }
