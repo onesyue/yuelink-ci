@@ -24,8 +24,11 @@ SPEC.loader.exec_module(selector)
 RUN = "43005486604"
 
 
-def artifact(name: str, *, expired: object = False) -> dict[str, object]:
-    return {"name": name, "expired": expired}
+def artifact(name: str, *, expired: object = False, ident: int | None = None) -> dict[str, object]:
+    if ident is None:
+        ident = getattr(artifact, "_next", 1)
+        artifact._next = ident + 1
+    return {"id": ident, "name": name, "expired": expired}
 
 
 def pages(*items: dict[str, object], total: int | None = None) -> list[dict[str, object]]:
@@ -73,7 +76,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual((name, attempt), (f"source-reuse-flutter-{RUN}-1", "1"))
 
     def test_missing_expired_flag_duplicate_foreign_and_future_do_not_pass(self) -> None:
-        missing_flag = pages({"name": f"source-reuse-flutter-{RUN}-1"})
+        missing_flag = pages({"id": 50, "name": f"source-reuse-flutter-{RUN}-1"})
         with self.assertRaises(selector.SelectionError):
             selector.select_artifact(
                 selector.flatten_pages(missing_flag),
@@ -120,6 +123,46 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(payload=payload):
                 with self.assertRaises(selector.SelectionError):
                     selector.flatten_pages(payload)
+
+    def test_anonymous_row_cannot_pad_total_count(self) -> None:
+        older = f"source-reuse-flutter-{RUN}-1"
+        hidden = f"source-reuse-flutter-{RUN}-2"
+        # A repeated anonymous row matches total_count while omitting attempt 2.
+        padded = pages(
+            {"name": older, "expired": False},
+            {"name": "unrelated", "expired": False},
+        )
+        with self.assertRaises(selector.SelectionError):
+            selector.flatten_pages(padded)
+        for ident in (0, -1, True, "7", None):
+            with self.subTest(ident=ident):
+                with self.assertRaises(selector.SelectionError):
+                    selector.flatten_pages(
+                        pages({"id": ident, "name": older, "expired": False})
+                    )
+        repeated = [
+            {
+                "total_count": 2,
+                "artifacts": [
+                    {"id": 7, "name": older, "expired": False},
+                    {"id": 7, "name": hidden, "expired": False},
+                ],
+            }
+        ]
+        with self.assertRaises(selector.SelectionError):
+            selector.flatten_pages(repeated)
+        listed = pages(
+            artifact(older, ident=11),
+            artifact(f"source-reuse-service-{RUN}-1", ident=12),
+            artifact(hidden, ident=13),
+        )
+        name, attempt = selector.select_artifact(
+            selector.flatten_pages(listed),
+            kind="flutter",
+            run_id=RUN,
+            current_attempt="2",
+        )
+        self.assertEqual((name, attempt), (hidden, "2"))
 
     def test_cli_writes_only_the_selected_pair_and_rejects_bad_inputs(self) -> None:
         payload = pages(
