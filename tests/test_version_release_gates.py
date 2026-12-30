@@ -322,27 +322,55 @@ class DriftTests(unittest.TestCase):
                                    '--no-fetch', '--manifest-file', str(manifest)], text=True, capture_output=True)
 
     def test_clean_or_recent_source_passes(self):
-        for age in (None, 3600):
-            result = self.run_drift(age=age)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('yuelink master sha:', result.stdout)
-            self.assertIn('pubspec version: 1.2.4', result.stdout)
+        clean = self.run_drift(age=None)
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertNotIn('WARN', clean.stderr)
+        self.assertIn('yuelink master sha:', clean.stdout)
+        self.assertIn('pubspec version: 1.2.4', clean.stdout)
+
+        recent = self.run_drift(age=3600)
+        self.assertEqual(recent.returncode, 0, recent.stderr)
+        self.assertIn(
+            'release drift: WARN: shipped source changed and remains untagged within 24h',
+            recent.stderr,
+        )
+        self.assertIn('yuelink master sha:', recent.stdout)
+        self.assertIn('pubspec version: 1.2.4', recent.stdout)
+
+    def test_exactly_24h_stays_on_the_warn_side_of_the_boundary(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('release_drift_boundary', ROOT / 'scripts/release_drift.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        window = module._LIMITS['UNTAGGED_SHIPPED_SOURCE_SECONDS']
+        self.assertEqual(module._source_reasons('v1.2.3', 1_000_000, 1_000_000 + window), ['untagged_recent'])
+        self.assertEqual(module._source_reasons('v1.2.3', 1_000_000, 1_000_000 + window + 1), ['untagged_overdue'])
 
     def test_old_source_fails(self):
         result = self.run_drift(age=86401)
         self.assertEqual(result.returncode, 1)
         self.assertIn('more than 24h', result.stderr)
+        self.assertNotIn('WARN', result.stderr)
 
     def test_channel_mismatch_fails(self):
         result = self.run_drift(channel='1.2.2')
         self.assertEqual(result.returncode, 1)
         self.assertIn('channel differs', result.stderr)
+        recent = self.run_drift(channel='1.2.2', age=3600)
+        self.assertEqual(recent.returncode, 1)
+        self.assertIn('channel differs', recent.stderr)
+        self.assertNotIn('WARN', recent.stderr)
 
     def test_missing_history_or_malformed_channel_is_unknown(self):
-        for broken in ('history', 'manifest'):
-            result = self.run_drift(broken=broken)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn('UNKNOWN', result.stderr)
+        history = self.run_drift(broken='history')
+        self.assertEqual(history.returncode, 1)
+        self.assertIn('UNKNOWN: unable to read source history', history.stderr)
+        self.assertNotIn('update channel', history.stderr)
+
+        manifest = self.run_drift(broken='manifest')
+        self.assertEqual(manifest.returncode, 1)
+        self.assertIn('UNKNOWN: unable to read update channel', manifest.stderr)
+        self.assertNotIn('source history', manifest.stderr)
 
     def test_network_failure_is_unknown(self):
         # Exercise main with a failed transport without contacting production.
@@ -378,7 +406,7 @@ class DriftTests(unittest.TestCase):
             with patch('sys.argv', ['release_drift', '/unused', '--manifest-file', manifest.name]), \
                  patch.object(module.subprocess, 'run', side_effect=fake_run):
                 self.assertEqual(module.main(), 0)
-        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(len(calls), 3)
         fetch_cmd, fetch_kwargs = calls[0]
         self.assertEqual(
             fetch_cmd,
@@ -392,6 +420,23 @@ class DriftTests(unittest.TestCase):
             ],
         )
         self.assertEqual(fetch_kwargs.get('timeout'), 120)
+        local_git = [
+            (cmd, kwargs) for cmd, kwargs in calls if cmd[:1] == ['git'] and 'fetch' not in cmd
+        ]
+        self.assertTrue(local_git)
+        for cmd, kwargs in local_git:
+            self.assertNotIn('fetch', cmd)
+            self.assertNotIn('https://', ' '.join(cmd))
+            self.assertEqual(kwargs.get('timeout'), module._CORE_PIN_GIT_TIMEOUT_SECONDS)
+            self.assertIs(kwargs.get('stdin'), subprocess.DEVNULL)
+        version_calls = [cmd for cmd, _kwargs in calls if cmd[:1] == ['bash']]
+        self.assertEqual(version_calls, [[
+            'bash',
+            str(Path('/unused').resolve() / 'scripts/check-version-bump.sh'),
+            '--ref',
+            'refs/remotes/origin/master',
+            '--report-json',
+        ]])
 
 
 class SourceServiceIntegrationTests(unittest.TestCase):
