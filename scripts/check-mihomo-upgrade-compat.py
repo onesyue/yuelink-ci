@@ -42,6 +42,8 @@ GIT_FETCH_HTTP_ARGS = (
     "-c",
     "http.lowSpeedTime=20",
 )
+# A commit-graph can answer ancestry after the linking object is gone.
+GIT_NO_COMMIT_GRAPH = ("-c", "core.commitGraph=false")
 LEDGER_RELATIVE = Path("docs/governance/mihomo-fork-ledger.json")
 MIHOMO_RELATIVE = Path("core/mihomo")
 DEFAULT_FLOOR = (
@@ -282,18 +284,43 @@ def read_gitlink(source_root: Path) -> str:
     return match.group(1)
 
 
+def _absolute_git_dir(repo: Path) -> Path | None:
+    result = git(repo, "rev-parse", "--absolute-git-dir", check=False)
+    if result.returncode != 0:
+        return None
+    raw = result.stdout.strip()
+    if not raw or "\n" in raw or raw.startswith("-"):
+        return None
+    try:
+        return Path(raw).resolve()
+    except OSError:
+        return None
+
+
 def mihomo_repository(source_root: Path) -> Path:
     path = source_root / MIHOMO_RELATIVE
-    if not path.exists():
+    if not path.is_dir():
         raise CompatError(
             "mihomo history unavailable: core/mihomo is not checked out; "
-            "cannot verify declared base ancestry or the patch-id floor"
+            "cannot verify declared base ancestry or the patch-id floor",
+            reason="history_unavailable",
+        )
+    # `git -C core/mihomo` walks up into the parent when that directory has no
+    # repository of its own. The parent git dir is not mihomo history.
+    parent_git = _absolute_git_dir(source_root)
+    own_git = _absolute_git_dir(path)
+    if own_git is None or (parent_git is not None and own_git == parent_git):
+        raise CompatError(
+            "mihomo history unavailable: core/mihomo is not a git repository; "
+            "cannot verify declared base ancestry or the patch-id floor",
+            reason="history_unavailable",
         )
     probe = git(path, "rev-parse", "--is-inside-work-tree", check=False)
     if probe.returncode != 0 or probe.stdout.strip() != "true":
         raise CompatError(
             "mihomo history unavailable: core/mihomo is not a git repository; "
-            "cannot verify declared base ancestry or the patch-id floor"
+            "cannot verify declared base ancestry or the patch-id floor",
+            reason="history_unavailable",
         )
     return path
 
@@ -318,8 +345,34 @@ def verify_declared_base_ancestry(repo: Path, ledger: dict[str, Any]) -> None:
              reason="stable_tag_base_mismatch")
     resolve_commit(repo, base, "declared base")
     resolve_commit(repo, pin, "pinned_head")
-    ancestor = git(repo, "merge-base", "--is-ancestor", base, pin, check=False)
-    behind = git(repo, "rev-list", "--count", f"{pin}..{base}").stdout.strip()
+    ancestor = git(
+        repo,
+        "merge-base",
+        "--is-ancestor",
+        base,
+        pin,
+        check=False,
+        git_options=GIT_NO_COMMIT_GRAPH,
+    )
+    if ancestor.returncode not in (0, 1):
+        raise CompatError(
+            "mihomo history unavailable: cannot verify declared base ancestry",
+            reason="history_unavailable",
+        )
+    behind_result = git(
+        repo,
+        "rev-list",
+        "--count",
+        f"{pin}..{base}",
+        check=False,
+        git_options=GIT_NO_COMMIT_GRAPH,
+    )
+    if behind_result.returncode != 0:
+        raise CompatError(
+            "mihomo history unavailable: cannot count declared base ancestry",
+            reason="history_unavailable",
+        )
+    behind = behind_result.stdout.strip()
     _require(behind.isascii() and behind.isdecimal(), "missing or malformed Git history count")
     if ancestor.returncode != 0 or behind != "0":
         raise CompatError(
@@ -327,7 +380,20 @@ def verify_declared_base_ancestry(repo: Path, ledger: dict[str, Any]) -> None:
             reason="fork_behind_base",
         )
     order = list(ledger["commit_order"])
-    actual = git(repo, "rev-list", "--reverse", f"{base}..{pin}").stdout.split()
+    actual_result = git(
+        repo,
+        "rev-list",
+        "--reverse",
+        f"{base}..{pin}",
+        check=False,
+        git_options=GIT_NO_COMMIT_GRAPH,
+    )
+    if actual_result.returncode != 0:
+        raise CompatError(
+            "mihomo history unavailable: cannot read declared base..pin history",
+            reason="history_unavailable",
+        )
+    actual = actual_result.stdout.split()
     _require(
         actual == order,
         "commit_order must equal git rev-list of the declared base..pin range",
@@ -623,7 +689,13 @@ def check_source_root(
                             floor_pin,
                             ledger["fork"]["pinned_head"],
                             check=False,
+                            git_options=GIT_NO_COMMIT_GRAPH,
                         )
+                        if ff_check.returncode not in (0, 1):
+                            raise CompatError(
+                                "mihomo history unavailable: cannot verify the reviewed floor fast-forward",
+                                reason="history_unavailable",
+                            )
                         _require(
                             ff_check.returncode == 0,
                             "same-base fork commit must keep or fast-forward past reviewed floor pinned_head",
