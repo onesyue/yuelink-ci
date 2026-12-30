@@ -54,8 +54,18 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
             r"(?m)^on:\n  workflow_run:[^\n]*\n"
             r"    workflows: \[\"Build YueLink\"\]\n    types: \[completed\]\n",
         )
-        self.assertNotIn('"Source attestation"', self.workflow.split("\njobs:\n", 1)[0])
+        header = self.workflow.split("\njobs:\n", 1)[0]
+        self.assertNotIn('"Source attestation"', header)
+        self.assertIn("    - cron: '17 1 * * *'\n", header)
+        self.assertNotIn("    - cron: '17 2 * * *'\n", header)
         self.assertNotIn("\n    branches:", self.workflow)
+        manifest_match = re.search(
+            r"(?m)^  manifest_check:\n    if: >-\n((?:      [^\n]+\n)+)",
+            self.workflow,
+        )
+        if manifest_match is None:
+            self.fail("manifest_check must declare an explicit schedule condition")
+        self.assertIn("github.event.schedule == '17 1 * * *'", " ".join(manifest_match[1].split()))
         match = re.search(
             r"(?m)^  plan:\n    needs: \[manifest_check\]\n    if: >-\n((?:      [^\n]+\n)+)",
             self.workflow,
@@ -66,7 +76,7 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
             " ".join(match[1].split()),
             "!cancelled() && github.ref == 'refs/heads/master' && "
             "((github.event_name == 'workflow_dispatch' && inputs.version == '' && inputs.source_commit != '') || "
-            "(github.event_name == 'schedule' && github.event.schedule == '17 2 * * *' && "
+            "(github.event_name == 'schedule' && github.event.schedule == '17 1 * * *' && "
             "needs.manifest_check.result == 'success' && needs.manifest_check.outputs.promoted_source != ''))",
         )
         self.assertIn("\n  warm:\n    if: github.ref == 'refs/heads/master'\n", self.workflow)
