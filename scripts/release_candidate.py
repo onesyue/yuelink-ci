@@ -4,13 +4,18 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from brand_literals import URL_UPDATE_MANIFEST
+from brand_literals import ASSET_HOST, URL_UPDATE_MANIFEST
 from constants import (
+    ABANDONED_TAGS_MAX_BYTES,
     CHANNEL_FETCH_TIMEOUT_SECONDS,
     CURL_CONNECT_TIMEOUT_SECONDS,
     MAX_UPDATE_MANIFEST_BYTES,
+    PAGE_LIMIT,
 )
 from release_drift import STABLE_TAG as TAG_PATTERN
 from release_drift import STABLE_VERSION, ReleaseParser, diagnostic, parse_object
@@ -30,7 +35,13 @@ def next_tag(version: object) -> str:
 
 def abandoned_tags(path: Path = ABANDONED) -> frozenset[str]:
     """Tags that can never publish, each recorded with its reason, evidence and owner decision."""
-    document = parse_object(path.read_bytes())
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid abandoned tag registry")
+    with path.open("rb") as stream:
+        raw = stream.read(ABANDONED_TAGS_MAX_BYTES + 1)
+    if len(raw) > ABANDONED_TAGS_MAX_BYTES:
+        raise ValueError("abandoned tag registry exceeds size limit")
+    document = parse_object(raw)
     if (type(document.get("schema")) is not int or document["schema"] != 1
             or not isinstance(document.get("abandoned"), list)):
         raise ValueError("invalid abandoned tag registry")
@@ -58,16 +69,39 @@ def allocate_tag(version: object, abandoned: frozenset[str] | None = None) -> st
 
 
 def read_live_manifest() -> bytes:
-    result = subprocess.run(
-        ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
-         "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
-         "--connect-timeout", str(CURL_CONNECT_TIMEOUT_SECONDS),
-         "--max-time", str(CHANNEL_FETCH_TIMEOUT_SECONDS),
-         "--max-filesize", str(MAX_UPDATE_MANIFEST_BYTES),
-         "--header", "Cache-Control: no-cache", URL_UPDATE_MANIFEST],
-        check=True, capture_output=True,
-    )
-    return result.stdout
+    with tempfile.TemporaryDirectory(prefix="yuelink-live-root-") as tmp:
+        dest = Path(tmp) / "update.json"
+        result = subprocess.run(
+            ["curl", "--disable", "--fail", "--silent", "--show-error", "--location",
+             "--proto", "=https", "--proto-redir", "=https", "--tlsv1.2",
+             "--connect-timeout", str(CURL_CONNECT_TIMEOUT_SECONDS),
+             "--max-time", str(CHANNEL_FETCH_TIMEOUT_SECONDS),
+             "--max-filesize", str(MAX_UPDATE_MANIFEST_BYTES),
+             "--header", "Cache-Control: no-cache",
+             "--write-out", "%{url_effective}",
+             "--output", str(dest),
+             "--", URL_UPDATE_MANIFEST],
+            check=True, capture_output=True, text=True,
+        )
+        parsed = urlsplit(result.stdout.strip())
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != ASSET_HOST
+            or parsed.username
+            or parsed.password
+            or parsed.port is not None
+            or parsed.query
+            or parsed.fragment
+            or not parsed.path.startswith("/")
+        ):
+            raise ValueError("live update manifest redirected outside the reviewed CDN origin")
+        if dest.is_symlink() or not dest.is_file():
+            raise ValueError("live update manifest is missing")
+        with dest.open("rb") as stream:
+            raw = stream.read(MAX_UPDATE_MANIFEST_BYTES + 1)
+        if not raw or len(raw) > MAX_UPDATE_MANIFEST_BYTES:
+            raise ValueError("live update manifest exceeds size limit")
+        return raw
 
 
 def live_tag() -> str:
@@ -75,7 +109,9 @@ def live_tag() -> str:
     if len(raw) > MAX_UPDATE_MANIFEST_BYTES:
         raise ValueError("live update manifest exceeds size limit")
     verify = runpy.run_path(str(SCRIPTS / "verify-update-manifest.py"))["verify"]
-    return allocate_tag(verify(raw)["version"])
+    manifest = verify(raw)
+    verify(raw, valid_at=datetime.now(timezone.utc))
+    return allocate_tag(manifest["version"])
 
 
 def github(endpoint: str) -> dict:
@@ -89,15 +125,14 @@ def github(endpoint: str) -> dict:
 
 def pages(endpoint: str, field: str):
     separator = "&" if "?" in endpoint else "?"
-    page = 1
-    while True:
+    for page in range(1, PAGE_LIMIT + 1):
         rows = github(f"{endpoint}{separator}per_page={PAGE_SIZE}&page={page}")[field]
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError("invalid Actions receipt page")
         yield from rows
         if len(rows) < PAGE_SIZE:
             return
-        page += 1
+    raise ReceiptError("Actions receipt pagination exhausted")
 
 
 class ReceiptError(ValueError):

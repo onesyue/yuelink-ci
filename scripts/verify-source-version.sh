@@ -86,9 +86,18 @@ git_connect_timeout="$(python3 "$script_dir/constants.py" GIT_HTTP_CONNECT_TIMEO
 git_low_speed_limit="$(python3 "$script_dir/constants.py" GIT_HTTP_LOW_SPEED_LIMIT_BYTES_PER_SECOND)"
 git_low_speed_time="$(python3 "$script_dir/constants.py" GIT_HTTP_LOW_SPEED_TIME_SECONDS)"
 read_source_file() {
-  local name=$1 attempt
+  local name=$1 attempt tree_entry
   for attempt in 1 2 3 4; do
-    if git -C "$repo" \
+    if tree_entry="$(git -C "$repo" \
+        -c http.version=HTTP/1.1 \
+        -c "http.connectTimeout=$git_connect_timeout" \
+        -c "http.lowSpeedLimit=$git_low_speed_limit" \
+        -c "http.lowSpeedTime=$git_low_speed_time" \
+        -c credential.helper= \
+        -c 'credential.helper=!gh auth git-credential' \
+        ls-tree "${tagged_commit}" -- "$name" 2>/dev/null)" &&
+        [[ "$tree_entry" =~ ^100(644|755)\ blob\ [0-9a-f]{40}$'\t'"$name"$ ]] &&
+        git -C "$repo" \
         -c http.version=HTTP/1.1 \
         -c "http.connectTimeout=$git_connect_timeout" \
         -c "http.lowSpeedLimit=$git_low_speed_limit" \

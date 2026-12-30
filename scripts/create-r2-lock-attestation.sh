@@ -22,6 +22,7 @@ R2_LOCK_FETCH_BUDGET_SECONDS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2
 R2_LOCK_FETCH_ATTEMPTS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_LOCK_FETCH_ATTEMPTS)"
 R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS)"
 R2_PROOF_MAX_RESPONSE_BYTES="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_PROOF_MAX_RESPONSE_BYTES)"
+STABLE_VERSION_PATTERN="$(command -p python3 "$SCRIPT_DIR/constants.py" STABLE_VERSION_PATTERN)"
 
 : "${GH_TOKEN:?GitHub token is required}"
 : "${CLOUDFLARE_R2_CONFIG_TOKEN:?Cloudflare R2 configuration-read token is required}"
@@ -32,7 +33,7 @@ R2_PROOF_MAX_RESPONSE_BYTES="$(command -p python3 "$SCRIPT_DIR/constants.py" R2_
 : "${GITHUB_RUN_ATTEMPT:?GitHub run attempt is required}"
 
 TAG="v$VERSION"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+[[ "$VERSION" =~ ^${STABLE_VERSION_PATTERN}$ ]] &&
   [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
   [[ "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]] &&
   [[ "$BUILDER_COMMIT" =~ ^[0-9a-f]{40}$ ]] &&
@@ -113,7 +114,7 @@ fetch_with_budget() {
     ((timeout_ms <= remaining)) || timeout_ms=$remaining
     printf -v timeout '%d.%03d' "$((timeout_ms / 1000))" "$((timeout_ms % 1000))"
     rc=0
-    metadata=$(curl --fail --silent --show-error \
+    metadata=$(curl --disable --fail --silent --show-error \
       --connect-timeout "$CURL_CONNECT_TIMEOUT_SECONDS" --max-time "$timeout" --retry 0 \
       --max-redirs 0 --max-filesize "$R2_PROOF_MAX_RESPONSE_BYTES" \
       --write-out '%{http_code} %{url_effective}' --output "$output" "$@") || rc=$?
@@ -181,11 +182,13 @@ effective_url="$(
   echo "::error::candidate digest does not match reviewed input" >&2
   exit 1
 }
-jq -e --arg version "$VERSION" --arg source "$SOURCE_COMMIT" '
-  type == "object" and .schemaVersion == 1 and
-  .version == $version and .channel == "stable" and
-  .sourceCommit == $source and
-  (.platforms | type == "object" and length == 9)
+jq -es --arg version "$VERSION" --arg source "$SOURCE_COMMIT" '
+  length == 1 and (.[0] |
+    type == "object" and .schemaVersion == 1 and
+    .version == $version and .channel == "stable" and
+    .sourceCommit == $source and
+    (has("sig") | not) and
+    (.platforms | type == "object" and length == 9))
 ' "$candidate" >/dev/null || {
   echo "::error::candidate is not bound to exact stable version/source/9-platform closure" >&2
   exit 1
@@ -197,46 +200,66 @@ GH_PROMPT_DISABLED=1 gh api \
   "repos/$REPOSITORY/actions/workflows/build.yml" > "$workflow_json"
 GH_PROMPT_DISABLED=1 gh api \
   "repos/$REPOSITORY/actions/runs/$BUILD_RUN_ID" > "$run_json"
-workflow_id="$(jq -er '
+workflow_id="$(jq -ers '
+  select(length == 1) | .[0] |
   select(.name == "Build YueLink" and .path == ".github/workflows/build.yml" and
-         .state == "active") | .id | tostring | select(test("^[1-9][0-9]*$"))
+         .state == "active") | .id | tostring | select(test("\\A[1-9][0-9]*\\z"))
 ' "$workflow_json")" || {
   echo "::error::candidate build workflow is not the exact active workflow" >&2
   exit 1
 }
-jq -e \
+jq -es \
   --arg repository "$REPOSITORY" --arg tag "$TAG" \
   --arg builder "$BUILDER_COMMIT" --arg run "$BUILD_RUN_ID" \
   --arg workflow_id "$workflow_id" '
-    (.id | tostring) == $run and ((.workflow_id | tostring) == $workflow_id) and
-    .name == "Build YueLink" and .path == ".github/workflows/build.yml" and
-    .event == "push" and .status == "completed" and .conclusion == "success" and
-    .head_branch == $tag and .head_sha == $builder and
-    .repository.full_name == $repository
+    length == 1 and (.[0] |
+      (.id | tostring) == $run and ((.workflow_id | tostring) == $workflow_id) and
+      .name == "Build YueLink" and .path == ".github/workflows/build.yml" and
+      .event == "push" and .status == "completed" and .conclusion == "success" and
+      .head_branch == $tag and .head_sha == $builder and
+      .repository.full_name == $repository)
   ' "$run_json" >/dev/null || {
   echo "::error::candidate build run is not the exact successful tag/builder run" >&2
   exit 1
 }
 
 # The scoped token is not used until every public release coordinate above has
-# been authenticated; its value is never copied into the proof or logs.
+# been authenticated; pass it through a private curl config file so it never
+# appears in process arguments or command logs.
+case "$CLOUDFLARE_R2_CONFIG_TOKEN" in
+  ""|*[[:cntrl:][:space:]\"\\]*)
+    echo "::error::invalid Cloudflare R2 config token format" >&2
+    exit 2
+    ;;
+esac
 lock_response="$work_dir/lock-response.json"
-fetch_with_budget \
-  "$R2_LOCK_FETCH_BUDGET_SECONDS" \
-  "$R2_LOCK_FETCH_ATTEMPTS" \
-  "$R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS" \
-  "$lock_response" \
-  --proto '=https' --tlsv1.2 \
-  -H "Authorization: Bearer $CLOUDFLARE_R2_CONFIG_TOKEN" \
-  "${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/$R2_ACCOUNT_ID/r2/buckets/$BUCKET/lock" \
-  > /dev/null
-jq -e '
-  .success == true and (.errors | length) == 0 and
-  ([.result.rules[]? | select(
-    .id == "yuelink-release-versioned-indefinite" and
-    .enabled == true and .prefix == "v" and
-    .condition.type == "Indefinite"
-  )] | length) == 1
+lock_url="${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/$R2_ACCOUNT_ID/r2/buckets/$BUCKET/lock"
+lock_auth="$work_dir/cloudflare-auth.cfg"
+printf 'header = "Authorization: Bearer %s"\n' "$CLOUDFLARE_R2_CONFIG_TOKEN" > "$lock_auth"
+chmod 0600 "$lock_auth"
+lock_effective_url="$(
+  fetch_with_budget \
+    "$R2_LOCK_FETCH_BUDGET_SECONDS" \
+    "$R2_LOCK_FETCH_ATTEMPTS" \
+    "$R2_LOCK_FETCH_ATTEMPT_CAP_SECONDS" \
+    "$lock_response" \
+    --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    --config "$lock_auth" \
+    "$lock_url"
+)"
+rm -f "$lock_auth"
+[ "$lock_effective_url" = "$lock_url" ] && [ -s "$lock_response" ] || {
+  echo "::error::R2 lock response redirected or returned no bytes" >&2
+  exit 1
+}
+jq -es '
+  length == 1 and (.[0] |
+    .success == true and (.errors | type == "array" and length == 0) and
+    ([.result.rules[]? | select(
+      .id == "yuelink-release-versioned-indefinite" and
+      .enabled == true and .prefix == "v" and
+      .condition.type == "Indefinite"
+    )] | length) == 1)
 ' "$lock_response" >/dev/null || {
   echo "::error::live indefinite R2 version lock is absent or ambiguous" >&2
   exit 1

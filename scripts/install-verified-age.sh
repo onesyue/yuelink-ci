@@ -22,6 +22,7 @@ fi
 
 dest="${1:-${RUNNER_TEMP:-}/age-bin}"
 [ -n "$dest" ] && [ "$dest" != "/age-bin" ] || fail "destination directory or RUNNER_TEMP is required"
+[ ! -L "$dest" ] || fail "refusing symlinked destination directory: $dest"
 mkdir -p "$dest"
 dest="$(cd -- "$dest" && pwd)"
 
@@ -55,8 +56,9 @@ age_version="$("$PY" "$SCRIPT_DIR/constants.py" AGE_VERSION)"
 release_base="$("$PY" "$SCRIPT_DIR/constants.py" AGE_RELEASE_BASE)"
 expected_sha256="$("$PY" "$SCRIPT_DIR/constants.py" "$hash_key")"
 connect_cfg="$("$PY" "$SCRIPT_DIR/constants.py" CURL_CONNECT_TIMEOUT_SECONDS)"
- transfer_cfg="$("$PY" "$SCRIPT_DIR/constants.py" AGE_DOWNLOAD_MAX_SECONDS)"
+transfer_cfg="$("$PY" "$SCRIPT_DIR/constants.py" AGE_DOWNLOAD_MAX_SECONDS)"
 try_cfg="$("$PY" "$SCRIPT_DIR/constants.py" AGE_DOWNLOAD_ATTEMPTS)"
+max_archive_bytes="$("$PY" "$SCRIPT_DIR/constants.py" AGE_ARCHIVE_MAX_BYTES)"
 
 scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/yuelink-age.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
@@ -65,19 +67,22 @@ asset="age-${age_version}-${norm_os}-${norm_arch}.${fmt}"
 archive="$scratch/$asset"
 asset_url="${release_base}/${age_version}/${asset}"
 
-curl --fail --location --silent --show-error \
+curl --disable --fail --location --silent --show-error \
   --proto '=https' --proto-redir '=https' --tlsv1.2 \
   --connect-timeout "$connect_cfg" \
   --max-time "$transfer_cfg" \
   --retry "$try_cfg" --retry-all-errors \
+  --max-filesize "$max_archive_bytes" \
   --output "$archive" \
-  "$asset_url"
+  -- "$asset_url"
 
-"$PY" - "$archive" "$expected_sha256" "$fmt" "$ext" "$dest" <<'PYEXTRACT'
+"$PY" - "$archive" "$expected_sha256" "$fmt" "$ext" "$dest" "$max_archive_bytes" <<'PYEXTRACT'
 import hashlib
 import os
+import stat
 import sys
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -86,8 +91,14 @@ expected_sha256 = sys.argv[2].strip().lower()
 fmt = sys.argv[3]
 ext = sys.argv[4]
 dest_dir = Path(sys.argv[5])
+archive_cap = int(sys.argv[6])
 
-raw = archive_path.read_bytes()
+if archive_path.is_symlink() or not archive_path.is_file():
+    raise SystemExit("age archive is missing or unsafe")
+with archive_path.open("rb") as handle:
+    raw = handle.read(archive_cap + 1)
+if not raw or len(raw) > archive_cap:
+    raise SystemExit("age archive size is empty or exceeds cap")
 actual_sha256 = hashlib.sha256(raw).hexdigest()
 if len(expected_sha256) != 64 or actual_sha256 != expected_sha256:
     raise SystemExit(
@@ -101,22 +112,28 @@ if fmt == "tar.gz":
     with tarfile.open(archive_path, mode="r:gz") as bundle:
         for member in bundle.getmembers():
             if member.name in wanted:
+                out_name = wanted[member.name]
+                if out_name in extracted:
+                    raise SystemExit(f"duplicate tar member: {member.name}")
                 if not member.isfile():
                     raise SystemExit(f"refusing non-regular tar member: {member.name}")
                 handle = bundle.extractfile(member)
                 if handle is None:
                     raise SystemExit(f"unreadable tar member: {member.name}")
-                extracted[wanted[member.name]] = handle.read()
+                extracted[out_name] = handle.read()
 elif fmt == "zip":
     with zipfile.ZipFile(archive_path, mode="r") as bundle:
         for info in bundle.infolist():
             if info.filename in wanted:
+                out_name = wanted[info.filename]
+                if out_name in extracted:
+                    raise SystemExit(f"duplicate zip member: {info.filename}")
                 if info.is_dir():
                     raise SystemExit(f"refusing directory zip member: {info.filename}")
-                mode = (info.external_attr >> 16) & 0o170000
-                if mode == 0o120000:
-                    raise SystemExit(f"refusing symlink zip member: {info.filename}")
-                extracted[wanted[info.filename]] = bundle.read(info.filename)
+                unix_mode = stat.S_IFMT(info.external_attr >> 16)
+                if unix_mode not in (0, stat.S_IFREG) or (info.external_attr & 0x400):
+                    raise SystemExit(f"refusing non-regular zip member: {info.filename}")
+                extracted[out_name] = bundle.read(info)
 else:
     raise SystemExit(f"unsupported archive format: {fmt}")
 
@@ -128,8 +145,18 @@ for binary_name, payload in extracted.items():
     if not payload:
         raise SystemExit(f"extracted age binary is empty: {binary_name}")
     target = dest_dir / binary_name
-    target.write_bytes(payload)
-    os.chmod(target, 0o755)
+    if target.is_symlink():
+        raise SystemExit(f"refusing symlinked destination binary: {binary_name}")
+    fd, tmp_name = tempfile.mkstemp(dir=dest_dir, prefix=f".{binary_name}.")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+        os.chmod(tmp_path, 0o755)
+        tmp_path.replace(target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 PYEXTRACT
 
 for tool in "age${ext}" "age-keygen${ext}"; do

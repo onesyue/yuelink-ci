@@ -109,23 +109,42 @@ class DesktopChecks(unittest.TestCase):
             "uname": 'echo "Linux x86_64"',
             "python3": """
                 case "$1" in
-                    scripts/constants.py) echo 1 ;;
-                    scripts/brand_literals.py) echo manifest; exit "${URL_RC:-0}" ;;
-                    scripts/verify-update-manifest.py) test -s "$2"; echo verified ;;
+                    scripts/constants.py) echo 1024 ;;
+                    scripts/brand_literals.py)
+                        if [[ ${2-} == ASSET_HOST ]]; then
+                            echo example.invalid
+                        else
+                            echo https://example.invalid/update.json
+                        fi
+                        exit "${URL_RC:-0}" ;;
+                    scripts/verify-update-manifest.py)
+                        [[ $2 == --enforce-expiry ]]
+                        test -s "$3"
+                        echo verified ;;
                     *) exit 91 ;;
                 esac""",
             "curl": """
                 echo fetching >&2
                 while [[ $1 != --output ]]; do shift; done
-                echo "$4" > "$2" """,
+                if [[ $4 == https://example.invalid/update.json ]]; then
+                    echo manifest > "$2"
+                else
+                    echo "$4" > "$2"
+                fi
+                printf '%s' "${CURL_EFFECTIVE_URL:-$4}" """,
             "jq": """
                 case "$2" in
-                    *.url) echo package ;;
+                    *.url) echo https://example.invalid/v1.0.0/YueLink.AppImage ;;
                     *.sha256) printf '%064d' 0 ;;
                     *) echo metadata ;;
                 esac""",
             "sha256sum": 'if [[ $1 == --check ]]; then read -r digest path; test -s "$path"; fi; echo hashed',
-            "stat": "echo size",
+            "stat": """
+                if [[ ${1-} == "--format=%s" ]]; then
+                    wc -c < "$2" | tr -d '[:space:]'
+                else
+                    echo size
+                fi""",
             "sudo": """
                 test -f "${!#}"
                 echo guest

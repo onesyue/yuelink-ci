@@ -129,8 +129,16 @@ jobs:
           TAG: ${{ github.ref_name }}
           SOURCE: ${{ inputs.source_commit }}
           BUILDER: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           ATTESTATION: ${{ inputs.attestation_run_id }}
-        run: python3 .release-builder/scripts/release_candidate.py require "$TAG" "$SOURCE" "$BUILDER" "$ATTESTATION"
+        run: |
+          set -euo pipefail
+          [ "$BUILDER" = "$WORKFLOW_SHA" ] &&
+            [ "$(git -C .release-builder rev-parse HEAD)" = "$WORKFLOW_SHA" ] || {
+            echo "::error::policy builder checkout mismatch: expected=$WORKFLOW_SHA builder=$BUILDER"
+            exit 1
+          }
+          python3 .release-builder/scripts/release_candidate.py require "$TAG" "$SOURCE" "$BUILDER" "$ATTESTATION"
 
       - name: Set up Flutter for release-candidate verification
         if: inputs.tag_kind == 'stable'
@@ -230,6 +238,7 @@ jobs:
 
       - name: Generate .sha256 sidecars + consolidated SHA256SUMS
         run: |
+          set -euo pipefail
           cd dist
           # Per-binary sidecars: kept because the updater-manifest step
           # downstream reads `dist/$file.sha256` to embed hashes in
@@ -237,6 +246,10 @@ jobs:
           # binary sidecars to R2; this job reconstructs the aggregate without
           # downloading roughly 1 GB of binaries.
           for f in *; do
+            if [ -L "$f" ]; then
+              echo "::error::refusing symlink in dist/: $f"
+              exit 1
+            fi
             [ -f "$f" ] || continue
             # Complete releases must use the original metadata checksums.
             # Regenerating them would conceal missing or mismatched pairs.
@@ -245,7 +258,14 @@ jobs:
             esac
             case "$f" in
               *.sha256|*-SHA256SUMS) ;;
-              *) sha256sum "$f" | awk '{print $1}' > "$f.sha256" ;;
+              *)
+                digest="$(sha256sum "$f" | awk '{print $1}')"
+                [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || {
+                  echo "::error::invalid sha256sum output for $f"
+                  exit 1
+                }
+                printf '%s\n' "$digest" > "$f.sha256"
+                ;;
             esac
           done
           # Consolidated checksum file in standard `sha256sum -c` format,
@@ -258,19 +278,30 @@ jobs:
           : > "$SUMS_FILE"
           # 2026-06-01: 二进制不在本地(只下了 .sha256 省带宽), 从 .sha256 sidecar 拼
           # 标准 `sha256sum -c` 格式的 SHA256SUMS(`<hash>  <binary>`)。
+          LC_ALL=C
           for s in YueLink-*.sha256; do
+            if [ -L "$s" ]; then
+              echo "::error::refusing symlink sidecar in dist/: $s"
+              exit 1
+            fi
             [ -f "$s" ] || continue
             case "$s" in
               *-RELEASE-STATUS*.sha256) continue ;;
             esac
             bin="${s%.sha256}"
-            printf '%s  %s\n' "$(tr -d '[:space:]' < "$s")" "$bin" >> "$SUMS_FILE"
+            digest="$(tr -d '[:space:]' < "$s")"
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || {
+              echo "::error::invalid checksum sidecar for $bin"
+              exit 1
+            }
+            printf '%s  %s\n' "$digest" "$bin" >> "$SUMS_FILE"
           done
           echo "=== Generated $SUMS_FILE ==="
           cat "$SUMS_FILE"
 
       - name: Generate release notes
         run: |
+          set -euo pipefail
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d'+' -f1)
           TAG="${GITHUB_REF_NAME}"
           NOTES_FILE=""
@@ -280,20 +311,20 @@ jobs:
           if [ "$TAG_KIND" = "prerelease" ]; then
             VERSION="${TAG#v}"
             TITLE="YueLink v${VERSION} Pre-release"
-            [ -f "docs/releases/${TAG}.md" ] && NOTES_FILE="docs/releases/${TAG}.md"
+            if [ -f "docs/releases/${TAG}.md" ]; then NOTES_FILE="docs/releases/${TAG}.md"; fi
           else
             TITLE="YueLink v${VERSION}"
-            [ -f "docs/releases/v${VERSION}.md" ] && NOTES_FILE="docs/releases/v${VERSION}.md"
+            if [ -f "docs/releases/v${VERSION}.md" ]; then NOTES_FILE="docs/releases/v${VERSION}.md"; fi
           fi
 
           # Resolve previous tag for the Full Changelog link (skip the current
           # one and any `*-pre` variant so stable releases compare to the
           # prior stable tag instead of a prerelease).
-          PREV_TAG=$(git tag --sort=-creatordate \
+          PREV_TAG="$(git tag --sort=-creatordate \
             | grep -E '^v[0-9]' \
             | grep -Fxv "$TAG" \
             | grep -Ev '(^pre$|-pre(\.[0-9]+)?$)' \
-            | sed -n '1p')
+            | sed -n '1p' || true)"
 
           # English twin of NOTES_FILE. A curated Chinese release without its
           # twin is a release error: otherwise every English install silently
@@ -301,7 +332,7 @@ jobs:
           NOTES_FILE_EN=""
           if [ -n "$NOTES_FILE" ]; then
             EN_CANDIDATE="${NOTES_FILE%.md}.en.md"
-            [ -f "$EN_CANDIDATE" ] && NOTES_FILE_EN="$EN_CANDIDATE"
+            if [ -f "$EN_CANDIDATE" ]; then NOTES_FILE_EN="$EN_CANDIDATE"; fi
             if [ -z "$NOTES_FILE_EN" ]; then
               echo "::error::missing English release notes: $EN_CANDIDATE"
               exit 1
@@ -830,10 +861,20 @@ jobs:
           python3 - "$NATIVE_MEDIA_SOURCE_RECEIPT" "$TAG" "$ATTESTED_SOURCE_COMMIT" <<'PYRECEIPT'
           import json, sys
           from pathlib import Path
-          receipt = json.loads(Path(sys.argv[1]).read_text())
-          if not (receipt['tag'] == sys.argv[2] and receipt['source_commit'] == sys.argv[3]
-                  and receipt['repository'] == 'onesyue/yuelink-ci'
-                  and receipt['downloaded_archive_and_sidecar_verified'] is True):
+          def unique_object(pairs):
+              obj = dict(pairs)
+              if len(obj) != len(pairs):
+                  raise SystemExit('Duplicate key in native source receipt')
+              return obj
+          receipt_path = Path(sys.argv[1])
+          if receipt_path.is_symlink() or not receipt_path.is_file():
+              raise SystemExit('Native corresponding source receipt is missing or unsafe')
+          receipt = json.loads(receipt_path.read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+          if not (isinstance(receipt, dict)
+                  and receipt.get('tag') == sys.argv[2]
+                  and receipt.get('source_commit') == sys.argv[3]
+                  and receipt.get('repository') == 'onesyue/yuelink-ci'
+                  and receipt.get('downloaded_archive_and_sidecar_verified') is True):
               raise SystemExit('Native corresponding sources have not been published and verified')
           PYRECEIPT
           bash scripts/ci/promote_in_pipeline.sh "$APP_VERSION"

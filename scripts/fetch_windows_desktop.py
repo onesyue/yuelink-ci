@@ -13,6 +13,8 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
+import urllib.parse
 import zipfile
 import zlib
 from contextlib import redirect_stderr, redirect_stdout
@@ -36,7 +38,11 @@ DEVICE = re.compile(
 def checked_name(item: zipfile.ZipInfo) -> tuple[str, ...]:
     name = item.orig_filename.replace("\\", "/").removesuffix("/")
     parts = tuple(name.split("/"))
-    if stat.S_ISLNK(item.external_attr >> 16) or item.external_attr & 0x400:
+    unix_mode = stat.S_IFMT(item.external_attr >> 16)
+    if (
+        unix_mode not in (0, stat.S_IFREG, stat.S_IFDIR)
+        or item.external_attr & 0x400
+    ):
         raise ValueError("link or reparse point in Windows media")
     for part in parts:
         if (
@@ -51,46 +57,86 @@ def checked_name(item: zipfile.ZipInfo) -> tuple[str, ...]:
 
 def extract_verified(archive: Path, target: Path, *, quiet: bool = False) -> None:
     """Reject aliases and file/directory collisions before creating the tree."""
+    if target.is_symlink() or target.exists():
+        raise ValueError("Windows extraction target already exists")
+    max_total = 4 * LIMITS["DESKTOP_PACKAGE_MAX_BYTES"]
+    chunk_size = LIMITS["DESKTOP_EXTRACT_CHUNK_BYTES"]
     with zipfile.ZipFile(archive) as source:
         seen: set[str] = set()
         files: set[str] = set()
         directories: set[str] = set()
-        payload = []
+        payload: list[tuple[zipfile.ZipInfo, tuple[str, ...]]] = []
         for item in source.infolist():
             parts = checked_name(item)
+            is_dir = item.is_dir() or item.orig_filename.endswith("\\")
+            unix_mode = stat.S_IFMT(item.external_attr >> 16)
+            if is_dir and (item.file_size != 0 or unix_mode == stat.S_IFREG):
+                raise ValueError("invalid Windows directory entry")
+            if not is_dir and unix_mode == stat.S_IFDIR:
+                raise ValueError("invalid Windows file entry")
             key = "/".join(parts).casefold()
             parents = {"/".join(parts[:i]).casefold() for i in range(1, len(parts))}
             if (
                 key in seen
                 or files & parents
-                or (key in directories and not item.is_dir())
+                or (key in directories and not is_dir)
             ):
                 raise ValueError("ambiguous Windows archive paths")
             seen.add(key)
             directories.update(parents)
-            if item.is_dir():
+            if is_dir:
                 directories.add(key)
             else:
                 files.add(key)
-                payload.append((item, target.joinpath(*parts)))
+                payload.append((item, parts))
         if not REQUIRED <= files:
             raise ValueError("incomplete Windows payload")
-        if (
-            sum(item.file_size for item, _ in payload)
-            > 4 * LIMITS["DESKTOP_PACKAGE_MAX_BYTES"]
-        ):
+        if sum(item.file_size for item, _ in payload) > max_total:
             raise ValueError("unexpected Windows payload size")
-        target.mkdir()
-        for item, path in payload:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with source.open(item) as data, path.open("xb") as output:
-                shutil.copyfileobj(data, output)
+        staging = Path(tempfile.mkdtemp(dir=target.parent, prefix=".yuelink-portable-"))
+        total_written = 0
+        try:
+            for item, parts in payload:
+                path = staging.joinpath(*parts)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                entry_written = 0
+                with source.open(item) as data, path.open("xb") as output:
+                    while chunk := data.read(chunk_size):
+                        entry_written += len(chunk)
+                        total_written += len(chunk)
+                        if entry_written > item.file_size or total_written > max_total:
+                            raise ValueError("unexpected Windows payload size")
+                        output.write(chunk)
+                if entry_written != item.file_size:
+                    raise ValueError("Windows payload size mismatch")
+            staging.rename(target)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
         if not quiet:
             print(f"Validated portable tree files={len(files)}")
 
 
+def _require_asset_url(url: str) -> None:
+    asset_host = runpy.run_path(str(HERE / "brand_literals.py"))["ASSET_HOST"]
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != asset_host
+        or parsed.username
+        or parsed.password
+        or parsed.port is not None
+        or parsed.query
+        or parsed.fragment
+        or not parsed.path.startswith("/")
+    ):
+        raise ValueError("response redirected outside the reviewed CDN origin")
+
+
 def fetch(url: str, path: Path, cap: int) -> None:
-    subprocess.run(
+    if path.is_symlink():
+        raise ValueError("unsafe Windows media destination")
+    completed = subprocess.run(
         [
             "curl.exe",
             "--disable",
@@ -113,16 +159,20 @@ def fetch(url: str, path: Path, cap: int) -> None:
             str(LIMITS["DESKTOP_FETCH_RETRY_BUDGET_SECONDS"]),
             "--max-filesize",
             str(cap),
+            "--write-out",
+            "%{url_effective}",
             "--output",
             str(path),
             "--",
             url,
         ],
         check=True,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        text=True,
     )
-    if not 0 < path.stat().st_size <= cap:
+    _require_asset_url(completed.stdout.strip())
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= cap:
         raise ValueError("invalid Windows media length")
 
 
@@ -154,7 +204,12 @@ def _packages(work: Path, variant: str, *, quiet: bool) -> dict:
     raw = live.read_bytes()
     policy = runpy.run_path(str(HERE / "verify-update-manifest.py"))
     manifest = policy["verify"](raw, valid_at=datetime.now(timezone.utc))
-    if raw != policy["MINIMUM_MANIFEST"].read_bytes():
+    floor_path = Path(policy["MINIMUM_MANIFEST"])
+    if floor_path.is_symlink() or not floor_path.is_file():
+        raise ValueError("reviewed release fixture is missing or unsafe")
+    with floor_path.open("rb") as floor_stream:
+        floor_raw = floor_stream.read(LIMITS["MAX_UPDATE_MANIFEST_BYTES"] + 1)
+    if len(floor_raw) > LIMITS["MAX_UPDATE_MANIFEST_BYTES"] or raw != floor_raw:
         raise ValueError("live manifest differs from the reviewed release")
     if not isinstance(manifest, dict) or not isinstance(
         manifest.get("platforms"), dict

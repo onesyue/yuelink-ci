@@ -45,7 +45,7 @@ fi
 script_dir="$(dirname -- "${BASH_SOURCE[0]}")"
 CDPATH='' cd -- "$script_dir/.."
 fixture=tests/fixtures/update-manifest-v1.json
-if [[ ! -f "$fixture" || ! -r "$fixture" ]]; then
+if [[ -L "$fixture" || ! -f "$fixture" || ! -r "$fixture" ]]; then
   printf 'Missing or unreadable fixture: %s\n' "$fixture" >&2
   exit 2
 fi
@@ -66,18 +66,29 @@ guest_seconds="$(python3 scripts/constants.py DESKTOP_GUEST_TIMEOUT_SECONDS)"
 kill_seconds="$(python3 scripts/constants.py DESKTOP_GUEST_KILL_AFTER_SECONDS)"
 
 fetch() {
-  curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+  local effective_url size max_bytes=$3
+  effective_url="$(curl --disable --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
     --tlsv1.2 --connect-timeout "$connect" --max-time "$fetch_seconds" \
     --retry "$retries" --retry-max-time "$retry_seconds" \
-    --max-filesize "$3" --output "$2" -- "$1"
+    --max-filesize "$max_bytes" --write-out '%{url_effective}' --output "$2" -- "$1")"
+  [[ "$effective_url" == "https://${asset_host}/"* ]] &&
+    [[ "$effective_url" != *"?"* && "$effective_url" != *"#"* ]] || {
+    echo "Untrusted redirect target while fetching release payload" >&2
+    return 1
+  }
+  [[ ! -L "$2" && -f "$2" ]]
+  size="$(stat --format='%s' "$2")"
+  (( size > 0 && size <= max_bytes ))
 }
 
 stage='manifest-url'
+asset_host="$(python3 scripts/brand_literals.py ASSET_HOST)"
+[[ "$asset_host" =~ ^[A-Za-z0-9.-]+$ ]]
 manifest_url="$(python3 scripts/brand_literals.py URL_UPDATE_MANIFEST)"
 stage='fetch-manifest'
 fetch "$manifest_url" "$manifest" "$manifest_bytes"
 stage='verify-manifest'
-python3 scripts/verify-update-manifest.py "$manifest"
+python3 scripts/verify-update-manifest.py --enforce-expiry "$manifest"
 cmp -- "$manifest" "$fixture"
 sha256sum "$manifest"
 jq -e '{version,sourceCommit,package:.platforms["linux-amd64-appimage"]}' "$manifest"
