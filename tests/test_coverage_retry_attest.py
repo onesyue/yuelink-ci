@@ -379,14 +379,17 @@ class CoverageJoinAndAttestTests(unittest.TestCase):
         for idx, expired in enumerate((None, 0, "false", False)):
             with self.subTest(expired=expired):
                 selector = load("select-source-reuse-artifact")
-                flutter = {"name": "source-reuse-flutter-9-1", "expired": False}
-                service = {"name": "source-reuse-service-9-1", "expired": False}
+                flutter = {"id": 1, "name": "source-reuse-flutter-9-1", "expired": False}
+                service = {"id": 2, "name": "source-reuse-service-9-1", "expired": False}
                 pages = self.tmp_path / f"pages-{idx}"
                 pages.write_text(
                     json.dumps(
                         [
                             {"total_count": 3, "artifacts": [flutter, service]},
-                            {"total_count": 3, "artifacts": [flutter | {"expired": expired}]},
+                            {
+                                "total_count": 3,
+                                "artifacts": [flutter | {"id": 3, "expired": expired}],
+                            },
                         ]
                     )
                 )

@@ -58,12 +58,12 @@ def flatten_pages(pages: object) -> list[dict[str, object]]:
         for item in page_artifacts:
             if not isinstance(item, dict):
                 raise SelectionError("artifact entry is not an object")
-            # A repeated row can hide a missing artifact even with a stable total.
-            if "id" in item:
-                ident = item["id"]
-                if type(ident) is not int or ident <= 0 or ident in seen_ids:
-                    raise SelectionError("制品编号无效或重复")
-                seen_ids.add(ident)
+            # Every row needs its own positive id. An anonymous or repeated
+            # row can pad total_count and hide a receipt from this run.
+            ident = item.get("id")
+            if type(ident) is not int or ident <= 0 or ident in seen_ids:
+                raise SelectionError("制品编号无效或重复")
+            seen_ids.add(ident)
             artifacts.append(item)
         if len(page_artifacts) == 0 and len(artifacts) != total:
             raise SelectionError("artifact page ended before total_count")
