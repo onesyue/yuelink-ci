@@ -306,11 +306,34 @@ def _parse_gitlinks(stdout: str) -> dict[str, str]:
     return found
 
 
+def _absolute_git_dir(repo: Path) -> Path | None:
+    result = _run_git(("rev-parse", "--absolute-git-dir"), repo=repo)
+    if result is None or result.returncode != 0:
+        return None
+    raw = (result.stdout or "").strip()
+    if not raw or "\n" in raw or raw.startswith("-"):
+        return None
+    try:
+        return Path(raw).resolve()
+    except OSError:
+        return None
+
+
 def _locate_submodule(parent: Path, path: str) -> tuple[Path, bool] | None:
+    """Return a submodule worktree or git dir. An empty core directory is not one.
+
+    `git -C core/mihomo` walks up into the parent when that directory has no
+    repository of its own. The parent git dir must not be read as submodule history.
+    """
+    parent_git = _absolute_git_dir(parent)
+    if parent_git is None:
+        return None
     worktree = parent / path
     probe = _run_git(("rev-parse", "--is-inside-work-tree"), repo=worktree)
     if probe is not None and probe.returncode == 0 and probe.stdout.strip() == "true":
-        return worktree, False
+        worktree_git = _absolute_git_dir(worktree)
+        if worktree_git is not None and worktree_git != parent_git:
+            return worktree, False
     located = _run_git(("rev-parse", "--git-path", f"modules/{path}"), repo=parent)
     if located is None or located.returncode != 0:
         return None
@@ -321,6 +344,12 @@ def _locate_submodule(parent: Path, path: str) -> tuple[Path, bool] | None:
     if not candidate.is_absolute():
         candidate = parent / candidate
     if candidate.is_dir() and (candidate / "HEAD").is_file():
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return None
+        if resolved == parent_git:
+            return None
         return candidate, True
     return None
 
@@ -347,7 +376,8 @@ def _commit_present(location: Path, use_git_dir: bool, sha: str) -> bool | None:
 
 
 def _is_ancestor(location: Path, use_git_dir: bool, pin: str, available: str) -> bool | None:
-    args = ("merge-base", "--is-ancestor", pin, available)
+    # A commit-graph can answer --is-ancestor after the linking object is gone.
+    args = ("-c", "core.commitGraph=false", "merge-base", "--is-ancestor", pin, available)
     result = _run_git(args, git_dir=location) if use_git_dir else _run_git(args, repo=location)
     if result is None:
         return None
