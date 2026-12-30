@@ -629,6 +629,76 @@ class MihomoHistoryAndFloorTests(unittest.TestCase):
         with self.assertRaisesRegex(self.checker.CompatError, "history unavailable"):
             self.checker.check_source_root(parent, floor_path=self.floor_path())
 
+    def test_empty_core_directory_is_not_parent_history(self) -> None:
+        parent = self.root / "parent-with-history"
+        git(self.fork["mihomo"], "clone", "--no-hardlinks", str(self.fork["mihomo"]), str(parent))
+        write_json(parent / "docs/governance/mihomo-fork-ledger.json", self.fork["ledger"])
+        (parent / "core" / "mihomo").mkdir(parents=True)
+        git(
+            parent,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"160000,{self.fork['pin']},core/mihomo",
+        )
+        walked = parent / "core" / "mihomo"
+        self.assertEqual(git(walked, "rev-parse", "--is-inside-work-tree").stdout.strip(), "true")
+        self.assertEqual(
+            git(walked, "rev-parse", "--absolute-git-dir").stdout.strip(),
+            git(parent, "rev-parse", "--absolute-git-dir").stdout.strip(),
+        )
+        self.assertEqual(
+            git(
+                walked, "merge-base", "--is-ancestor", self.fork["base"], self.fork["pin"], check=False,
+            ).returncode,
+            0,
+        )
+        with self.assertRaises(self.checker.CompatError) as caught:
+            self.checker.check_source_root(parent, floor_path=self.floor_path())
+        message = str(caught.exception)
+        self.assertIn("history unavailable", message)
+        self.assertIn("not a git repository", message)
+        self.assertNotIn("behind", message)
+        self.assertEqual(caught.exception.reason, "history_unavailable")
+
+    def test_commit_graph_missing_link_is_history_unavailable(self) -> None:
+        parent = populated_source(self.root / "graph", self.fork)
+        checkout = parent / "core" / "mihomo"
+        git(checkout, "config", "gc.auto", "0")
+        git(checkout, "commit-graph", "write", "--reachable")
+        missing = self.fork["records"][0]["sha"]
+        obj = checkout / ".git" / "objects" / missing[:2] / missing[2:]
+        self.assertTrue(obj.is_file(), obj)
+        obj.unlink()
+        gone = git(checkout, "cat-file", "-e", f"{missing}^{{commit}}", check=False)
+        self.assertNotEqual(gone.returncode, 0, gone.stderr)
+        lied = git(
+            checkout,
+            "merge-base",
+            "--is-ancestor",
+            self.fork["base"],
+            self.fork["pin"],
+            check=False,
+        )
+        self.assertEqual(lied.returncode, 0, lied.stderr)
+        honest = git(
+            checkout,
+            "-c",
+            "core.commitGraph=false",
+            "merge-base",
+            "--is-ancestor",
+            self.fork["base"],
+            self.fork["pin"],
+            check=False,
+        )
+        self.assertNotEqual(honest.returncode, 0, honest.stderr)
+        with self.assertRaises(self.checker.CompatError) as caught:
+            self.checker.check_source_root(parent, floor_path=self.floor_path())
+        message = str(caught.exception)
+        self.assertIn("history unavailable", message)
+        self.assertNotIn("behind", message)
+        self.assertEqual(caught.exception.reason, "history_unavailable")
+
     def test_source_diff_checks_history_and_floor_before_reporting_a_rename(self) -> None:
         previous = self.root / "previous.json"
         write_json(previous, {**self.fork["ledger"], "config_keys": ["tun.old"]})

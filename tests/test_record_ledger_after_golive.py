@@ -410,6 +410,95 @@ class RecordLedgerAfterGoLive(unittest.TestCase):
         self.assertIn("exit 1", hook)
         self.assertNotIn("YUETO_ROOT:-}", hook)
 
+    def test_commit_graph_missing_link_fails_land_ancestry_check(self) -> None:
+        yueto = self.dir / "yueto"
+        self.g(yueto, "config", "gc.auto", "0")
+        self.set_ledger("1.3.209")
+        self.git("push", "-q", "origin", "master")
+        origin_head = self.g(yueto, "rev-parse", "origin/master")
+        self.set_ledger("1.3.210")
+        middle = self.g(yueto, "rev-parse", "HEAD")
+        self.set_ledger("1.3.211")
+        tip = self.g(yueto, "rev-parse", "HEAD")
+        self.g(yueto, "commit-graph", "write", "--reachable")
+        obj = yueto / ".git" / "objects" / middle[:2] / middle[2:]
+        self.assertTrue(obj.is_file(), obj)
+        obj.unlink()
+        gone = subprocess.run(
+            ["git", "-C", str(yueto), "cat-file", "-e", f"{middle}^{{commit}}"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(gone.returncode, 0, gone.stderr)
+        lied = subprocess.run(
+            ["git", "-C", str(yueto), "merge-base", "--is-ancestor", origin_head, tip],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(lied.returncode, 0, lied.stderr)
+        ran = self.run_script("1.3.211", raw=self.signed("1.3.211"), arg="1.3.211", RECORDER_SETS="")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.origin_ledger(), "1.3.209")
+        self.assertFalse(self.yt_log.exists())
+
+    def test_commit_graph_missing_link_fails_post_push_readback(self) -> None:
+        yueto = self.dir / "yueto"
+        self.g(yueto, "config", "gc.auto", "0")
+        self.set_ledger("1.3.210")
+        self.git("push", "-q", "origin", "master")
+        stub = yueto / "scripts/yt-push"
+        stub.write_text(
+            '#!/bin/bash\nset -euo pipefail\nwt=""\n'
+            'while [ $# -gt 0 ]; do [ "$1" = --worktree ] && wt="$2"; shift; done\n'
+            'echo "$wt" >> "$YT_LOG"\n'
+            'git -C "$wt" push -q origin HEAD:master\n'
+            'case "$wt" in\n'
+            '  */yueto)\n'
+            '    other="$(mktemp -d)"\n'
+            '    git clone -q "$ORIGIN_YUETO" "$other"\n'
+            '    git -C "$other" config user.email t@example.invalid\n'
+            '    git -C "$other" config user.name t\n'
+            '    git -C "$other" config gpg.format openpgp\n'
+            '    git -C "$other" config user.signingkey "$TEST_FPR"\n'
+            '    printf "m\\n" > "$other/m.txt"\n'
+            '    git -C "$other" add -- m.txt\n'
+            '    git -C "$other" commit -q -S -m middle\n'
+            '    mid="$(git -C "$other" rev-parse HEAD)"\n'
+            '    printf "t\\n" > "$other/t.txt"\n'
+            '    git -C "$other" add -- t.txt\n'
+            '    git -C "$other" commit -q -S -m tip\n'
+            '    git -C "$other" push -q origin HEAD:master\n'
+            '    git -C "$wt" fetch -q --no-tags origin master\n'
+            '    git -C "$wt" commit-graph write --reachable\n'
+            '    rm -f "$wt/.git/objects/${mid:0:2}/${mid:2}"\n'
+            '    rm -rf "$other"\n'
+            '    ;;\n'
+            'esac\n'
+        )
+        stub.chmod(0o755)
+        ran = self.run_script(
+            "1.3.211",
+            raw=self.signed("1.3.211"),
+            arg="1.3.211",
+            ORIGIN_YUETO=str(self.origin_yueto),
+            TEST_FPR=self.fingerprint,
+        )
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("is not on origin/master after yt-push", ran.stderr)
+        lied = subprocess.run(
+            ["git", "-C", str(yueto), "merge-base", "--is-ancestor", "HEAD", "origin/master"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(lied.returncode, 0, lied.stderr)
+
+    def test_all_merge_base_calls_disable_commit_graph(self) -> None:
+        lines = [
+            line.strip()
+            for line in SCRIPT.read_text(encoding="utf-8").splitlines()
+            if "merge-base" in line and not line.lstrip().startswith("#")
+        ]
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertIn("-c core.commitGraph=false", line)
+
 
 if __name__ == "__main__":
     unittest.main()
