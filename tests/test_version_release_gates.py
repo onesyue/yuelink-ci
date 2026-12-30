@@ -322,21 +322,44 @@ class DriftTests(unittest.TestCase):
                                    '--no-fetch', '--manifest-file', str(manifest)], text=True, capture_output=True)
 
     def test_clean_or_recent_source_passes(self):
-        for age in (None, 3600):
-            result = self.run_drift(age=age)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('yuelink master sha:', result.stdout)
-            self.assertIn('pubspec version: 1.2.4', result.stdout)
+        clean = self.run_drift(age=None)
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.assertNotIn('WARN', clean.stderr)
+        self.assertIn('yuelink master sha:', clean.stdout)
+        self.assertIn('pubspec version: 1.2.4', clean.stdout)
+
+        recent = self.run_drift(age=3600)
+        self.assertEqual(recent.returncode, 0, recent.stderr)
+        self.assertIn(
+            'release drift: WARN: shipped source changed and remains untagged within 24h',
+            recent.stderr,
+        )
+        self.assertIn('yuelink master sha:', recent.stdout)
+        self.assertIn('pubspec version: 1.2.4', recent.stdout)
+
+    def test_exactly_24h_stays_on_the_warn_side_of_the_boundary(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('release_drift_boundary', ROOT / 'scripts/release_drift.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        window = module._LIMITS['UNTAGGED_SHIPPED_SOURCE_SECONDS']
+        self.assertEqual(module._source_reasons('v1.2.3', 1_000_000, 1_000_000 + window), ['untagged_recent'])
+        self.assertEqual(module._source_reasons('v1.2.3', 1_000_000, 1_000_000 + window + 1), ['untagged_overdue'])
 
     def test_old_source_fails(self):
         result = self.run_drift(age=86401)
         self.assertEqual(result.returncode, 1)
         self.assertIn('more than 24h', result.stderr)
+        self.assertNotIn('WARN', result.stderr)
 
     def test_channel_mismatch_fails(self):
         result = self.run_drift(channel='1.2.2')
         self.assertEqual(result.returncode, 1)
         self.assertIn('channel differs', result.stderr)
+        recent = self.run_drift(channel='1.2.2', age=3600)
+        self.assertEqual(recent.returncode, 1)
+        self.assertIn('channel differs', recent.stderr)
+        self.assertNotIn('WARN', recent.stderr)
 
     def test_missing_history_or_malformed_channel_is_unknown(self):
         for broken in ('history', 'manifest'):

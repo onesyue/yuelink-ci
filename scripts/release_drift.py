@@ -194,6 +194,11 @@ def main():
             failures.append('shipped source changed without a pubspec version bump')
         for failure in failures:
             print('release drift: FAIL: ' + failure, file=sys.stderr)
+        if not failures and 'untagged_recent' in reasons:
+            print(
+                'release drift: WARN: shipped source changed and remains untagged within 24h',
+                file=sys.stderr,
+            )
         return int(bool(failures))
     except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError, subprocess.SubprocessError):
         # Do not print transport exceptions, which can contain credential URLs.
