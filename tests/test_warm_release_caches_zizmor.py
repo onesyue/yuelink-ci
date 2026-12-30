@@ -66,7 +66,7 @@ class WarmReleaseCachesZizmorTest(unittest.TestCase):
             " ".join(match[1].split()),
             "!cancelled() && github.ref == 'refs/heads/master' && "
             "((github.event_name == 'workflow_dispatch' && inputs.version == '' && inputs.source_commit != '') || "
-            "(github.event_name == 'schedule' && github.event.schedule == '17 2 * * *' && "
+            "(github.event_name == 'schedule' && github.event.schedule == '17 1 * * *' && "
             "needs.manifest_check.result == 'success' && needs.manifest_check.outputs.promoted_source != ''))",
         )
         self.assertIn("\n  warm:\n    if: github.ref == 'refs/heads/master'\n", self.workflow)

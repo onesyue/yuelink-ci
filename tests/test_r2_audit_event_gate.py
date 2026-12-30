@@ -56,6 +56,7 @@ class R2AuditEventGateTests(unittest.TestCase):
         # A tag build is a push event; there is no separate "tag" event.
         self.assertTrue(admitted(expression, 'schedule', '', '', schedule='30 18 * * *'))
         self.assertFalse(admitted(expression, 'schedule', '', '', schedule='17 2 * * *'))
+        self.assertFalse(admitted(expression, 'schedule', '', '', schedule='17 1 * * *'))
         self.assertTrue(admitted(expression, 'workflow_dispatch', '', '', version=''))
         self.assertFalse(admitted(expression, 'workflow_dispatch', '', '', version='1.2.3'))
         self.assertFalse(admitted(
