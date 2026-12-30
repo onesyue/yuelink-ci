@@ -378,7 +378,7 @@ class DriftTests(unittest.TestCase):
             with patch('sys.argv', ['release_drift', '/unused', '--manifest-file', manifest.name]), \
                  patch.object(module.subprocess, 'run', side_effect=fake_run):
                 self.assertEqual(module.main(), 0)
-        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(len(calls), 3)
         fetch_cmd, fetch_kwargs = calls[0]
         self.assertEqual(
             fetch_cmd,
@@ -392,6 +392,23 @@ class DriftTests(unittest.TestCase):
             ],
         )
         self.assertEqual(fetch_kwargs.get('timeout'), 120)
+        local_git = [
+            (cmd, kwargs) for cmd, kwargs in calls if cmd[:1] == ['git'] and 'fetch' not in cmd
+        ]
+        self.assertTrue(local_git)
+        for cmd, kwargs in local_git:
+            self.assertNotIn('fetch', cmd)
+            self.assertNotIn('https://', ' '.join(cmd))
+            self.assertEqual(kwargs.get('timeout'), module._CORE_PIN_GIT_TIMEOUT_SECONDS)
+            self.assertIs(kwargs.get('stdin'), subprocess.DEVNULL)
+        version_calls = [cmd for cmd, _kwargs in calls if cmd[:1] == ['bash']]
+        self.assertEqual(version_calls, [[
+            'bash',
+            str(Path('/unused').resolve() / 'scripts/check-version-bump.sh'),
+            '--ref',
+            'refs/remotes/origin/master',
+            '--report-json',
+        ]])
 
 
 class SourceServiceIntegrationTests(unittest.TestCase):

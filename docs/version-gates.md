@@ -67,10 +67,22 @@ and exit 1. `--no-fetch` and `--manifest-file <json>` support explicitly offline
 checks; their results do not establish current live state. The source checkout
 must contain the version gate implementation.
 
+The same command reports every `core/` gitlink from the checked parent history.
+It prints the pinned SHA, the submodule's checked `refs/remotes/origin/master`
+SHA when that ref is already local, whether the pin is an ancestor, and a
+status: `current`, `behind`, `not_ancestor`, `pin_missing`, `history_missing`,
+`available_missing`, `unrecorded`, or `unknown`. `behind` means the checked
+upstream master has moved past the pin. That is a review signal. It does not
+fail this command and does not block a release. A pin or upstream commit that
+is absent from the checked local history is reported as missing. The monitor
+does not fetch the submodule. `--no-fetch` uses whatever parent and submodule
+history is already present.
+
 Targeted regression command:
 
 ```bash
-python3 -m unittest discover -s tests -p test_version_release_gates.py -v
+python3 -m unittest discover -s tests -p 'test_version_release_gates.py' -v
+python3 -m unittest discover -s tests -p 'test_core_pin_drift.py' -v
 ```
 
 The offline suite includes real OpenPGP and SSH signatures and a service-only
