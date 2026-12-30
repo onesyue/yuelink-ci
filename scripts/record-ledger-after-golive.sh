@@ -193,11 +193,11 @@ land() {
   fetch_master "$repo"
   origin_head="$(git -C "$repo" rev-parse origin/master)"
   [ "$head" = "$origin_head" ] && return 0
-  if ! git -C "$repo" merge-base --is-ancestor "$origin_head" "$head"; then
+  if ! git -C "$repo" -c core.commitGraph=false merge-base --is-ancestor "$origin_head" "$head"; then
     # origin/master moved after the record commit: replay only this release's
     # ledger/floor commits on top of it (signed), never merge or force.
     local base c
-    base="$(git -C "$repo" merge-base "$origin_head" "$head")"
+    base="$(git -C "$repo" -c core.commitGraph=false merge-base "$origin_head" "$head")"
     stray="$(only_paths_changed "$repo" "$base..$head" "$kind")" ||
       fail "$label: $repo diverged from origin/master with changes outside the $label paths ($stray)"
     all_signed "$repo" "$base..$head" || fail "$label: an unlanded commit in $repo is not signed"
@@ -207,7 +207,7 @@ land() {
       fail "$label: $repo has local changes; cannot replay onto origin/master"
     git -C "$repo" reset -q --keep "$base" || fail "$label: cannot move $repo back to its base"
     git -C "$repo" merge -q --ff-only origin/master || fail "$label: cannot fast-forward $repo to origin/master"
-    for c in $(git -C "$repo" rev-list --reverse "$base..$head"); do
+    for c in $(git -C "$repo" -c core.commitGraph=false rev-list --reverse "$base..$head"); do
       git -C "$repo" cherry-pick -S "$c" >/dev/null 2>&1 || {
         git -C "$repo" cherry-pick --abort >/dev/null 2>&1 || true
         fail "$label: replaying ${c:0:12} onto origin/master failed"
@@ -231,7 +231,7 @@ land() {
       -c "http.lowSpeedTime=$GIT_HTTP_LOW_SPEED_TIME_SECONDS" \
       ls-remote origin "refs/heads/$lane" | awk '{print $1}')"
     if [ "$remote_lane" != "$head" ]; then
-      [ -z "$remote_lane" ] || git -C "$repo" merge-base --is-ancestor "$remote_lane" "$head" ||
+      [ -z "$remote_lane" ] || git -C "$repo" -c core.commitGraph=false merge-base --is-ancestor "$remote_lane" "$head" ||
         fail "$label: remote $lane points at ${remote_lane:0:12}, not an ancestor of ${head:0:12}; refusing"
       git -C "$repo" push -q origin "$head:refs/heads/$lane" || fail "$label: cannot push $lane"
     fi
@@ -239,7 +239,7 @@ land() {
   fi
   "$yt_push" --worktree "$repo" || fail "$label: signed yt-push of $repo refused"
   fetch_master "$repo"
-  git -C "$repo" merge-base --is-ancestor "$head" origin/master ||
+  git -C "$repo" -c core.commitGraph=false merge-base --is-ancestor "$head" origin/master ||
     fail "$label: ${head:0:12} is not on origin/master after yt-push"
 }
 
@@ -267,7 +267,7 @@ sync_master() { # sync_master REPO : fast-forward a clean master checkout to ori
   head="$(git -C "$repo" rev-parse HEAD)"
   origin_head="$(git -C "$repo" rev-parse origin/master)"
   [ "$head" = "$origin_head" ] && return 0
-  if git -C "$repo" merge-base --is-ancestor "$head" "$origin_head" 2>/dev/null; then
+  if git -C "$repo" -c core.commitGraph=false merge-base --is-ancestor "$head" "$origin_head" 2>/dev/null; then
     [ "$(git -C "$repo" symbolic-ref -q --short HEAD || true)" = master ] ||
       fail "$repo is behind origin/master and not on master; update it first"
     [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] ||

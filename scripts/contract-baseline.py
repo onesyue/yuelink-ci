@@ -69,8 +69,10 @@ def validate_baseline(source: Path, baseline: str, reviewed_version: str | None 
     env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
 
     def git(*args: str) -> str:
+        # A commit-graph can report ancestry after the linking object is gone.
         return subprocess.check_output(
-            ["git", *args], cwd=source, env=env, stderr=subprocess.PIPE, text=True,
+            ["git", "-c", "core.commitGraph=false", *args],
+            cwd=source, env=env, stderr=subprocess.PIPE, text=True,
         ).rstrip("\n")
 
     def object_id(revision: str) -> str:
