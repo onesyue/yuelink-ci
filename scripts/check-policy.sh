@@ -41,9 +41,10 @@ resolve_yuelink_repo() {
 }
 
 run_quick_git() {
-  local base_ref='' mb='' f base hit count need_all_workflows=0 need_flag_check=0 need_wf_security=0
+  local base_ref='' mb='' f base need_all_workflows=0 need_flag_check=0 need_wf_security=0
+  local file_added=0 raw_stem='' stem=''
   local -a changed_files=() changed_sh=() changed_wf=()
-  local -a selected_tests=() hits=()
+  local -a selected_tests=()
 
   if git rev-parse --verify -q origin/master >/dev/null 2>&1; then
     base_ref=origin/master
@@ -64,18 +65,123 @@ run_quick_git() {
   )
 
   add_unique_test() {
-    local candidate=$1 existing
-    [[ -f $candidate ]] || return 0
+    local candidate=$1 existing rest module path
+    local -a kept=()
     if [[ $candidate == tests/test_*.py && ${candidate#tests/} == "${candidate##*/}" ]]; then
+      [[ -f $candidate ]] || return 0
+      module=${candidate#tests/}
+      module=${module%.py}
       for existing in ${selected_tests[@]+"${selected_tests[@]}"}; do
-        [[ $existing == "$candidate" ]] && return 0
+        [[ $existing == "tests.${module}."* ]] && continue
+        kept+=("$existing")
       done
-      selected_tests+=("$candidate")
+      selected_tests=()
+      for existing in ${kept[@]+"${kept[@]}"}; do
+        selected_tests+=("$existing")
+      done
+    elif [[ $candidate == tests.test_*.* ]]; then
+      rest=${candidate#tests.}
+      [[ $rest == *.* && ${rest#*.} != *.* ]] || return 0
+      [[ ${rest#*.} =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 0
+      module=${rest%%.*}
+      path="tests/${module}.py"
+      [[ -f $path ]] || return 0
+    else
+      return 0
     fi
+    for existing in ${selected_tests[@]+"${selected_tests[@]}"}; do
+      [[ $existing == "$candidate" ]] && return 0
+    done
+    selected_tests+=("$candidate")
+  }
+
+  note_added() {
+    local before=${#selected_tests[@]}
+    add_unique_test "$1"
+    if (( ${#selected_tests[@]} > before )); then
+      file_added=1
+    fi
+  }
+
+  # Imports name modules without ".py". Key fixtures share a file with the
+  # cases that exercise a script, so an excluded file contributes only the
+  # classes whose body names this basename.
+  select_mentions() {
+    local needle=$1 hit existing
+    local -a normal=() incidental=()
+    local classes='' cls='' module='' hit_selected=0
+    [[ ${#needle} -ge 4 ]] || return 0
+    while IFS= read -r hit; do
+      [[ -n $hit ]] || continue
+      if grep -Eq -- '--quick-generate-key|FAKE_ACTIONLINT|test_shell_scripts_have_no_shellcheck_warnings' "$hit"; then
+        incidental+=("$hit")
+      else
+        normal+=("$hit")
+      fi
+    done < <(grep -rlF -- "$needle" tests 2>/dev/null | grep -E '^tests/test_[^/]+\.py$' || true)
+    if (( ${#normal[@]} > 0 && ${#normal[@]} <= 12 )); then
+      for hit in "${normal[@]}"; do
+        note_added "$hit"
+      done
+    fi
+    if (( ${#incidental[@]} == 0 )); then
+      return 0
+    fi
+    for hit in "${incidental[@]}"; do
+      hit_selected=0
+      if (( ${#selected_tests[@]} )); then
+        for existing in "${selected_tests[@]}"; do
+          [[ $existing == "$hit" ]] && hit_selected=1
+        done
+      fi
+      if (( hit_selected )); then
+        continue
+      fi
+      classes=$(python3 - "$hit" "$needle" <<'PY'
+import ast
+import pathlib
+import sys
+
+path, needle = sys.argv[1], sys.argv[2]
+try:
+    source = pathlib.Path(path).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+except (OSError, SyntaxError, UnicodeDecodeError):
+    raise SystemExit(0)
+lines = source.splitlines()
+for node in tree.body:
+    if not isinstance(node, ast.ClassDef) or not node.name.isidentifier():
+        continue
+    end = node.end_lineno or node.lineno
+    chunk = "\n".join(lines[node.lineno - 1:end])
+    if needle not in chunk:
+        continue
+    bases = []
+    for base in node.bases:
+        if isinstance(base, ast.Name):
+            bases.append(base.id)
+        elif isinstance(base, ast.Attribute):
+            bases.append(base.attr)
+    has_test = any(
+        isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_")
+        for item in node.body
+    )
+    if "TestCase" in bases or has_test:
+        print(node.name)
+PY
+) || return 1
+      module=${hit#tests/}
+      module=${module%.py}
+      while IFS= read -r cls; do
+        [[ -n $cls ]] || continue
+        note_added "tests.${module}.${cls}"
+      done <<< "$classes"
+    done
   }
 
   if (( ${#changed_files[@]} )); then
     for f in "${changed_files[@]}"; do
+      file_added=0
       case $f in
         *.sh) changed_sh+=("$f") ;;
       esac
@@ -96,17 +202,19 @@ run_quick_git() {
       fi
       base=$(basename -- "$f")
       [[ ${#base} -ge 4 ]] || continue
-      hits=()
-      while IFS= read -r hit; do
-        [[ -n $hit ]] || continue
-        grep -Eq -- '--quick-generate-key|FAKE_ACTIONLINT|test_shell_scripts_have_no_shellcheck_warnings' "$hit" && continue
-        hits+=("$hit")
-      done < <(grep -rlF -- "$base" tests 2>/dev/null | grep -E '^tests/test_[^/]+\.py$' || true)
-      count=${#hits[@]}
-      if (( count > 0 && count <= 12 )); then
-        for hit in "${hits[@]}"; do
-          add_unique_test "$hit"
-        done
+      case $f in
+        scripts/*.py|scripts/*.sh|release.sh|sync-build.sh)
+          stem=${base%.*}
+          stem=${stem//-/_}
+          note_added "tests/test_${stem}.py"
+          ;;
+      esac
+      select_mentions "$base" || return 1
+      if (( file_added == 0 )); then
+        raw_stem=${base%.*}
+        if (( ${#raw_stem} >= 8 )) && [[ $raw_stem == *_* || ${#raw_stem} -ge 16 ]]; then
+          select_mentions "$raw_stem" || return 1
+        fi
       fi
     done
   fi
@@ -136,7 +244,8 @@ run_quick_git() {
     pids+=("$!")
   fi
   if (( ${#selected_tests[@]} )); then
-    python3 -m unittest "${selected_tests[@]}" -v &
+    # tests/*.py import siblings by bare module name.
+    PYTHONPATH="tests${PYTHONPATH:+:$PYTHONPATH}" python3 -m unittest "${selected_tests[@]}" -v &
     pids+=("$!")
   fi
   for pid in ${pids[@]+"${pids[@]}"}; do
@@ -161,7 +270,8 @@ if [[ $profile == ci ]]; then
     while IFS= read -r tracked_py; do
       [[ $tracked_py == *.py && -f $tracked_py ]] || continue
       case $tracked_py in
-        scripts/run-policy-tests.py|scripts/test-reconcile-yuelink-pin.py|tests/fixtures/*)
+        scripts/run-policy-tests.py|scripts/test-reconcile-yuelink-pin.py)
+          # tests/fixtures is not a bypass: a test-named file there must fail this check.
           continue
           ;;
       esac
