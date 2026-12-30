@@ -306,6 +306,95 @@ class GitCorePinTests(unittest.TestCase):
         self.assertIsNone(row["available"])
         self.assertIsNone(row["ancestor"])
 
+    def test_empty_core_directory_is_not_parent_ancestor_success(self):
+        parent = self.root / "empty-core"
+        init_repo(parent)
+        git(parent, "commit", "-q", "--allow-empty", "-m", "base")
+        pin = git_out(parent, "rev-parse", "HEAD")
+        git(parent, "commit", "-q", "--allow-empty", "-m", "tip")
+        git(parent, "update-index", "--add", "--cacheinfo", f"160000,{pin},core/mihomo")
+        git(parent, "commit", "-q", "-m", "record pin")
+        git(parent, "update-ref", "refs/remotes/origin/master", "HEAD")
+        (parent / "core" / "mihomo").mkdir(parents=True)
+        walked = subprocess.run(
+            [
+                "git", "-C", str(parent / "core" / "mihomo"),
+                "merge-base", "--is-ancestor", pin, "refs/remotes/origin/master",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(walked.returncode, 0, walked.stderr)
+
+        row = DRIFT.read_core_pins(parent)[0]
+        self.assertEqual(row["status"], DRIFT.PIN_STATUS_HISTORY_MISSING)
+        self.assertEqual(row["pinned"], pin)
+        self.assertIsNone(row["available"])
+        self.assertIsNone(row["ancestor"])
+        self.assertIs(row["blocks_release"], False)
+
+        write_gate(parent)
+        manifest = self.root / "empty-core.json"
+        manifest.write_text(json.dumps({"version": "1.2.3"}))
+        result = run_drift(parent, manifest)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("core/mihomo status: history_missing", result.stdout)
+        self.assertIn("core/mihomo ancestor: unknown", result.stdout)
+        self.assertNotIn("status: behind", result.stdout)
+        self.assertNotIn("status: current", result.stdout)
+        self.assertNotIn(TEST_NET_1_HOST, result.stdout)
+        self.assertNotIn(TEST_NET_1_HOST, result.stderr)
+
+        foreign = self.root / "empty-foreign"
+        commit_gitlinks(foreign, {"core/mihomo": MISSING})
+        (foreign / "core" / "mihomo").mkdir(parents=True)
+        foreign_row = DRIFT.read_core_pins(foreign)[0]
+        self.assertEqual(foreign_row["status"], DRIFT.PIN_STATUS_HISTORY_MISSING)
+        self.assertEqual(foreign_row["pinned"], MISSING)
+        self.assertIsNone(foreign_row["available"])
+        self.assertIsNone(foreign_row["ancestor"])
+        self.assertIs(foreign_row["blocks_release"], False)
+
+    def test_missing_chain_object_is_not_an_ancestor_match(self):
+        parent = self.root / "gappy"
+        init_repo(parent)
+        sub = parent / "core" / "mihomo"
+        init_repo(sub)
+        git(sub, "config", "gc.auto", "0")
+        git(sub, "commit", "-q", "--allow-empty", "-m", "base")
+        pin = git_out(sub, "rev-parse", "HEAD")
+        git(sub, "commit", "-q", "--allow-empty", "-m", "middle")
+        middle = git_out(sub, "rev-parse", "HEAD")
+        git(sub, "commit", "-q", "--allow-empty", "-m", "tip")
+        tip = git_out(sub, "rev-parse", "HEAD")
+        git(sub, "remote", "add", "origin", TEST_NET_REMOTE)
+        lock_remote(sub)
+        git(sub, "update-ref", "refs/remotes/origin/master", tip)
+        git(sub, "commit-graph", "write", "--reachable")
+        obj = sub / ".git" / "objects" / middle[:2] / middle[2:]
+        self.assertTrue(obj.is_file())
+        obj.unlink()
+        missing = subprocess.run(
+            ["git", "-C", str(sub), "cat-file", "-e", f"{middle}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(missing.returncode, 0, missing.stderr)
+        git(parent, "update-index", "--add", "--cacheinfo", f"160000,{pin},core/mihomo")
+        git(parent, "commit", "-q", "-m", "pin core")
+        git(parent, "update-ref", "refs/remotes/origin/master", "HEAD")
+
+        row = DRIFT.read_core_pins(parent)[0]
+        self.assertEqual(row["pinned"], pin)
+        self.assertEqual(row["available"], tip)
+        self.assertIsNone(row["ancestor"])
+        self.assertEqual(row["status"], DRIFT.PIN_STATUS_UNKNOWN)
+        self.assertNotEqual(row["status"], DRIFT.PIN_STATUS_BEHIND)
+        self.assertNotEqual(row["status"], DRIFT.PIN_STATUS_CURRENT)
+        self.assertIs(row["blocks_release"], False)
+
     def test_available_master_missing_from_checked_history(self):
         pin = self.commits["base"]
         parent = self.parent_with({"core/mihomo": pin}, checkout=pin, drop_master=True)
