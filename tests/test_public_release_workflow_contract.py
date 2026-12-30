@@ -179,6 +179,14 @@ class PublicReleaseWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("UPDATE_MANIFEST_ED25519_PRIVATE_KEY_B64", jobs["build"]["secrets"])
         self.assertNotIn("UPDATE_MANIFEST_ED25519_PRIVATE_KEY_B64", jobs["validate"]["secrets"])
 
+    def test_cancelled_release_run_never_enters_publish_or_dial_jobs(self) -> None:
+        jobs = yaml.safe_load(BUILD.read_text(encoding="utf-8"))["jobs"]
+        for name in ("publish", "dial_gate", "dial_gate_summary"):
+            with self.subTest(job=name):
+                condition = jobs[name].get("if", "")
+                self.assertIn("!cancelled()", condition)
+                self.assertNotIn("always()", condition)
+
     def test_dropping_validate_from_build_needs_is_rejected(self) -> None:
         from scripts.check_public_build import composed_workflow, issues
 

@@ -20,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -246,18 +247,60 @@ def _positive(files: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     return cleaned
 
 
-def _head_baseline() -> dict[str, dict[str, int]] | None:
-    result = subprocess.run(
-        ["git", "show", "HEAD:policy/literal-classes.json"],
-        cwd=ROOT,
+def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=repo_root,
         capture_output=True,
         text=True,
         check=False,
     )
-    if result.returncode != 0:
-        return None
-    payload = json.loads(result.stdout)
-    return _positive(payload.get("files", {}))
+
+
+def _baseline_ceilings(repo_root: Path = ROOT) -> list[tuple[str, dict[str, dict[str, int]]]]:
+    inside = _git(repo_root, "rev-parse", "--is-inside-work-tree")
+    if inside.returncode != 0 or inside.stdout.strip() != "true":
+        return []
+    revs: list[tuple[str, str]] = []
+    seen_shas: set[str] = set()
+    for base_ref in ("origin/master", "master"):
+        mb = _git(repo_root, "merge-base", "HEAD", base_ref)
+        if mb.returncode == 0 and mb.stdout.strip():
+            sha = mb.stdout.strip()
+            seen_shas.add(sha)
+            revs.append((f"merge-base({base_ref})", sha))
+            break
+    head = _git(repo_root, "rev-parse", "--verify", "HEAD")
+    if head.returncode == 0 and head.stdout.strip() and head.stdout.strip() not in seen_shas:
+        revs.append(("HEAD", head.stdout.strip()))
+    ceilings: list[tuple[str, dict[str, dict[str, int]]]] = []
+    for label, rev in revs:
+        listed = _git(repo_root, "ls-tree", "--name-only", rev, "--", "policy/literal-classes.json")
+        if listed.returncode != 0:
+            raise AssertionError(f"cannot inspect {label} policy/literal-classes.json")
+        if not listed.stdout.strip():
+            continue
+        shown = _git(repo_root, "show", f"{rev}:policy/literal-classes.json")
+        if shown.returncode != 0:
+            raise AssertionError(f"cannot read {label} policy/literal-classes.json")
+        payload = json.loads(shown.stdout)
+        ceilings.append((label, _positive(payload.get("files", {}))))
+    return ceilings
+
+
+def _baseline_rises(repo_root: Path = ROOT) -> list[str]:
+    ceilings = _baseline_ceilings(repo_root)
+    payload = json.loads((repo_root / "policy" / "literal-classes.json").read_text(encoding="utf-8"))
+    current = _positive(payload["files"])
+    rises: list[str] = []
+    for label, previous in ceilings:
+        for path in sorted(set(previous) | set(current)):
+            for kind in CLASSES:
+                before = previous.get(path, {}).get(kind, 0)
+                after = current.get(path, {}).get(kind, 0)
+                if after > before:
+                    rises.append(f"{label}: {path} {kind} rose from {before} to {after}")
+    return rises
 
 
 class LiteralClassRatchetTest(unittest.TestCase):
@@ -292,20 +335,52 @@ class LiteralClassRatchetTest(unittest.TestCase):
             )
 
     def test_baseline_counts_only_go_down(self) -> None:
-        previous = _head_baseline()
-        if previous is None:
-            return
-        payload = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-        current = _positive(payload["files"])
-        for path in set(previous) | set(current):
-            for kind in CLASSES:
-                before = previous.get(path, {}).get(kind, 0)
-                after = current.get(path, {}).get(kind, 0)
-                self.assertLessEqual(
-                    after,
-                    before,
-                    f"{path} {kind} rose from {before} to {after}",
-                )
+        rises = _baseline_rises(ROOT)
+        self.assertEqual(rises, [], "\n".join(rises))
+
+    def test_committed_baseline_rise_against_origin_master_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            (repo / "policy").mkdir()
+            baseline = repo / "policy" / "literal-classes.json"
+            git_id = (
+                "-c", "user.name=Test",
+                "-c", "user.email=test@example.invalid",
+                "-c", "commit.gpgsign=false",
+                "-c", "core.hooksPath=/dev/null",
+            )
+            self.assertEqual(_git(repo, "init", "-q", "-b", "master").returncode, 0)
+            baseline.write_text(
+                json.dumps({"schema": 1, "area": "scripts", "classes": list(CLASSES),
+                            "files": {"scripts/example.py": {"domain": 2}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(_git(repo, "add", "policy/literal-classes.json").returncode, 0)
+            self.assertEqual(_git(repo, *git_id, "commit", "-q", "-m", "base").returncode, 0)
+            self.assertEqual(_git(repo, "update-ref", "refs/remotes/origin/master", "HEAD").returncode, 0)
+            self.assertEqual(_git(repo, "checkout", "-q", "-b", "lane/raise").returncode, 0)
+            # Commit a raised ceiling so working tree == HEAD > origin/master.
+            baseline.write_text(
+                json.dumps({"schema": 1, "area": "scripts", "classes": list(CLASSES),
+                            "files": {"scripts/example.py": {"domain": 3}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(_git(repo, "add", "policy/literal-classes.json").returncode, 0)
+            self.assertEqual(_git(repo, *git_id, "commit", "-q", "-m", "raise ceiling").returncode, 0)
+            rises = _baseline_rises(repo)
+            self.assertTrue(
+                any("merge-base(origin/master): scripts/example.py domain rose from 2 to 3" in r for r in rises),
+                rises,
+            )
+            # Committing a decrease passes cleanly.
+            baseline.write_text(
+                json.dumps({"schema": 1, "area": "scripts", "classes": list(CLASSES),
+                            "files": {"scripts/example.py": {"domain": 1}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(_git(repo, "add", "policy/literal-classes.json").returncode, 0)
+            self.assertEqual(_git(repo, *git_id, "commit", "-q", "-m", "lower ceiling").returncode, 0)
+            self.assertEqual(_baseline_rises(repo), [])
 
     def test_rendered_endpoints_match_the_previous_bytes(self) -> None:
         constants = _load(CONSTANTS_PATH, "ci_constants_rendered")

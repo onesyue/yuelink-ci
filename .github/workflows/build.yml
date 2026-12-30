@@ -168,8 +168,9 @@ jobs:
     needs: [plan, build, validate, dial_gate, dial_gate_summary]
     # Tag-only guard. A branch dispatch must not publish. A failed build still
     # reaches this job; promotion requires plan, validate and both dial jobs.
+    # Never run on an explicitly cancelled workflow run.
     if: >-
-      always() &&
+      !cancelled() &&
       startsWith(github.ref, 'refs/tags/') &&
       needs.plan.result == 'success' &&
       needs.validate.result == 'success' &&
@@ -210,7 +211,7 @@ jobs:
       actions: read
       attestations: read
     if: >-
-      always() &&
+      !cancelled() &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || needs.plan.result == 'success')
     uses: ./.github/workflows/dial-gate.yml # zizmor: ignore[self-repository]
     with:
@@ -224,7 +225,7 @@ jobs:
     name: Dial gate table
     needs: [plan, dial_gate]
     if: >-
-      always() &&
+      !cancelled() &&
       needs.dial_gate.result != 'cancelled' &&
       ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || needs.plan.result == 'success')
     runs-on: ubuntu-24.04

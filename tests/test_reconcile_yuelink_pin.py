@@ -10,3 +10,4 @@ SPEC = importlib.util.spec_from_file_location(
 module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(module)
 PinPlanTests = module.PinPlanTests
+SyncMasterAndPolicyQuickTests = module.SyncMasterAndPolicyQuickTests

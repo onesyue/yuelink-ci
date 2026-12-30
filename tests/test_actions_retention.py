@@ -260,6 +260,54 @@ class ActionsRetention(unittest.TestCase):
             self.assertEqual(json.loads(out)["would_delete" if args else "deleted"]["runs"], expected)
             self.assertEqual(len(fake.deleted("runs")), 0 if args else expected)
 
+    def test_api_run_listing_cap_does_not_deadlock_or_drop_later_round_floor(self):
+        module = load()
+
+        class CappedRunsGitHub(FakeGitHub):
+            def __init__(self, cap, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.cap = cap
+
+            def __call__(self, method, url, headers):
+                parsed = urlparse(url)
+                if method == "GET" and parsed.path == f"/repos/{REPO}/actions/runs":
+                    query = parse_qs(parsed.query)
+                    items = list(self.runs.values())
+                    if "created" in query:
+                        cutoff = query["created"][0].lstrip("<")
+                        items = [i for i in items if i["created_at"] < cutoff]
+                    per, page = int(query["per_page"][0]), int(query["page"][0])
+                    start = (page - 1) * per
+                    # Simulate GitHub's 1,000-result cap: pages past the cap return [].
+                    visible = items[:self.cap]
+                    body = {"total_count": len(items), "workflow_runs": visible[start:start + per]}
+                    self.calls.append((method, parsed.path))
+                    self.auth.add(headers.get("Authorization"))
+                    return 200, {}, json.dumps(body).encode()
+                return super().__call__(method, url, headers)
+
+        # Total runs (5) and old runs (4) both exceed the simulated cap (2).
+        # Run 50 is the sole green run of workflow 99 and only appears in round 1.
+        fake = CappedRunsGitHub(
+            2,
+            runs=[
+                verified(10, 2, 42),
+                run_(20, 90),
+                run_(30, 90),
+                verified(40, 80, 42),
+                verified(50, 95, 99),
+            ],
+        )
+        with patch.object(module, "PER_PAGE", 1), patch.object(module, "FILTERED_RUN_RESULTS", 2):
+            code, out = Env(fake).main("--json", module=module)
+        self.assertEqual(code, 0, out)
+        report = json.loads(out)
+        self.assertEqual(report["errors"], 0)
+        self.assertEqual(report["deleted"]["runs"], 3)
+        # Recent green 10 (workflow 42) and sole green 50 (workflow 99) survive;
+        # old failures 20/30 and superseded green 40 are deleted.
+        self.assertEqual(set(fake.runs), {10, 50})
+
     def test_post_delete_stale_total_count_finishes_run_pruning_and_prunes_caches(self):
         class LaggingSearchIndexGitHub(FakeGitHub):
             def __init__(self, *args, **kwargs):

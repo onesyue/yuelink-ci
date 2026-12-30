@@ -441,14 +441,20 @@ def prune_artifacts(client, repo, now, keep, artifacts, eligible_run_ids, summar
     return kept_parent_runs
 
 
-def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_rounds, floor=None):
+def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_rounds, floor=None,
+               *, artifacts=(), seen_runs=None):
     """The run listing is capped by the API (1000 per filtered search), so re-list after each pass."""
-    floor = floor or {}
+    floor = dict(floor or {})
+    observed = {r["id"]: r for r in (seen_runs if seen_runs is not None else runs)}
     failed = set()
     deleted_ids = set()
     for round_no in range(max_rounds):
         if round_no:
             runs = collect_old_runs(client, repo, now, allow_stale_total=True)
+        for item in runs:
+            observed[item["id"]] = item
+        if round_no or seen_runs is not None:
+            floor = {**floor, **verified_floor(observed.values(), artifacts)}
         doomed = [run for run in runs
                   if run["id"] not in failed
                   and run["id"] not in deleted_ids
@@ -467,6 +473,7 @@ def prune_runs(client, repo, now, keep, runs, summary, dry_run, budget, max_roun
             if _delete(client, f"/repos/{repo}/actions/runs/{run['id']}", "run", run["id"],
                        summary, "runs", dry_run):
                 deleted_ids.add(run["id"])
+                observed.pop(run["id"], None)
                 progressed = True
             else:
                 failed.add(run["id"])
@@ -498,7 +505,11 @@ def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
         if len(runs) == FILTERED_RUN_RESULTS or any(
             r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs
         ):
-            all_runs = client.paginate(f"/repos/{repo}/actions/runs", "workflow_runs")
+            all_runs = client.paginate(
+                f"/repos/{repo}/actions/runs",
+                "workflow_runs",
+                result_cap=FILTERED_RUN_RESULTS,
+            )
             floor_runs = list({r["id"]: r for r in (*all_runs, *runs)}.values())
         floor = verified_floor(floor_runs, artifacts)
         eligible = {item["id"] for item in runs if not _run_protected_reason(item, now, keep, floor)}
@@ -511,7 +522,10 @@ def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
         # and GitHub's search index total_count lags immediately after DELETEs.
         if not dry_run and (summary.deleted["artifacts"] or summary.errors):
             runs = collect_old_runs(client, repo, now, allow_stale_total=True)
-        prune_runs(client, repo, now, keep, runs, summary, dry_run, max_deletes, max_rounds, floor=floor)
+        prune_runs(
+            client, repo, now, keep, runs, summary, dry_run, max_deletes, max_rounds,
+            floor=floor, artifacts=artifacts, seen_runs=floor_runs,
+        )
         if not dry_run and (summary.deleted["artifacts"] or summary.deleted["runs"] or summary.errors):
             caches = collect_caches(client, repo, allow_stale_total=True)
         prune_caches(client, repo, now, caches, summary, dry_run, max_deletes)
