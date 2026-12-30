@@ -75,18 +75,60 @@ function Assert-ProgramIsolation {
 }
 
 function Assert-Payload {
-    if ($Variant -eq 'portable' -and -not (Test-Path -LiteralPath (Join-Path $target 'portable\README.txt') -PathType Leaf)) {
-        throw 'Portable edition marker file missing from extracted archive'
+    $reparse = [IO.FileAttributes]::ReparsePoint
+    foreach ($rootPath in "$work\portable", $target) {
+        $rootItem = Get-Item -LiteralPath $rootPath -Force -ErrorAction Stop
+        if (-not $rootItem.PSIsContainer -or ($rootItem.Attributes -band $reparse)) {
+            throw 'Payload directory must be a real directory'
+        }
+    }
+    if ($Variant -eq 'portable') {
+        $marker = Join-Path $target 'portable\README.txt'
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+            ((Get-Item -LiteralPath $marker -Force).Attributes -band $reparse)) {
+            throw 'Portable edition marker file missing from extracted archive'
+        }
+    }
+    $targetEntries = @(Get-ChildItem -LiteralPath $target -Recurse -Force)
+    foreach ($entry in $targetEntries) {
+        if ($entry.Attributes -band $reparse) {
+            throw 'Installed payload must not contain symlinks or reparse points'
+        }
     }
     $files = @(Get-ChildItem -LiteralPath "$work\portable" -File -Recurse -Force | Where-Object {
         $rel = $_.FullName.Substring("$work\portable".Length + 1)
         $Variant -eq 'portable' -or ($rel -ne 'clean.bat' -and $rel -notlike 'portable\*')
     })
+    if ($files.Count -eq 0) {
+        throw 'Empty portable reference tree'
+    }
+    $expectedRelatives = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $files) {
+        if ($file.Attributes -band $reparse) {
+            throw 'Portable reference tree must not contain symlinks or reparse points'
+        }
         $relative = $file.FullName.Substring("$work\portable".Length + 1)
+        $null = $expectedRelatives.Add($relative)
         $installed = Join-Path $target $relative
-        if ((Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+        if (-not (Test-Path -LiteralPath $installed -PathType Leaf) -or
+            ((Get-Item -LiteralPath $installed -Force).Attributes -band $reparse)) {
             throw 'The installed tree differs from the signed portable reference'
+        }
+        if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -cne
+            (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {
+            throw 'The installed tree differs from the signed portable reference'
+        }
+    }
+    if ($Variant -eq 'portable') {
+        $actualFiles = @($targetEntries | Where-Object { -not $_.PSIsContainer })
+        if ($actualFiles.Count -ne $expectedRelatives.Count) {
+            throw 'Portable tree contains unexpected extra files'
+        }
+        foreach ($actualFile in $actualFiles) {
+            $actualRel = $actualFile.FullName.Substring($target.Length + 1)
+            if (-not $expectedRelatives.Contains($actualRel)) {
+                throw 'Portable tree contains unexpected extra files'
+            }
         }
     }
     foreach ($name in $programs) { Read-Signature (Join-Path $target $name) }
@@ -98,7 +140,7 @@ function Assert-Payload {
             throw 'Expected a native x64 application'
         }
     } finally { $reader.Dispose() }
-    Write-Host "Payload files=$($files.Count) machine=AMD64 exe=$((Get-FileHash -LiteralPath $exe).Hash)"
+    Write-Host "Payload files=$($files.Count) machine=AMD64 exe=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
 }
 
 Assert-NoApplication
@@ -131,8 +173,13 @@ foreach ($file in 'windows-desktop-user.ps1','windows-desktop-profile.ps1') {
 }
 Copy-Item -LiteralPath "$work\portable" -Destination $portable -Recurse
 if ($Variant -eq 'setup') {
+    $setupSrc = Get-Item -LiteralPath "$work\setup.exe" -Force -ErrorAction Stop
+    if ($setupSrc.PSIsContainer -or ($setupSrc.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Setup source must be a regular file'
+    }
     Copy-Item -LiteralPath "$work\setup.exe" -Destination $setup
-    if ((Get-FileHash -LiteralPath $setup).Hash -ne (Get-FileHash -LiteralPath "$work\setup.exe").Hash) {
+    if ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash -cne
+        (Get-FileHash -LiteralPath "$work\setup.exe" -Algorithm SHA256).Hash) {
         throw 'Setup staging mismatch'
     }
 }

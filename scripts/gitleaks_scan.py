@@ -89,15 +89,39 @@ def _require_commit(root: Path, sha: str) -> None:
         raise EventError("git range parent is not in this checkout")
 
 
+def _reject_json_constant(_value: str) -> NoReturn:
+    raise EventError("GITHUB_EVENT_PATH contains a non-standard JSON constant")
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    result: dict = {}
+    for key, value in pairs:
+        if key in result:
+            raise EventError("GITHUB_EVENT_PATH has duplicate JSON keys")
+        result[key] = value
+    return result
+
+
 def _event_payload() -> dict:
     raw = os.environ.get("GITHUB_EVENT_PATH", "")
     if not raw:
         raise EventError("GITHUB_EVENT_PATH is missing")
     path = Path(raw)
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise EventError("GITHUB_EVENT_PATH is not a file")
+    cap = _LIMITS["MAX_BODY_BYTES"]
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        with path.open("rb") as stream:
+            data = stream.read(cap + 1)
+        if len(data) > cap:
+            raise EventError("GITHUB_EVENT_PATH exceeds size bound")
+        loaded = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=_unique_json_object,
+            parse_constant=_reject_json_constant,
+        )
+    except EventError:
+        raise
     except (OSError, ValueError, RecursionError):
         raise EventError("GITHUB_EVENT_PATH is not readable JSON") from None
     if not isinstance(loaded, dict):
@@ -140,9 +164,12 @@ def _version_ok(prefix: list[str], cwd: Path | None) -> None:
 
 
 def _download(url: str, dest: Path) -> None:
+    if dest.is_symlink():
+        _die("gitleaks download destination must not be a symlink")
     connect = str(_LIMITS["CURL_CONNECT_TIMEOUT_SECONDS"])
     maximum = str(_LIMITS["GITLEAKS_DOWNLOAD_MAX_SECONDS"])
     attempts = str(_LIMITS["GITLEAKS_DOWNLOAD_ATTEMPTS"])
+    cap = _LIMITS["DESKTOP_PACKAGE_MAX_BYTES"]
     budget = (
         _LIMITS["GITLEAKS_DOWNLOAD_MAX_SECONDS"] * _LIMITS["GITLEAKS_DOWNLOAD_ATTEMPTS"]
         + _LIMITS["CURL_CONNECT_TIMEOUT_SECONDS"]
@@ -150,6 +177,7 @@ def _download(url: str, dest: Path) -> None:
     proc = _run(
         [
             "curl",
+            "--disable",
             "--fail",
             "--location",
             "--silent",
@@ -166,8 +194,11 @@ def _download(url: str, dest: Path) -> None:
             "--retry",
             attempts,
             "--retry-all-errors",
+            "--max-filesize",
+            str(cap),
             "--output",
             str(dest),
+            "--",
             url,
         ],
         cwd=None,
@@ -175,30 +206,61 @@ def _download(url: str, dest: Path) -> None:
     )
     if proc.returncode != 0:
         _die("gitleaks download failed")
+    if dest.is_symlink() or not dest.is_file() or not 0 < dest.stat().st_size <= cap:
+        _die("gitleaks download size is invalid")
+
+
+def _sha256_bounded(path: Path, cap: int) -> str:
+    if path.is_symlink() or not path.is_file():
+        _die("gitleaks archive is not a regular file")
+    chunk_bytes = _LIMITS["RELEASE_VERIFY_READ_CHUNK_BYTES"]
+    digest = hashlib.sha256()
+    total = 0
+    with path.open("rb") as stream:
+        while block := stream.read(chunk_bytes):
+            total += len(block)
+            if total > cap:
+                _die("gitleaks archive exceeds size bound")
+            digest.update(block)
+    if total == 0:
+        _die("gitleaks archive is empty")
+    return digest.hexdigest()
 
 
 def _install(work: Path) -> Path:
     version = _LIMITS["GITLEAKS_VERSION"]
     archive_name = f"gitleaks_{version}_linux_x64.tar.gz"
     url = f"{_LIMITS['GITLEAKS_RELEASE_BASE']}/v{version}/{archive_name}"
+    cap = _LIMITS["DESKTOP_PACKAGE_MAX_BYTES"]
     archive = work / archive_name
     _download(url, archive)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    digest = _sha256_bounded(archive, cap)
     if not hmac.compare_digest(digest, _LIMITS["GITLEAKS_LINUX_X64_SHA256"]):
         _die("gitleaks archive digest mismatch")
     binary = work / "gitleaks"
+    if binary.is_symlink():
+        _die("gitleaks binary destination must not be a symlink")
     with tarfile.open(archive, "r:gz") as bundle:
         chosen = None
         for member in bundle.getmembers():
-            if member.name == "gitleaks" and member.isfile():
-                chosen = member
-                break
+            normalized = member.name.removeprefix("./")
+            if normalized != "gitleaks":
+                continue
+            if not member.isfile():
+                _die("gitleaks archive member is not a regular file")
+            if chosen is not None:
+                _die("gitleaks archive contains duplicate gitleaks entries")
+            chosen = member
         if chosen is None:
             _die("gitleaks archive does not contain the gitleaks binary")
         payload = bundle.extractfile(chosen)
         if payload is None:
             _die("gitleaks archive member is empty")
-        binary.write_bytes(payload.read())
+        data = payload.read(cap + 1)
+        if not data or len(data) > cap:
+            _die("gitleaks archive member size is invalid")
+        with binary.open("xb") as output:
+            output.write(data)
     binary.chmod(0o755)
     return binary
 
@@ -272,7 +334,8 @@ def _scan_once(prefix: list[str], root: Path, args: list[str], *, quiet: bool) -
 
 
 def scan(prefix: list[str], root: Path, *, quiet: bool = False) -> int:
-    if not (root / ".gitleaks.toml").is_file():
+    config = root / ".gitleaks.toml"
+    if config.is_symlink() or not config.is_file():
         _die("missing .gitleaks.toml")
     code = _scan_once(prefix, root, ["dir", *_SCAN_PREFIX, "."], quiet=quiet)
     if code != 0:

@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import urllib.request
@@ -21,7 +23,12 @@ import tarfile
 BASE_URL = "https://storage.googleapis.com/flutter_infra_release/releases/"
 SDK_DOWNLOAD_TIMEOUT_SECONDS = 60
 SDK_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+SDK_DOWNLOAD_MAX_BYTES = 3 * 1024 * 1024 * 1024
+RECEIPT_MAX_BYTES = 16 * 1024
+ZIP_SYMLINK_MAX_BYTES = 4096
 RUNTIME_DIAGNOSTIC_TAIL_CHARS = 500
+_IDENTITY_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 RELEASES = {
     ("3.47.2", "Linux"): (
         "stable/linux/flutter_linux_3.47.2-stable.tar.xz",
@@ -141,13 +148,25 @@ def fail(message: str) -> "NoReturn":
     raise SystemExit(f"pinned Flutter installer: {message}")
 
 
+def _safe_identity_token(value: str, label: str) -> str:
+    if (
+        not value
+        or value in {".", ".."}
+        or _IDENTITY_TOKEN_RE.fullmatch(value) is None
+    ):
+        fail(f"invalid {label} {value!r}")
+    return value
+
+
 def _safe_member(name: str) -> bool:
+    if not name or re.search(r"[\x00-\x1f]", name):
+        return False
     normalized = name.replace("\\", "/")
     path = PurePosixPath(normalized)
     return (
         bool(normalized)
         and not path.is_absolute()
-        and re.match(r"^[A-Za-z]:/", normalized) is None
+        and re.match(r"^[A-Za-z]:", normalized) is None
         and ".." not in path.parts
     )
 
@@ -162,12 +181,14 @@ def _safe_tar_link(member_name: str, link_name: str, *, hard_link: bool) -> bool
     components would escape the verified extraction root.
     """
 
+    if not link_name or re.search(r"[\x00-\x1f]", link_name):
+        return False
     normalized_link = link_name.replace("\\", "/")
     link_path = PurePosixPath(normalized_link)
     if (
         not normalized_link
         or link_path.is_absolute()
-        or re.match(r"^[A-Za-z]:/", normalized_link) is not None
+        or re.match(r"^[A-Za-z]:", normalized_link) is not None
     ):
         return False
 
@@ -189,15 +210,47 @@ def inspect_archive(archive: Path) -> None:
     if archive.suffix == ".zip":
         with ZipFile(archive) as bundle:
             for item in bundle.infolist():
-                if not _safe_member(item.filename):
+                if not _safe_member(item.filename) or not _safe_member(
+                    item.orig_filename
+                ):
                     fail(f"unsafe zip member {item.filename!r}")
+                if item.external_attr & 0x400:
+                    fail(f"unsafe zip reparse point {item.filename!r}")
+                mode = stat.S_IFMT(item.external_attr >> 16)
+                if mode not in (0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
+                    fail(f"special zip member {item.filename!r}")
+                if mode == stat.S_IFLNK:
+                    with bundle.open(item) as link_stream:
+                        raw_target = link_stream.read(ZIP_SYMLINK_MAX_BYTES + 1)
+                    if len(raw_target) > ZIP_SYMLINK_MAX_BYTES:
+                        fail(f"oversized zip symlink {item.filename!r}")
+                    try:
+                        link_target = raw_target.decode("utf-8")
+                    except UnicodeDecodeError:
+                        fail(f"non-UTF-8 zip symlink {item.filename!r}")
+                    if not _safe_tar_link(
+                        item.filename, link_target, hard_link=False
+                    ):
+                        fail(
+                            f"unsafe zip symlink {item.filename!r} -> {link_target!r}"
+                        )
         return
 
     with tarfile.open(archive, mode="r:xz") as bundle:
         for item in bundle.getmembers():
             if not _safe_member(item.name):
                 fail(f"unsafe tar member {item.name!r}")
-            if item.ischr() or item.isblk() or item.isfifo():
+            if (
+                item.ischr()
+                or item.isblk()
+                or item.isfifo()
+                or not (
+                    item.isfile()
+                    or item.isdir()
+                    or item.issym()
+                    or item.islnk()
+                )
+            ):
                 fail(f"special tar member {item.name!r}")
             if item.issym() or item.islnk():
                 if not _safe_tar_link(
@@ -207,21 +260,38 @@ def inspect_archive(archive: Path) -> None:
 
 
 def download(url: str, destination: Path, expected_sha256: str) -> None:
+    if _SHA256_RE.fullmatch(expected_sha256) is None:
+        fail("expected SDK SHA-256 is malformed")
+    if destination.is_symlink():
+        fail("SDK download destination must not be a symlink")
     digest = hashlib.sha256()
+    total = 0
     request = urllib.request.Request(url, headers={"User-Agent": "yuelink-ci/1"})
-    with urllib.request.urlopen(
-        request, timeout=SDK_DOWNLOAD_TIMEOUT_SECONDS
-    ) as response, destination.open("wb") as output:
-        if response.geturl() != url:
-            fail(f"unexpected SDK redirect to {response.geturl()!r}")
-        while chunk := response.read(SDK_DOWNLOAD_CHUNK_BYTES):
-            digest.update(chunk)
-            output.write(chunk)
-        output.flush()
-        os.fsync(output.fileno())
-    actual = digest.hexdigest()
-    if actual != expected_sha256:
-        fail(f"SDK SHA-256 mismatch: got {actual}, expected {expected_sha256}")
+    try:
+        with urllib.request.urlopen(
+            request, timeout=SDK_DOWNLOAD_TIMEOUT_SECONDS
+        ) as response, destination.open("wb") as output:
+            if response.geturl() != url:
+                fail(f"unexpected SDK redirect to {response.geturl()!r}")
+            status = getattr(response, "status", None)
+            if type(status) is int and status != 200:
+                fail(f"unexpected SDK HTTP status {status}")
+            while chunk := response.read(SDK_DOWNLOAD_CHUNK_BYTES):
+                total += len(chunk)
+                if total > SDK_DOWNLOAD_MAX_BYTES:
+                    fail("SDK archive exceeds maximum download size")
+                digest.update(chunk)
+                output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+        if total <= 0:
+            fail("SDK download returned zero bytes")
+        actual = digest.hexdigest()
+        if not hmac.compare_digest(actual, expected_sha256):
+            fail(f"SDK SHA-256 mismatch: got {actual}, expected {expected_sha256}")
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def extract(archive: Path, destination: Path, system: str) -> None:
@@ -257,14 +327,47 @@ def receipt(version: str, system: str, runner_arch: str, sha256: str) -> dict[st
     }
 
 
+def _decode_strict_json_object(raw: bytes) -> dict[str, object]:
+    def reject_constant(_value: str) -> "NoReturn":
+        raise ValueError("non-standard JSON constant")
+
+    def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    loaded = json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=unique_object,
+        parse_constant=reject_constant,
+    )
+    if not isinstance(loaded, dict):
+        raise ValueError("expected JSON object")
+    return loaded
+
+
 def valid_cached_sdk(target: Path, expected: dict[str, str], system: str) -> bool:
+    if target.is_symlink() or not target.is_dir():
+        return False
     executable = target / "bin" / ("flutter.bat" if system == "Windows" else "flutter")
     record = target / RECEIPT_NAME
-    if not executable.is_file() or not record.is_file():
+    if (
+        executable.is_symlink()
+        or not executable.is_file()
+        or record.is_symlink()
+        or not record.is_file()
+    ):
         return False
     try:
-        return json.loads(record.read_text(encoding="utf-8")) == expected
-    except (OSError, json.JSONDecodeError):
+        with record.open("rb") as handle:
+            raw = handle.read(RECEIPT_MAX_BYTES + 1)
+        if len(raw) > RECEIPT_MAX_BYTES:
+            return False
+        return _decode_strict_json_object(raw) == expected
+    except (OSError, ValueError, RecursionError):
         return False
 
 
@@ -355,13 +458,18 @@ def main() -> int:
     tool_cache_text = os.environ.get("YUE_FLUTTER_TOOL_CACHE", "")
     if not version or not runner_os or not runner_arch or not tool_cache_text:
         fail("version or runner identity is absent")
+    runner_os = _safe_identity_token(runner_os, "runner OS")
+    runner_arch = _safe_identity_token(runner_arch, "runner architecture")
     tool_cache = Path(tool_cache_text).resolve()
     release = ARCH_RELEASES.get((version, system, runner_arch)) or RELEASES.get((version, system))
     if release is None:
         fail(f"unsupported release tuple {(version, system)!r}")
     archive_name, archive_sha256 = release
     expected = receipt(version, system, runner_arch, archive_sha256)
-    target = tool_cache / "yue-flutter" / version / f"{runner_os}-{runner_arch}"
+    version_root = tool_cache / "yue-flutter" / version
+    target = version_root / f"{runner_os}-{runner_arch}"
+    if target.parent != version_root or not target.parent.resolve().is_relative_to(tool_cache):
+        fail("SDK target path escapes tool cache")
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if not valid_cached_sdk(target, expected, system):
@@ -376,14 +484,21 @@ def main() -> int:
             executable = sdk / "bin" / (
                 "flutter.bat" if system == "Windows" else "flutter"
             )
-            if not executable.is_file():
+            if (
+                sdk.is_symlink()
+                or not sdk.is_dir()
+                or executable.is_symlink()
+                or not executable.is_file()
+            ):
                 fail("official archive did not contain flutter/bin/flutter")
             (sdk / RECEIPT_NAME).write_text(
                 json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n",
                 encoding="utf-8",
             )
             displaced: Path | None = None
-            if target.exists():
+            if target.is_symlink():
+                target.unlink()
+            elif target.exists():
                 displaced = target.with_name(f"{target.name}.stale-{uuid.uuid4().hex}")
                 os.replace(target, displaced)
             try:
