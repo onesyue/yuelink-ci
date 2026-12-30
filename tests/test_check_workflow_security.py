@@ -221,6 +221,87 @@ class WorkflowSecurityPolicyTests(unittest.TestCase):
         self.assertFalse(empty_report["ok"])
         self.assertEqual(empty_report["errors"], [{"code": "no_workflows"}])
 
+    def test_top_level_and_job_permissions_must_be_minimal_and_explicit(self) -> None:
+        missing_top = VALID_WORKFLOW.replace("permissions:\n  contents: read\n", "", 1)
+        report = self._run_fixture({"sample.yml": missing_top})
+        self.assertFalse(report["ok"])
+        self.assertIn("missing_top_level_permissions", {err["code"] for err in report["errors"]})
+
+        for bad_top in (
+            "permissions: write-all\n",
+            "permissions: read-all\n",
+            "permissions:\n  contents: write\n",
+            "permissions:\n  contents: read\n  actions: read\n",
+        ):
+            with self.subTest(bad_top=bad_top.strip()):
+                mutated = VALID_WORKFLOW.replace("permissions:\n  contents: read\n", bad_top, 1)
+                res = self._run_fixture({"sample.yml": mutated})
+                self.assertFalse(res["ok"])
+                self.assertIn("unsafe_top_level_permissions", {err["code"] for err in res["errors"]})
+
+        bad_job_perm = VALID_WORKFLOW.replace(
+            "  verify:\n    runs-on: ubuntu-24.04\n",
+            "  verify:\n    runs-on: ubuntu-24.04\n    permissions: write-all\n",
+            1,
+        )
+        job_res = self._run_fixture({"sample.yml": bad_job_perm})
+        self.assertFalse(job_res["ok"])
+        self.assertIn("unsafe_job_permissions", {err["code"] for err in job_res["errors"]})
+
+    def test_reusable_workflow_caller_must_grant_callee_permissions(self) -> None:
+        callee = f"""\
+name: Callee
+on:
+  workflow_call: {{}}
+permissions:
+  contents: read
+jobs:
+  work:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@{SHA_A}
+        with:
+          persist-credentials: false
+"""
+        caller_missing = """\
+name: Caller
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  call:
+    uses: ./.github/workflows/callee.yml
+"""
+        res = self._run_fixture({"callee.yml": callee, "caller.yml": caller_missing})
+        self.assertFalse(res["ok"])
+        self.assertIn("reusable_caller_permissions", {err["code"] for err in res["errors"]})
+
+        caller_ok = caller_missing + "    permissions:\n      contents: read\n      actions: read\n"
+        ok_res = self._run_fixture({"callee.yml": callee, "caller.yml": caller_ok})
+        self.assertTrue(ok_res["ok"], ok_res["errors"])
+
+    def test_job_level_always_is_rejected_in_favor_of_not_cancelled(self) -> None:
+        bad_job_if = VALID_WORKFLOW.replace(
+            "  verify:\n    runs-on: ubuntu-24.04\n",
+            "  verify:\n    if: always() && github.ref == 'refs/heads/master'\n    runs-on: ubuntu-24.04\n",
+            1,
+        )
+        res = self._run_fixture({"sample.yml": bad_job_if})
+        self.assertFalse(res["ok"])
+        self.assertIn("job_if_always", {err["code"] for err in res["errors"]})
+
+        good_job_if = VALID_WORKFLOW.replace(
+            "  verify:\n    runs-on: ubuntu-24.04\n",
+            "  verify:\n    if: '!cancelled() && github.ref == \"refs/heads/master\"'\n    runs-on: ubuntu-24.04\n",
+            1,
+        )
+        ok_res = self._run_fixture({"sample.yml": good_job_if})
+        self.assertTrue(ok_res["ok"], ok_res["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

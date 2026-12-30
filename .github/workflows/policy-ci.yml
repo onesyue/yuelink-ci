@@ -187,6 +187,16 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Verify exact requested source checkout
+        env:
+          SOURCE_SHA: ${{ inputs.yuelink_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [ "$actual" = "$SOURCE_SHA" ] || {
+            echo "::error::source_version drift: expected=$SOURCE_SHA actual=$actual"
+            exit 1
+          }
       - name: Checkout mihomo upgrade-compat tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

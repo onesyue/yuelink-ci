@@ -21,9 +21,10 @@ def job_condition(workflow: str) -> str:
 
 def admitted(expression: str, event: str, source: str, conclusion: str, *,
              schedule: str = '', workflow_name: str = 'Build YueLink',
-             version: str = '') -> bool:
+             version: str = '', ref: str = 'refs/heads/master') -> bool:
     values = {
         'github.event_name': event,
+        'github.ref': ref,
         'github.event.schedule': schedule,
         'github.event.workflow_run.name': workflow_name,
         'github.event.workflow_run.event': source,
@@ -58,6 +59,8 @@ class R2AuditEventGateTests(unittest.TestCase):
         self.assertFalse(admitted(expression, 'schedule', '', '', schedule='17 1 * * *'))
         self.assertTrue(admitted(expression, 'workflow_dispatch', '', '', version=''))
         self.assertFalse(admitted(expression, 'workflow_dispatch', '', '', version='1.2.3'))
+        self.assertFalse(admitted(
+            expression, 'workflow_dispatch', '', '', version='', ref='refs/heads/lane/unreviewed'))
         self.assertFalse(admitted(
             expression, 'workflow_run', 'push', 'success', workflow_name='Source attestation'))
 
