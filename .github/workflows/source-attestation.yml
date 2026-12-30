@@ -39,6 +39,8 @@ jobs:
     # Historical green runs take 65-93 min (2026-10); 150 leaves headroom
     # while still killing a genuinely hung suite instead of the 6h default.
     timeout-minutes: 150
+    permissions:
+      contents: read
     outputs:
       source_sha: ${{ steps.identity.outputs.source_sha }}
       release_tag: ${{ steps.identity.outputs.release_tag }}
@@ -330,6 +332,17 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Verify exact attested source checkout
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [ "$actual" = "$SOURCE_SHA" ] || {
+            echo "::error::gitleaks source drift: expected=$SOURCE_SHA actual=$actual"
+            exit 1
+          }
       - name: Install digest-pinned modern Gitleaks
         shell: bash
         run: |
@@ -387,6 +400,17 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Verify exact attested source checkout
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [ "$actual" = "$SOURCE_SHA" ] || {
+            echo "::error::govulncheck source drift: expected=$SOURCE_SHA actual=$actual"
+            exit 1
+          }
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -472,6 +496,17 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Verify exact attested source checkout
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [ "$actual" = "$SOURCE_SHA" ] || {
+            echo "::error::macos_integration source drift: expected=$SOURCE_SHA actual=$actual"
+            exit 1
+          }
       - name: Select Xcode 26.6
         shell: bash
         env:
@@ -551,6 +586,17 @@ jobs:
           fetch-depth: 0
           submodules: recursive
           persist-credentials: false
+      - name: Verify exact attested source checkout
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [ "$actual" = "$SOURCE_SHA" ] || {
+            echo "::error::windows_durability source drift: expected=$SOURCE_SHA actual=$actual"
+            exit 1
+          }
       - name: Set up Flutter
         uses: onesyue/yuelink-ci/.github/actions/setup-flutter@d6c9eb965b79818ed944b3e2df168905b535ff49 # pinned installer v1
         with:
@@ -594,6 +640,7 @@ jobs:
 
   attest:
     name: Bind green gates to source SHA
+    if: github.ref == 'refs/heads/master'
     needs: [source_contract, gitleaks, govulncheck, macos_integration, windows_durability]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -759,7 +806,7 @@ jobs:
       - govulncheck
       - macos_integration
       - windows_durability
-    if: failure()
+    if: failure() && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

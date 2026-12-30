@@ -266,16 +266,19 @@ jobs:
     name: Audit permanent versioned releases
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
     # Successful PR builds must skip before the trusted-source validator.
     # Tag builds use the push event, just like branch pushes.
     if: >-
-      ${{ (github.event_name == 'schedule' && github.event.schedule == '30 18 * * *') ||
-          (github.event_name == 'workflow_dispatch' && inputs.version == '') ||
-          (github.event_name == 'workflow_run' &&
-           github.event.workflow_run.name == 'Build YueLink' &&
-           github.event.workflow_run.conclusion == 'success' &&
-           (github.event.workflow_run.event == 'push' ||
-            github.event.workflow_run.event == 'workflow_dispatch')) }}
+      ${{ github.ref == 'refs/heads/master' &&
+          ((github.event_name == 'schedule' && github.event.schedule == '30 18 * * *') ||
+           (github.event_name == 'workflow_dispatch' && inputs.version == '') ||
+           (github.event_name == 'workflow_run' &&
+            github.event.workflow_run.name == 'Build YueLink' &&
+            github.event.workflow_run.conclusion == 'success' &&
+            (github.event.workflow_run.event == 'push' ||
+             github.event.workflow_run.event == 'workflow_dispatch'))) }}
     steps:
       - name: Validate trusted Build workflow_run identity
         if: ${{ github.event_name == 'workflow_run' }}
@@ -436,7 +439,7 @@ jobs:
 
           echo "✓ immutable R2 audit complete; no release object was mutated"
   prove:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' }}
+    if: ${{ github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.version != '' }}
     name: Prove live immutable version lock
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -574,6 +577,17 @@ jobs:
           ssh-key: ${{ secrets.SRC_DEPLOY_KEY }}
           submodules: recursive
           persist-credentials: false
+      - name: Verify exact attested source checkout
+        shell: bash
+        env:
+          ATTESTED_SOURCE_COMMIT: ${{ needs.plan.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [ "$actual" = "$ATTESTED_SOURCE_COMMIT" ] || {
+            echo "::error::warm source drift: attested=$ATTESTED_SOURCE_COMMIT built=$actual"
+            exit 1
+          }
       - name: Checkout canonical cache derivation tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

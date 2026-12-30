@@ -177,6 +177,21 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Verify exact candidate checkout
+        shell: bash
+        env:
+          CANDIDATE_REF: ${{ inputs.candidate_ref || inputs.source_sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != pull_request ] || [[ "$CANDIDATE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            [[ "$CANDIDATE_REF" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "::error::non-PR dial candidate must be 40 lowercase hex"
+              exit 1
+            }
+            test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_REF"
+          fi
+
       - name: Checkout frozen promoted dial baseline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,9 +383,18 @@ jobs:
       - name: Run auth and storage tests
         env:
           EXPECTED_BUILDER: ${{ github.sha }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref || inputs.source_sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           sha="$(git -C candidate rev-parse HEAD)"
+          if [ "$EVENT_NAME" != pull_request ] || [[ "$CANDIDATE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            [[ "$CANDIDATE_REF" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "::error::non-PR auth/storage candidate must be 40 lowercase hex"
+              exit 1
+            }
+            test "$sha" = "$CANDIDATE_REF"
+          fi
           python3 scripts/auth-storage-verify.py \
             --checkout candidate \
             --expected-source "$sha" \
@@ -448,9 +472,18 @@ jobs:
       - name: Compile Runner and PacketTunnel for the runner simulator
         env:
           EXPECTED_BUILDER: ${{ github.sha }}
+          CANDIDATE_REF: ${{ inputs.candidate_ref || inputs.source_sha }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
+          if [ "$EVENT_NAME" != pull_request ] || [[ "$CANDIDATE_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            [[ "$CANDIDATE_REF" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "::error::non-PR iOS compile candidate must be 40 lowercase hex"
+              exit 1
+            }
+            test "$sha" = "$CANDIDATE_REF"
+          fi
           python3 "$GITHUB_WORKSPACE/verifier/scripts/ios-unsigned-compile.py" \
             --checkout . \
             --expected-source "$sha" \

@@ -15,12 +15,14 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
-  attestations: read
 
 jobs:
   plan:
     if: github.ref == 'refs/heads/master'
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
     uses: ./.github/workflows/plan.yml # zizmor: ignore[self-repository]
     with:
       source_sha: ${{ inputs.source_sha }}
@@ -29,6 +31,9 @@ jobs:
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tag: ${{ steps.candidate.outputs.tag }}
       attempt: ${{ steps.candidate.outputs.attempt }}
@@ -52,6 +57,10 @@ jobs:
 
   validate:
     needs: [plan, version]
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
     uses: ./.github/workflows/validate.yml # zizmor: ignore[self-repository]
     with:
       coverage_tools_sha: ${{ needs.plan.outputs.coverage_tools_sha }}
