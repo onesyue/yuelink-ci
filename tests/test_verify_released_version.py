@@ -224,6 +224,15 @@ class ReleasedVersionTests(unittest.TestCase):
         self.assertEqual(signed.previous_version, "1.3.284")
         self.assertEqual(signed.archive_version, "1.3.284")
 
+    def test_missing_checksum_anchor_fails_closed(self) -> None:
+        with self._temporary() as made:
+            manifest = json.loads(Path(made["manifest"]).read_bytes())
+            manifest.pop("sha256SumsSha256", None)
+            store = released.LocalReleaseStore(Path(made["artifacts"]))
+            with self.assertRaises(released.ReleaseVerificationError) as caught:
+                released.check_assets(manifest, store)
+            self.assertEqual(caught.exception.code, "missing_artifact")
+
     def test_real_signed_floor_accepts_current_release(self) -> None:
         signed = released.verify_signatures(
             version=self.version,

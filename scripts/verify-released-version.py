@@ -398,6 +398,9 @@ def check_assets(manifest: dict[str, Any], fetch: Fetch) -> int:
         base = closure._closure_base(manifest)
     except ValueError as exc:
         raise ReleaseVerificationError("missing_artifact") from exc
+    # Install notices and release metadata are bound only through this signed digest.
+    if not manifest.get("sha256SumsSha256"):
+        raise ReleaseVerificationError("missing_artifact")
     sums = fetch(
         f"{base}YueLink-{manifest['version']}-SHA256SUMS",
         expected_host=manifest_verifier.ASSET_HOST,
