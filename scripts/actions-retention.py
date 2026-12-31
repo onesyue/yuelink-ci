@@ -255,6 +255,12 @@ def newest(*values):
     return max(stamps, default=None)
 
 
+def _as_utc(now: datetime) -> datetime:
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be a timezone-aware datetime")
+    return now.astimezone(timezone.utc)
+
+
 def action_timestamp(item):
     # A start/update alone cannot establish the age of a partial record.
     if item.get("created_at") is None:
@@ -333,6 +339,7 @@ def parse_keep(run_ids_text: str, shas_text: str) -> Keep:
 
 def run_keep_reason(run, now, keep: Keep) -> str:
     """Empty string means the run is deletable."""
+    now_utc = _as_utc(now)
     if run.get("status") != "completed":
         return "incomplete"
     kept = keep.run_kept(run.get("id"), run.get("head_sha"))
@@ -341,7 +348,7 @@ def run_keep_reason(run, now, keep: Keep) -> str:
     stamp = action_timestamp(run)
     if stamp is None:
         return "no-timestamp"
-    if stamp >= now - timedelta(days=RUN_RETENTION_DAYS):
+    if stamp >= now_utc - timedelta(days=RUN_RETENTION_DAYS):
         return "young"
     return ""
 
@@ -351,6 +358,7 @@ def _run_protected_reason(run, now, keep: Keep, floor) -> str:
 
 
 def artifact_keep_reason(artifact, now, keep: Keep, eligible_run_ids) -> str:
+    now_utc = _as_utc(now)
     run = artifact.get("workflow_run")
     if run is None:
         run = {}
@@ -363,19 +371,20 @@ def artifact_keep_reason(artifact, now, keep: Keep, eligible_run_ids) -> str:
     # An absent parent in a filtered or capped listing is not proof of completion.
     if run_id is not None and (type(run_id) is not int or run_id not in eligible_run_ids):
         return "run-protected"
-    stamp = newest(artifact.get("created_at"), artifact.get("updated_at"))
+    stamp = action_timestamp(artifact)
     if stamp is None:
         return "no-timestamp"
-    if stamp >= now - timedelta(days=RUN_RETENTION_DAYS):
+    if stamp >= now_utc - timedelta(days=RUN_RETENTION_DAYS):
         return "young"
     return ""
 
 
 def cache_keep_reason(cache, now) -> str:
+    now_utc = _as_utc(now)
     stamp = parse_ts(cache.get("last_accessed_at"))
     if stamp is None:
         return "no-timestamp"
-    if stamp >= now - timedelta(days=CACHE_RETENTION_DAYS):
+    if stamp >= now_utc - timedelta(days=CACHE_RETENTION_DAYS):
         return "master-fresh" if cache.get("ref") == PROTECTED_CACHE_REF else "fresh"
     return ""
 
@@ -407,7 +416,7 @@ def _delete(client, path, label, ident, summary, kind, dry_run) -> bool:
 
 
 def collect_old_runs(client, repo, now, *, allow_stale_total=False):
-    cutoff = (now - timedelta(days=RUN_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff = (_as_utc(now) - timedelta(days=RUN_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return client.paginate(f"/repos/{repo}/actions/runs", "workflow_runs", {"created": f"<{cutoff}"},
                            result_cap=FILTERED_RUN_RESULTS, allow_stale_total=allow_stale_total)
 
@@ -495,6 +504,7 @@ def prune_caches(client, repo, now, caches, summary, dry_run, budget):
 
 def run(client, repo, now, keep, dry_run=False, max_deletes=DELETE_CAP,
         max_rounds=ROUND_CAP) -> Summary:
+    now = _as_utc(now)
     summary = Summary()
     try:
         # Validate all listings strictly before issuing the first DELETE.
@@ -591,7 +601,7 @@ def main(argv=None, env=None, transport=urllib_transport, sleep=time.sleep, now=
         print(f"config error: {exc}", file=sys.stderr)
         return 2
     client = Client(token, api_url, transport=transport, sleep=sleep)
-    when = now or datetime.now(timezone.utc)
+    when = _as_utc(datetime.now(timezone.utc) if now is None else now)
     with redirect_stdout(None) if args.json else nullcontext():
         summary = run(client, args.repo, when, keep, args.dry_run, args.max_deletes, args.max_rounds)
     code = 3 if summary.stopped else int(bool(summary.errors))

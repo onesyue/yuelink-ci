@@ -129,6 +129,110 @@ class ActionsRetention(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(set(fake.artifacts), {200, 202, 203, 205})
 
+    def test_artifact_missing_created_at_is_kept_and_preserves_run_protection_precedence(self):
+        module = load()
+        keep = module.parse_keep("10", "")
+        missing_created = {
+            "id": 300,
+            "updated_at": ago(60),
+            "expired": False,
+            "workflow_run": {"id": 21, "head_sha": f"{21:040x}"},
+        }
+        null_created = {**missing_created, "id": 301, "created_at": None, "workflow_run": None}
+        protected_run_missing = {
+            **missing_created,
+            "id": 302,
+            "workflow_run": {"id": 99, "head_sha": f"{99:040x}"},
+        }
+        kept_run_missing = {
+            **missing_created,
+            "id": 303,
+            "workflow_run": {"id": 10, "head_sha": f"{10:040x}"},
+        }
+        bad_run_missing = {**missing_created, "id": 304, "workflow_run": "bad"}
+        old_artifact = artifact(305, 31, 21)
+        young_artifact = artifact(306, 29, 21)
+        recently_updated = {**artifact(307, 60, 21), "updated_at": ago(5)}
+
+        self.assertEqual(module.artifact_keep_reason(missing_created, NOW, keep, {21}), "no-timestamp")
+        self.assertEqual(module.artifact_keep_reason(null_created, NOW, keep, {21}), "no-timestamp")
+        self.assertEqual(module.artifact_keep_reason(protected_run_missing, NOW, keep, {21}), "run-protected")
+        self.assertEqual(module.artifact_keep_reason(kept_run_missing, NOW, keep, {21}), "KEEP_RUN_IDS")
+        self.assertEqual(module.artifact_keep_reason(bad_run_missing, NOW, keep, {21}), "run-protected")
+        self.assertEqual(module.artifact_keep_reason(old_artifact, NOW, keep, {21}), "")
+        self.assertEqual(module.artifact_keep_reason(young_artifact, NOW, keep, {21}), "young")
+        self.assertEqual(module.artifact_keep_reason(recently_updated, NOW, keep, {21}), "young")
+
+        # End-to-end: partial artifact with old updated_at survives (protecting its parent run),
+        # while a normal old artifact is deleted and a normal young artifact is kept.
+        fake = FakeGitHub(
+            runs=[run_(21, 60), run_(22, 60)],
+            artifacts=[missing_created, null_created, artifact(308, 31, 22), artifact(309, 29, None)],
+        )
+        code, out = Env(fake).main(module=module)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(set(fake.artifacts), {300, 301, 309})
+        self.assertEqual(set(fake.runs), {21})
+
+    def test_collect_old_runs_uses_utc_cutoff_for_equivalent_instants_and_rejects_naive(self):
+        module = load()
+        expected_cutoff = (NOW - timedelta(days=module.RUN_RETENTION_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        before_cutoff = {
+            **run_(401, 31),
+            "created_at": "2026-11-02T23:59:59Z",
+            "run_started_at": "2026-11-02T23:59:59Z",
+            "updated_at": "2026-11-02T23:59:59Z",
+        }
+        at_cutoff = {
+            **run_(402, 30),
+            "created_at": "2026-11-03T00:00:00Z",
+            "run_started_at": "2026-11-03T00:00:00Z",
+            "updated_at": "2026-11-03T00:00:00Z",
+        }
+        after_cutoff = {
+            **run_(403, 29),
+            "created_at": "2026-11-03T04:00:00Z",
+            "run_started_at": "2026-11-03T04:00:00Z",
+            "updated_at": "2026-11-03T04:00:00Z",
+        }
+
+        for tz in (
+            timezone.utc,
+            timezone(timedelta(hours=8)),
+            timezone(timedelta(hours=-5)),
+            timezone(timedelta(hours=5, minutes=30)),
+        ):
+            when = NOW.astimezone(tz)
+            seen_created = []
+            fake = FakeGitHub(runs=[before_cutoff, at_cutoff, after_cutoff])
+
+            def recording_transport(method, url, headers, _fake=fake, _seen=seen_created):
+                query = parse_qs(urlparse(url).query)
+                if "created" in query:
+                    _seen.append(query["created"][0])
+                return _fake(method, url, headers)
+
+            client = module.Client(TOKEN, transport=recording_transport, sleep=lambda _: None)
+            with self.subTest(tz=tz):
+                items = module.collect_old_runs(client, REPO, when)
+                self.assertEqual(seen_created, [f"<{expected_cutoff}"])
+                self.assertEqual([item["id"] for item in items], [401])
+
+        naive = NOW.replace(tzinfo=None)
+        fake = FakeGitHub(runs=[before_cutoff])
+        client = module.Client(TOKEN, transport=fake, sleep=lambda _: None)
+        with self.assertRaises(ValueError):
+            module.collect_old_runs(client, REPO, naive)
+        with self.assertRaises(ValueError):
+            module.run_keep_reason(before_cutoff, naive, module.Keep())
+        with self.assertRaises(ValueError):
+            module.artifact_keep_reason(artifact(410, 60, 401), naive, module.Keep(), {401})
+        with self.assertRaises(ValueError):
+            module.cache_keep_reason(cache(420, 10), naive)
+        with self.assertRaises(ValueError):
+            module.run(client, REPO, naive, module.Keep())
+        self.assertEqual(fake.calls, [])
+
     def test_caches_not_accessed_for_7_days_are_deleted_master_included_when_stale(self):
         fake = FakeGitHub(caches=[cache(1, 8), cache(2, 6), cache(3, 8, "refs/heads/master"),
                                   cache(4, 1, "refs/heads/master"), cache(5, 30, "refs/pull/9/merge")])
