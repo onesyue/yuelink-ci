@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-04T13:42:51Z",
+  "expiresAt": "2027-02-04T17:42:58Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "彻底解决桌面端主窗口自行弹到前台的问题，清理残留默认端口并同步最新帮助文档\n\n- **桌面窗口**：消除 macOS 启动上下文竞态，覆盖开机自启、静默启动、通知关闭与延迟控制链接等非用户主动触发路径，主窗口不再自行弹到前台。\n- **默认端口与协议命名**：清理核心诊断与探测脚本中残留的 9090/7890 默认端口，统一使用独立默认端口（21031 / 32133 / 33607），并固化主流协议名称（vless、hy2）。\n- **DNS 与分流**：强化最小化 fake-ip-filter 裁剪与模式检测，确保只过滤必要条目。\n- **帮助中心与账户流水**：同步内置帮助中心最新套餐说明，补充赠送余额过期与积分商城流水标签。\n- **配置与通知**：重复导入路由配置自动去重；拒绝导入不可用的本地配置；优化通知点击跳转与保存成功后的重试清理。\n",
-  "notesEn": "Fixes desktop main-window foreground popups, cleans up residual default ports, and refreshes help docs\n\n- **Desktop window**: Eliminates the macOS launch-context race and closes remaining non-user foreground paths across login-item, silent, notification-dismissal, and control launches so the main window stays in the background unless explicitly opened.\n- **Default ports and protocol names**: Removes residual 9090/7890 fallbacks in core diagnostics and probe scripts, standardizing on dedicated default ports (21031 / 32133 / 33607) and mainstream protocol labels (vless, hy2).\n- **DNS and routing**: Hardens minimal fake-ip-filter pruning and mode detection so only required entries bypass fake-IP.\n- **Help center and ledger**: Syncs bundled help articles with the latest plan details and adds clear labels for gift expiry and points-store ledger rows.\n- **Profiles and notifications**: Deduplicates repeated routing profile imports, rejects unusable local imports, and improves notification click navigation and save-retry cleanup.\n",
+  "notes": "修复 macOS 主窗口在非用户操作时自行弹到前台的残留问题，并统一 HY2 协议名称\n\n- **桌面窗口**：补齐 macOS 启动上下文等待、最小化、关闭到托盘和静默启动等残留路径，主窗口不再自行弹到前台；点击 Dock 图标仍可正常恢复主窗口。\n- **协议名称**：设置提示、节点列表与帮助中心中残留的 Hysteria2 写法统一为 HY2，帮助中心同步 VLESS 协议名称。\n- **后台省电**：应用处于后台空闲时暂停不必要的定时刷新，减少后台占用。\n",
+  "notesEn": "Fixes remaining macOS main-window foreground popups and standardizes the HY2 protocol name\n\n- **Desktop window**: Closes the remaining macOS launch-context, minimize, close-to-tray and silent-launch paths so the main window no longer comes to the foreground on its own; clicking the Dock icon still restores the main window.\n- **Protocol names**: Remaining Hysteria2 labels in settings hints, the node list and the help center now read HY2, and the help center uses the VLESS protocol name consistently.\n- **Background efficiency**: Pauses unnecessary periodic refreshes while the app is idle in the background.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "36115a58eda885081cb093d7d8002097f8e31d11082f8315e0ccb28f1f3818f1",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-arm64-v8a.apk"
+      "sha256": "23bb31c9af39af34afc302f698d0cd3139dbb5a76a58b18d3450abf38e953f28",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "3a0d9d408986ec073246a4e09e5eb46d5ffab28cc108c6b11c8f1cfaf7e19e2d",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-armeabi-v7a.apk"
+      "sha256": "570f0510d738100594dd51c32e85980260c80d1211712c79beec292cd74efaa5",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "31d4c84df31f1ab9f9a0e27c81b1fc3363faf6800809e9eaf430576e6f2d6c52",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-universal.apk"
+      "sha256": "a0eee7324512e1432d506f7c1cb901c6aa6fc4cc4be0809e4ecda5f21087fa1b",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "2b877f03ab67d09e2945820a2579ca3c990e479affdc8e7de297332a08f56f49",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-x86_64.apk"
+      "sha256": "918fe315798f98bda9698b45f324a69bee56d17480ba5c67eae0ae66a713290b",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "6dc00c5d5defad92cf2cf1f76a6d56f58f9a88e7fca717bd7ec6541487c60a83",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-ios.ipa"
+      "sha256": "cad1f9592958654b78ae76e0b6659d4b310a997628048fc5ed4fdee2b265b62a",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "82d40d5f635416c4ae8dbf5cf71322ce8df3151b7273c922181cc32246218eb6",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-linux-amd64.AppImage"
+      "sha256": "a30f7daa8c08d535eb4fe2e1eb9d740d220d4131db47f9183ae1ff198d5cc073",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "332dd6a49b12a43b6fcd2e78f69bae6e2b1922cbeda31ea853bbfd368e644dab",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-macos-universal.dmg"
+      "sha256": "189b697039c465c8613b81fb7b2adaae70d2939740650083fc46eeffd20ee13f",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "458742adaf83b214363703f2d859726155fa940b262117ec787951359c008d5a",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-windows-amd64-portable.zip"
+      "sha256": "c31306c6445b1633d6f4793bfe934c984a3b9e7123a1d35523bd64c078144f73",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "a2e68d8d23fe017f37d02218ae615931432079d3dacc3efae8a5fb98c2bdb308",
-      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-windows-amd64-setup.exe"
+      "sha256": "d73d9bbdf290104ace450853ffe95dc6cb61a8715c392da238e6bf57f9318f96",
+      "url": "https://yuetong.app/v1.3.290/YueLink-1.3.290-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-31T13:42:51Z",
+  "publishedAt": "2026-12-31T17:42:58Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "93163737ca48a91c05990e30274a387a0bd949b8953deda8ddcf934e1e6f2593",
-  "sourceCommit": "498525dee358f206332e113d81e566ddb14519d7",
-  "version": "1.3.289",
+  "sha256SumsSha256": "f3c4a0fa2ac2a85b87c64cb604c86dd3cc8d1bcd65cbc4ada8d169b7876453d3",
+  "sourceCommit": "e855bb543c3ecbed7a223a8b71d83fc77a195bc0",
+  "version": "1.3.290",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "738d507db997141d3cb359e2c1a8016aa8c275bc441c7e6f90dbe15ef693a034",
-    "sha256SumsSha256": "93163737ca48a91c05990e30274a387a0bd949b8953deda8ddcf934e1e6f2593",
-    "payloadBundleSha256": "7ddcaac220459736e30cd5f470c703c74d1887a5fa9260a2e99859644b5069e3",
+    "candidateSha256": "df16c8d80effd682c5fec19fdee6aeef3b2159ae986444f87769473ab39fc17b",
+    "sha256SumsSha256": "f3c4a0fa2ac2a85b87c64cb604c86dd3cc8d1bcd65cbc4ada8d169b7876453d3",
+    "payloadBundleSha256": "3b2767a7e7ea9f6d4408c754cc2c85913d774a0f915c5104e05345d6997de497",
     "payloadCount": 19
   },
-  "sig": "ed25519:wJfAZt0KGqbH0aHf3EUfet4ur1dGE5LFlc+y7yGjonWhTI8C0rBczeZRDiLjpc22koUa+0vzTXw05JzjcB5kBQ=="
+  "sig": "ed25519:3g8z9YegXBa55pwa+8pFaK+EIeBgNoVBLnMHHaGaz3Ng31mdhLFXKyZBMEO2KLRUa02A4/iDbPOkkUz09zsWDw=="
 }
