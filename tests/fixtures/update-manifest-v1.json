@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-04T03:45:17Z",
+  "expiresAt": "2027-02-04T13:42:51Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "诊断导出不再带出被截断的私钥，桌面主窗口不会因控制启动自行到前台\n\n- **诊断日志**：导出过大的日志时保留末尾可用内容。私钥内容即使起点落在截取范围之外，或标记被分段读取切开，也不会进入导出结果。\n- **桌面窗口**：由控制参数启动时，主窗口保持在后台，不会自行弹到前台。\n- **fake-ip 过滤**：黑名单模式下的 fake-ip 过滤只保留需要真实 IP 的条目，例如 `*.arpa` 和 localhost。\n- **协议名称**：节点和诊断里的协议名称与常见写法一致，例如 vless 仍显示为 vless。\n- **订阅与设置**：HTTP 304 会更新流量和到期信息；保存成功后不再留下失败重试；订阅刷新失败后可以恢复。\n- **更新与托盘**：macOS 更新监督进程在中止时会清理锁；托盘菜单在弹出期间不会被替换；暂停的下载会保留已下载的前缀。\n- **Android**：重建后的宿主、无界面的始终开启拆除和冷启动恢复更稳妥。\n",
-  "notesEn": "Diagnostic exports no longer include truncated private keys, and a control launch does not bring the desktop main window forward\n\n- **Diagnostic logs**: An oversized log export keeps a usable tail. Private-key material is omitted even when the begin marker is outside the kept window, or when the marker is split across reads.\n- **Desktop window**: A launch started by control arguments keeps the main window in the background and does not bring it to the foreground.\n- **Fake-ip filter**: In blacklist mode, the fake-ip filter keeps only entries that need a real IP, such as `*.arpa` and localhost.\n- **Protocol names**: Protocol names in the node list and diagnostics match common spelling, so vless stays vless.\n- **Subscriptions and settings**: HTTP 304 updates traffic and expiry. A successful save no longer leaves a failed-save retry armed, and a subscription refresh can recover after a failed apply.\n- **Updates and tray**: The macOS update supervisor cleans up its lock when aborted. The tray menu is not replaced while the popup can still be clicked. A paused download keeps the prefix already downloaded.\n- **Android**: Recovery is more reliable after the host is recreated, during headless always-on teardown, and on cold start.\n",
+  "notes": "彻底解决桌面端主窗口自行弹到前台的问题，清理残留默认端口并同步最新帮助文档\n\n- **桌面窗口**：消除 macOS 启动上下文竞态，覆盖开机自启、静默启动、通知关闭与延迟控制链接等非用户主动触发路径，主窗口不再自行弹到前台。\n- **默认端口与协议命名**：清理核心诊断与探测脚本中残留的 9090/7890 默认端口，统一使用独立默认端口（21031 / 32133 / 33607），并固化主流协议名称（vless、hy2）。\n- **DNS 与分流**：强化最小化 fake-ip-filter 裁剪与模式检测，确保只过滤必要条目。\n- **帮助中心与账户流水**：同步内置帮助中心最新套餐说明，补充赠送余额过期与积分商城流水标签。\n- **配置与通知**：重复导入路由配置自动去重；拒绝导入不可用的本地配置；优化通知点击跳转与保存成功后的重试清理。\n",
+  "notesEn": "Fixes desktop main-window foreground popups, cleans up residual default ports, and refreshes help docs\n\n- **Desktop window**: Eliminates the macOS launch-context race and closes remaining non-user foreground paths across login-item, silent, notification-dismissal, and control launches so the main window stays in the background unless explicitly opened.\n- **Default ports and protocol names**: Removes residual 9090/7890 fallbacks in core diagnostics and probe scripts, standardizing on dedicated default ports (21031 / 32133 / 33607) and mainstream protocol labels (vless, hy2).\n- **DNS and routing**: Hardens minimal fake-ip-filter pruning and mode detection so only required entries bypass fake-IP.\n- **Help center and ledger**: Syncs bundled help articles with the latest plan details and adds clear labels for gift expiry and points-store ledger rows.\n- **Profiles and notifications**: Deduplicates repeated routing profile imports, rejects unusable local imports, and improves notification click navigation and save-retry cleanup.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "7ab9447c538d2136301f3c802dd035ce3c7129c8962dde7b64921faa6a112d4f",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-arm64-v8a.apk"
+      "sha256": "36115a58eda885081cb093d7d8002097f8e31d11082f8315e0ccb28f1f3818f1",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "a35fc89be3caed183a9138988e39a9de4b6677b96bc523aef88fd8804914cafe",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-armeabi-v7a.apk"
+      "sha256": "3a0d9d408986ec073246a4e09e5eb46d5ffab28cc108c6b11c8f1cfaf7e19e2d",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "daa724502b0f61fe3a45b2781a7dd90446f032e5b765c17b94a7685c7ad45ffe",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-universal.apk"
+      "sha256": "31d4c84df31f1ab9f9a0e27c81b1fc3363faf6800809e9eaf430576e6f2d6c52",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "20df11e01ce778c02da9cf08d91bbbc6d8dc3146c4c043621c1a18e5c2b1b9cd",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-x86_64.apk"
+      "sha256": "2b877f03ab67d09e2945820a2579ca3c990e479affdc8e7de297332a08f56f49",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "599fbca93bc9878fe419c345ef4a3cb05ff030d12a25823e87b060649ee9b830",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-ios.ipa"
+      "sha256": "6dc00c5d5defad92cf2cf1f76a6d56f58f9a88e7fca717bd7ec6541487c60a83",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "23c0163d9ec8397a3385d58d2a6510597be2a7fda107b5c11423224511b64bc8",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-linux-amd64.AppImage"
+      "sha256": "82d40d5f635416c4ae8dbf5cf71322ce8df3151b7273c922181cc32246218eb6",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "24ea3e8f3e62c55a073008bbf2cd21e90fe0a458500061c57cc7e8bf8d49850e",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-macos-universal.dmg"
+      "sha256": "332dd6a49b12a43b6fcd2e78f69bae6e2b1922cbeda31ea853bbfd368e644dab",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "9b61f53857e1837bebf6c84197ec9300327ccd538461114dd8fc2578ce6b4916",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-windows-amd64-portable.zip"
+      "sha256": "458742adaf83b214363703f2d859726155fa940b262117ec787951359c008d5a",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "6ad7fc113b810f50cc92992a4470d2d612bca2a04d916aa5f5d6ac4a0775f288",
-      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-windows-amd64-setup.exe"
+      "sha256": "a2e68d8d23fe017f37d02218ae615931432079d3dacc3efae8a5fb98c2bdb308",
+      "url": "https://yuetong.app/v1.3.289/YueLink-1.3.289-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-31T03:45:17Z",
+  "publishedAt": "2026-12-31T13:42:51Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "93c9fc0c83c0f5ae9c6945ce12e9619ce80e44f07ddcea753bdee0ee64e7c758",
-  "sourceCommit": "f5852e10ad3e03a7c93a9666922f37dfe0e6ed28",
-  "version": "1.3.288",
+  "sha256SumsSha256": "93163737ca48a91c05990e30274a387a0bd949b8953deda8ddcf934e1e6f2593",
+  "sourceCommit": "498525dee358f206332e113d81e566ddb14519d7",
+  "version": "1.3.289",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "8c2b165ac86041bccd64ac002d8fa7cd3015120c2c1b50aeac188e415c72985e",
-    "sha256SumsSha256": "93c9fc0c83c0f5ae9c6945ce12e9619ce80e44f07ddcea753bdee0ee64e7c758",
-    "payloadBundleSha256": "a83fd03d8ac57153a41ee29fe6be734fffd9b3007a0126e613def5c320f58b1d",
+    "candidateSha256": "738d507db997141d3cb359e2c1a8016aa8c275bc441c7e6f90dbe15ef693a034",
+    "sha256SumsSha256": "93163737ca48a91c05990e30274a387a0bd949b8953deda8ddcf934e1e6f2593",
+    "payloadBundleSha256": "7ddcaac220459736e30cd5f470c703c74d1887a5fa9260a2e99859644b5069e3",
     "payloadCount": 19
   },
-  "sig": "ed25519:RjRaXevBtWJjiXau6RF4ygUtmBK8DHKvb0jmlaaPvSC+cga2CoUmd/dM65CGB9SubR4ze84urHez7ONpV9giCQ=="
+  "sig": "ed25519:wJfAZt0KGqbH0aHf3EUfet4ur1dGE5LFlc+y7yGjonWhTI8C0rBczeZRDiLjpc22koUa+0vzTXw05JzjcB5kBQ=="
 }
