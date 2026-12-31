@@ -33,61 +33,61 @@
     "transitionDays": 90,
     "unknownClient": "unverified"
   },
-  "expiresAt": "2027-02-03T21:05:52Z",
+  "expiresAt": "2027-02-04T03:45:17Z",
   "keyId": "update-manifest-2026-01",
-  "notes": "本地端口改为独有默认值，节点协议徽标改为小写协议名\n\n- **本地默认端口**：混合代理端口改为 `21031`，外部控制器端口改为 `32133`，DNS 监听端口改为 `33607`。这三个端口都不与其他代理客户端的默认端口相同。\n- **旧默认端口自动迁移**：订阅或配置里仍是早期默认混合端口 `7890` 或 `7897` 时，启动时改为 `21031`；控制器端口仍是 `9090` 时改为 `32133`；DNS 监听仍是 `1053` 时改为 `33607`。你自己设置的其他端口保持不变。\n- **协议徽标**：节点协议徽标显示小写协议名，例如 `vless`、`hy2`、`ss`、`wg`，不再用 REALITY 或 HOP 作为徽标名称。\n- **内核更新**：内置 mihomo 内核更新到 `v1.19.35-157`。Windows 上数据目录位于目录联接中时仍可启动，指向用户目录之外的链接仍会被拒绝；Windows 改写规则缓存前会先释放规则集映射；已取消的 DNS 查询返回取消结果。\n- **界面与状态**：更新提示不再每秒重建界面；读取出口 IP 和服务状态时限制响应大小。\n- **Android TV**：可以通过二维码导入订阅。导入成功后输入框会清空，遥控器返回键可以关闭导入页。\n- **网络诊断**：一键诊断可以识别 TCP 可达但 UDP 被阻断的网络，并建议改用 vless 节点。这只是建议，不会自动切换节点。\n",
-  "notesEn": "Unique local default ports, lowercase protocol badges\n\n- **Local default ports**: The mixed proxy port is now `21031`, the external controller port is `32133`, and the DNS listen port is `33607`. None of these matches another proxy client's default port.\n- **Old default ports migrate automatically**: If a subscription or config still uses the earlier default mixed port `7890` or `7897`, startup moves it to `21031`. A controller port still set to `9090` moves to `32133`, and a DNS listen address still on `1053` moves to `33607`. Any other port you set yourself is kept.\n- **Protocol badges**: Node protocol badges show the lowercase protocol name, such as `vless`, `hy2`, `ss` and `wg`, instead of REALITY or HOP.\n- **Core update**: The bundled mihomo core is updated to `v1.19.35-157`. On Windows the core still starts when the data directory sits under a directory junction, while links that escape the user directory are still rejected. Rule-set mappings are released before Windows rewrites the rule cache, and a cancelled DNS query now returns cancellation.\n- **Interface and status**: The update prompt no longer rebuilds the interface every second, and exit IP and service status reads now limit the response size.\n- **Android TV**: Subscriptions can be imported by QR code. After a successful import the input field is cleared, and the remote's Back button closes the import page.\n- **Network diagnosis**: One-tap diagnosis can detect a network where TCP works but UDP is blocked, and suggests switching to a vless node. This is only a suggestion and does not switch nodes automatically.\n",
+  "notes": "诊断导出不再带出被截断的私钥，桌面主窗口不会因控制启动自行到前台\n\n- **诊断日志**：导出过大的日志时保留末尾可用内容。私钥内容即使起点落在截取范围之外，或标记被分段读取切开，也不会进入导出结果。\n- **桌面窗口**：由控制参数启动时，主窗口保持在后台，不会自行弹到前台。\n- **fake-ip 过滤**：黑名单模式下的 fake-ip 过滤只保留需要真实 IP 的条目，例如 `*.arpa` 和 localhost。\n- **协议名称**：节点和诊断里的协议名称与常见写法一致，例如 vless 仍显示为 vless。\n- **订阅与设置**：HTTP 304 会更新流量和到期信息；保存成功后不再留下失败重试；订阅刷新失败后可以恢复。\n- **更新与托盘**：macOS 更新监督进程在中止时会清理锁；托盘菜单在弹出期间不会被替换；暂停的下载会保留已下载的前缀。\n- **Android**：重建后的宿主、无界面的始终开启拆除和冷启动恢复更稳妥。\n",
+  "notesEn": "Diagnostic exports no longer include truncated private keys, and a control launch does not bring the desktop main window forward\n\n- **Diagnostic logs**: An oversized log export keeps a usable tail. Private-key material is omitted even when the begin marker is outside the kept window, or when the marker is split across reads.\n- **Desktop window**: A launch started by control arguments keeps the main window in the background and does not bring it to the foreground.\n- **Fake-ip filter**: In blacklist mode, the fake-ip filter keeps only entries that need a real IP, such as `*.arpa` and localhost.\n- **Protocol names**: Protocol names in the node list and diagnostics match common spelling, so vless stays vless.\n- **Subscriptions and settings**: HTTP 304 updates traffic and expiry. A successful save no longer leaves a failed-save retry armed, and a subscription refresh can recover after a failed apply.\n- **Updates and tray**: The macOS update supervisor cleans up its lock when aborted. The tray menu is not replaced while the popup can still be clicked. A paused download keeps the prefix already downloaded.\n- **Android**: Recovery is more reliable after the host is recreated, during headless always-on teardown, and on cold start.\n",
   "platforms": {
     "android-arm64-v8a": {
-      "sha256": "c8bae0a7f57865a9157c0f6f220c8b2e841f68d1e8dbaaec6a7d56851afd2413",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-android-arm64-v8a.apk"
+      "sha256": "7ab9447c538d2136301f3c802dd035ce3c7129c8962dde7b64921faa6a112d4f",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-arm64-v8a.apk"
     },
     "android-armeabi-v7a": {
-      "sha256": "b3dcfdc04fc3355671a0515fe62b861554af5a37179d860b79c9f9f6daa5fa66",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-android-armeabi-v7a.apk"
+      "sha256": "a35fc89be3caed183a9138988e39a9de4b6677b96bc523aef88fd8804914cafe",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-armeabi-v7a.apk"
     },
     "android-universal": {
-      "sha256": "6718b916a640f840a4a6c275025e9a10021eba795753fb55f1037c2d2694c082",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-android-universal.apk"
+      "sha256": "daa724502b0f61fe3a45b2781a7dd90446f032e5b765c17b94a7685c7ad45ffe",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-universal.apk"
     },
     "android-x86_64": {
-      "sha256": "881c5c1ba32dbebb0dcd3c4da3e645ace99fc0cbb7e364cac03d7d679a621b40",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-android-x86_64.apk"
+      "sha256": "20df11e01ce778c02da9cf08d91bbbc6d8dc3146c4c043621c1a18e5c2b1b9cd",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-android-x86_64.apk"
     },
     "ios": {
-      "sha256": "2cc5a8bfd9d9aa46db0833ed7dc85dfca8839372f31f896e774d7a5407cb6796",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-ios.ipa"
+      "sha256": "599fbca93bc9878fe419c345ef4a3cb05ff030d12a25823e87b060649ee9b830",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-ios.ipa"
     },
     "linux-amd64-appimage": {
-      "sha256": "28d2ecbaf5f0039bc21a03694756f861fcdd476e0ab969cf33c6348711f536ee",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-linux-amd64.AppImage"
+      "sha256": "23c0163d9ec8397a3385d58d2a6510597be2a7fda107b5c11423224511b64bc8",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-linux-amd64.AppImage"
     },
     "macos-universal": {
       "minimumSystemVersion": "13.0",
-      "sha256": "c0a2de47dfd793bd6354cc0df91dda69f8262f4f25df98895828bfddfd42953a",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-macos-universal.dmg"
+      "sha256": "24ea3e8f3e62c55a073008bbf2cd21e90fe0a458500061c57cc7e8bf8d49850e",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-macos-universal.dmg"
     },
     "windows-amd64-portable": {
-      "sha256": "31ac6e50d54b77674cd35ffe7c63378f86286b239254ad15566b77a49fd653e8",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-windows-amd64-portable.zip"
+      "sha256": "9b61f53857e1837bebf6c84197ec9300327ccd538461114dd8fc2578ce6b4916",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-windows-amd64-portable.zip"
     },
     "windows-amd64-setup": {
-      "sha256": "1a026768eb9f87e53c25e9f991e101aebb0aa5216540b1d7c4c157e2f33dd427",
-      "url": "https://yuetong.app/v1.3.287/YueLink-1.3.287-windows-amd64-setup.exe"
+      "sha256": "6ad7fc113b810f50cc92992a4470d2d612bca2a04d916aa5f5d6ac4a0775f288",
+      "url": "https://yuetong.app/v1.3.288/YueLink-1.3.288-windows-amd64-setup.exe"
     }
   },
-  "publishedAt": "2026-12-30T21:05:52Z",
+  "publishedAt": "2026-12-31T03:45:17Z",
   "releaseUrl": "https://yue.to/download.html",
   "schemaVersion": 1,
-  "sha256SumsSha256": "148e0ae861c876cd3ef92d5d2e45d03ede80c27f5ffcef842e47dab804a044d0",
-  "sourceCommit": "357174092a9a1c970235613eb05b80f86741d708",
-  "version": "1.3.287",
+  "sha256SumsSha256": "93c9fc0c83c0f5ae9c6945ce12e9619ce80e44f07ddcea753bdee0ee64e7c758",
+  "sourceCommit": "f5852e10ad3e03a7c93a9666922f37dfe0e6ed28",
+  "version": "1.3.288",
   "promotionEvidence": {
     "schemaVersion": 1,
-    "candidateSha256": "3ce8afae66c4cfd13952e08585039b4193c16d98f77bbc55b48bbc27b8c812ff",
-    "sha256SumsSha256": "148e0ae861c876cd3ef92d5d2e45d03ede80c27f5ffcef842e47dab804a044d0",
-    "payloadBundleSha256": "9a4559755206c878ae9dc0b7cfe12e7cf3dca45d89785d38eff3a1b1735f6d5a",
+    "candidateSha256": "8c2b165ac86041bccd64ac002d8fa7cd3015120c2c1b50aeac188e415c72985e",
+    "sha256SumsSha256": "93c9fc0c83c0f5ae9c6945ce12e9619ce80e44f07ddcea753bdee0ee64e7c758",
+    "payloadBundleSha256": "a83fd03d8ac57153a41ee29fe6be734fffd9b3007a0126e613def5c320f58b1d",
     "payloadCount": 19
   },
-  "sig": "ed25519:oXWz3BLeK9RPd8cOClnn6ds8Sft8jEVL/tk2nXSo5L32iMR7A1O8ZeQ2Zte2Tuz17n17ihWcF6zIhX7Sh9JgDQ=="
+  "sig": "ed25519:RjRaXevBtWJjiXau6RF4ygUtmBK8DHKvb0jmlaaPvSC+cga2CoUmd/dM65CGB9SubR4ze84urHez7ONpV9giCQ=="
 }
